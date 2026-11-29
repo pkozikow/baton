@@ -10,7 +10,6 @@ import shutil
 import subprocess
 import sys
 from typing import Any
-import uuid
 
 from .core import ManagerCore
 from .errors import ProjectError
@@ -67,16 +66,17 @@ class SessionsMixin(ManagerCore):
 
     def claim_owner(self, selector: str, provider: str, session_id: str | None) -> None:
         project = self.project(selector)
-        variable = get_provider(provider).session_env
+        entry = get_provider(provider)
+        variable = entry.session_env
         if variable is not None and session_id is None:
             session_id = os.environ.get(variable)
         if not session_id:
-            raise ProjectError("Supply the current session's UUID with --session-id"
+            raise ProjectError(f"Supply the current session's {entry.session_id_format} with --session-id"
                                + (f" ({provider} also accepts {variable})." if variable else "."))
         try:
-            session_id = str(uuid.UUID(session_id))
+            session_id = entry.normalize_session_id(session_id)
         except ValueError:
-            raise ProjectError("--session-id must be the current agent session's valid UUID.") from None
+            raise ProjectError(f"--session-id must be the current agent session's valid {entry.session_id_format}.") from None
         owner = project.get("owner")
         if owner is not None and (owner["provider"], owner["session_id"]) != (provider, session_id):
             raise ProjectError(f"Project {project['name']} is already owned by "
@@ -245,12 +245,14 @@ class SessionsMixin(ManagerCore):
             raise ProjectError(f"Project {project['name']} has no owner; {remedy}.")
         if not isinstance(owner, dict) or owner.get("provider") not in PROVIDERS:
             raise ProjectError(f"The recorded owner has no supported provider ({', '.join(PROVIDERS)}).")
-        if not isinstance(owner.get("session_id"), str):
-            raise ProjectError("The recorded owner has no valid session UUID.")
+        provider = get_provider(owner["provider"])
+        session_id = owner.get("session_id")
         try:
-            uuid.UUID(owner["session_id"])
-        except (KeyError, ValueError, TypeError):
-            raise ProjectError("The recorded owner has no valid session UUID.") from None
+            if not isinstance(session_id, str):
+                raise ValueError
+            provider.normalize_session_id(session_id)
+        except ValueError:
+            raise ProjectError(f"The recorded owner has no valid session {provider.session_id_format}.") from None
         return owner
 
     def retro_noninteractive(self, selector: str, *, timeout: int = 1800) -> dict[str, Any]:
@@ -394,8 +396,10 @@ class SessionsMixin(ManagerCore):
         if owner is None:
             raise ProjectError(f"Project {project['name']} has no owner; the first agent must run baton session claim.")
         coordinator = self.check_coordinator(project)
+        owner = self.retro_owner(project, context="owner session")
         provider, session_id = get_provider(owner["provider"]), owner["session_id"]
         if action == "resume":
+            provider.verify_resume(session_id, coordinator)
             command = provider.resume(session_id, coordinator)
         else:
             if prompt is None:

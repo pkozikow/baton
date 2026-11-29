@@ -13,6 +13,7 @@ from baton.providers import PROVIDERS, session_variables
 
 SESSION_ID = "2fac417b-93f7-4d24-b236-61b37672c72f"
 OTHER_SESSION_ID = "4769f45b-d7c0-45ec-a712-05b38ce9044f"
+OPENCODE_SESSION_ID = "ses_018f1234abcdAb3Def4Ghi5Jkl"
 
 
 class ProjectSessionsTest(unittest.TestCase):
@@ -68,9 +69,18 @@ lock = Path(os.environ["BATON_REPO"]) / ".git/baton/locks/p3.lock"
 with lock.open("a+b") as handle:
     fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     record = {"provider": Path(sys.argv[0]).name, "args": sys.argv[1:], "cwd": os.getcwd(),
-              "session_env": sorted(name for name in SESSION_VARIABLES if name in os.environ)}
+              "pwd": os.environ.get("PWD"), "session_env": sorted(name for name in SESSION_VARIABLES if name in os.environ)}
     with open(os.environ["AGENT_INVOCATIONS"], "a") as output:
         output.write(json.dumps(record) + "\\n")
+arguments = sys.argv[1:]
+if arguments[:3] == ["api", "session.get", "--param"]:
+    response = os.environ.get("OPENCODE_TEST_SESSION_RESPONSE")
+    if response is None:
+        name, session_id = arguments[3].split("=", 1)
+        assert name == "sessionID"
+        response = json.dumps({"data": {"id": session_id, "location": {"directory": os.environ["PWD"]}}})
+    print(response)
+    sys.exit(0)
 sys.exit(int(os.environ.get("AGENT_EXIT_CODE", "0")))
 '''
         for binary in {entry.binary for entry in PROVIDERS.values()} | {provider_fixtures.EXTRA.binary}:
@@ -141,6 +151,25 @@ sys.exit(int(os.environ.get("AGENT_EXIT_CODE", "0")))
         self.env["CODEX_THREAD_ID"] = SESSION_ID
         self.cli("session", "claim", "--provider", "claude", "--selector", "example", ok=False)
         self.assertIsNone(self.owner())
+
+    def test_opencode_claim_rejects_invalid_identity_and_preserves_native_case(self) -> None:
+        checkout = self.start_project()
+        self.env.pop("OPENCODE_SESSION_ID", None)
+        self.env["CODEX_THREAD_ID"] = SESSION_ID
+        self.cli("session", "claim", "--provider", "opencode", cwd=checkout, ok=False)
+        for invalid in (SESSION_ID, "ses_short", OPENCODE_SESSION_ID + "/", OPENCODE_SESSION_ID.upper()):
+            with self.subTest(session_id=invalid):
+                self.cli("session", "claim", "--provider", "opencode", "--session-id", invalid,
+                         cwd=checkout, ok=False)
+                self.assertIsNone(self.owner())
+        self.env["OPENCODE_SESSION_ID"] = OPENCODE_SESSION_ID
+        self.cli("session", "claim", "--provider", "opencode", cwd=checkout)
+        owner = self.owner()
+        self.assertEqual((owner["provider"], owner["session_id"]), ("opencode", OPENCODE_SESSION_ID))
+        self.claim(provider="opencode", session_id=OPENCODE_SESSION_ID)
+        self.assertEqual(self.owner(), owner)
+        committed = json.loads(self.git(self.slots / "p3", "show", "HEAD:project.json"))
+        self.assertEqual(committed["owner"], owner)
 
     def test_optional_selector_infers_coordinator_code_members_and_subdirectories(self) -> None:
         first = self.init_members()
@@ -309,17 +338,18 @@ sys.exit(int(os.environ.get("AGENT_EXIT_CODE", "0")))
                 self.start_project()
                 for variable in session_variables() | {provider_fixtures.EXTRA.session_env}:
                     self.env[variable] = OTHER_SESSION_ID
+                session_id = OPENCODE_SESSION_ID if name == "opencode" else SESSION_ID
                 if entry.session_env is not None:
-                    self.env[entry.session_env] = SESSION_ID.upper()
+                    self.env[entry.session_env] = session_id if name == "opencode" else session_id.upper()
                 claim = ("session", "claim", "--provider", name, "--selector", "example")
                 if entry.session_env is None:
                     result = self.extra_cli(*claim, ok=False)
                     self.assertIn("--session-id", result.stderr)
                     self.assertIsNone(self.owner())
-                    claim += ("--session-id", SESSION_ID)
+                    claim += ("--session-id", session_id)
                 self.extra_cli(*claim)
                 self.assertEqual(self.owner()["provider"], name)
-                self.assertEqual(self.owner()["session_id"], SESSION_ID)
+                self.assertEqual(self.owner()["session_id"], session_id)
 
     def test_unregistered_provider_cannot_claim(self) -> None:
         self.start_project()
@@ -361,6 +391,54 @@ sys.exit(int(os.environ.get("AGENT_EXIT_CODE", "0")))
     def test_cursor_resume_and_fresh_fork_fallback(self) -> None:
         self.check_fresh_launch("cursor")
 
+    def test_opencode_resume_and_fresh_fork_use_selected_directory(self) -> None:
+        checkout = self.start_project()
+        log = self.fake_agents()
+        self.claim(provider="opencode", session_id=OPENCODE_SESSION_ID)
+        owner = self.owner()
+        self.set_session_variables()
+        self.env["OPENCODE_SESSION_ID"] = OPENCODE_SESSION_ID
+        self.env["OPENCODE_BIN"] = str(self.root / "bin" / "agent")
+        coordinator = self.slots / "p3"
+        self.env["PWD"] = str(checkout)
+        self.cli("session", "resume", cwd=checkout)
+        self.cli("session", "fork", cwd=checkout)
+        lookup, resume, fork = map(json.loads, log.read_text().splitlines())
+        for invocation in (lookup, resume, fork):
+            self.assertEqual(invocation["provider"], "agent")
+            self.assertEqual(Path(invocation["cwd"]).resolve(), coordinator.resolve())
+            self.assertEqual(invocation["session_env"], [provider_fixtures.EXTRA.session_env])
+        self.assertEqual(Path(lookup["pwd"]).resolve(), coordinator.resolve())
+        self.assertEqual(lookup["args"], ["api", "session.get", "--param", f"sessionID={OPENCODE_SESSION_ID}"])
+        self.assertEqual(resume["args"], [str(coordinator), "--session", OPENCODE_SESSION_ID])
+        self.assertEqual(fork["args"][:-1], [str(coordinator), "--prompt"])
+        for value in (self.project()["uuid"], "fresh session", "no owner history"):
+            self.assertIn(value, fork["args"][-1])
+        self.assertEqual(self.owner(), owner)
+
+    def test_opencode_resume_refuses_missing_or_mismatched_session_location(self) -> None:
+        checkout = self.start_project()
+        log = self.fake_agents()
+        self.claim(provider="opencode", session_id=OPENCODE_SESSION_ID)
+        owner = self.owner()
+        coordinator = self.slots / "p3"
+        responses = (
+            None,
+            {"id": OPENCODE_SESSION_ID},
+            {"id": OPENCODE_SESSION_ID, "location": {"directory": str(checkout)}},
+            {"id": OPENCODE_SESSION_ID, "location": {"directory": "."}},
+            {"id": OPENCODE_SESSION_ID[:-1] + "L", "location": {"directory": str(coordinator)}},
+        )
+        for count, response in enumerate(responses, 1):
+            with self.subTest(response=response):
+                self.env["OPENCODE_TEST_SESSION_RESPONSE"] = json.dumps({"data": response})
+                self.cli("session", "resume", cwd=checkout, ok=False)
+                invocations = [json.loads(line) for line in log.read_text().splitlines()]
+                self.assertEqual(len(invocations), count)
+                self.assertEqual(invocations[-1]["args"],
+                                 ["api", "session.get", "--param", f"sessionID={OPENCODE_SESSION_ID}"])
+                self.assertEqual(self.owner(), owner)
+
     def test_extra_provider_resume_and_fresh_fork_fallback(self) -> None:
         self.check_fresh_launch(provider_fixtures.EXTRA.name)
 
@@ -374,7 +452,8 @@ sys.exit(int(os.environ.get("AGENT_EXIT_CODE", "0")))
 
     def archive_project(self, provider: str = "codex") -> tuple[dict[str, Any], Path]:
         self.start_project()
-        self.claim(provider=provider)
+        session_id = OPENCODE_SESSION_ID if provider == "opencode" else SESSION_ID
+        self.claim(provider=provider, session_id=session_id)
         project = self.project()
         self.cli("cleanup", "example")
         archive = next((self.manager_dir() / "v2" / "archive").glob("*.json"))
@@ -397,11 +476,12 @@ sys.exit(int(os.environ.get("AGENT_EXIT_CODE", "0")))
                     call = json.loads(log.read_text().splitlines()[-1])
                     self.assertEqual(Path(call["cwd"]).resolve(), source.resolve())
                     self.assertEqual(call["session_env"], [provider_fixtures.EXTRA.session_env])
-                    expected = (provider.fork(SESSION_ID, source, "PROMPT") if provider.supports_fork
+                    session_id = project["owner"]["session_id"]
+                    expected = (provider.fork(session_id, source, "PROMPT") if provider.supports_fork
                                 else provider.start(source, "PROMPT"))
                     self.assertEqual(call["args"][:-1], expected[1:-1])
                     prompt = call["args"][-1]
-                    for value in (project["uuid"], SESSION_ID, "archived", "not the owner", "Frozen manifest",
+                    for value in (project["uuid"], session_id, "archived", "not the owner", "Frozen manifest",
                                   "historical", "explicitly", str(Path(project["artifacts_path"]) / "plan.md")):
                         self.assertIn(value, prompt)
                     if not provider.supports_fork:

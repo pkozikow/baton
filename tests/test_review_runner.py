@@ -41,6 +41,9 @@ name = pathlib.Path(sys.argv[0]).name.removeprefix("fake-")
 args = sys.argv[1:]
 stdin = sys.stdin.buffer.read().decode("utf-8", errors="replace")
 root = pathlib.Path(os.environ["REVIEW_TEST_ROOT"])
+if name == "opencode" and args == ["--version"]:
+    print("opencode v1.18.35" if os.environ.get("STUB_OPENCODE") == "v1" else "opencode v2.4.1")
+    raise SystemExit(0)
 if args[-3:] == ["mcp", "list", "--json"]:
     with (root / (name + ".mcp")).open("a") as handle:
         handle.write(json.dumps({"args": args, "stdin": stdin}) + "\n")
@@ -58,6 +61,22 @@ with (root / (name + ".calls")).open("a") as handle:
                              "session": os.environ.get("CLAUDE_CODE_SESSION_ID")}) + "\n")
 behavior = os.environ.get("STUB_" + name.upper(), "ok")
 review = ''' + repr(REVIEW) + r'''
+
+if name == "opencode":
+    config = pathlib.Path(os.environ["OPENCODE_CONFIG_DIR"]) / "opencode.json"
+    (root / "opencode-environment.json").write_text(json.dumps({
+        "config": json.loads(config.read_text()), "home": os.environ["HOME"], "pwd": os.environ["PWD"],
+        "data": os.environ["XDG_DATA_HOME"], "project_disabled": os.environ["OPENCODE_CONFIG_PROJECT_DISABLE"],
+        "session": os.environ.get("OPENCODE_SESSION_ID"), "override": os.environ.get("OPENCODE_CONFIG_CONTENT"),
+    }))
+    session = "ses_123456abcdefABCDEFGHIJKLMN"
+    for chunk in (review[:15], review[15:]):
+        print(json.dumps({"sessionID": session, "type": "text", "part": {"text": chunk}}))
+    if behavior == "auth":
+        print(json.dumps({"type": "error", "error": {"message": "HTTP 401 unauthorized"}}))
+    elif behavior == "tool":
+        print(json.dumps({"type": "tool_use", "sessionID": session}))
+    raise SystemExit(0)
 
 def emit(text):
     if name == "codex":
@@ -271,7 +290,7 @@ class ReviewRunnerFixture(unittest.TestCase):
                         # Fixtures live inside Baton's checkout; plan reviews must not take it as the repository.
                         GIT_CEILING_DIRECTORIES=str(self.root.parent))
         self.bins = {}
-        for name in NAMES:
+        for name in (*NAMES, "opencode"):
             stub = self.root / f"fake-{name}"
             stub.write_text(STUB)
             stub.chmod(0o755)
@@ -286,7 +305,7 @@ class ReviewRunnerFixture(unittest.TestCase):
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
     def all_calls(self) -> dict[str, list[dict]]:
-        return {name: self.calls(name) for name in NAMES if self.calls(name)}
+        return {name: self.calls(name) for name in self.bins if self.calls(name)}
 
     def review(self, *args: str, cwd: Path | None = None, ok: bool = True) -> subprocess.CompletedProcess[str]:
         result = subprocess.run([str(BATON), "review", "run", *args], cwd=cwd or self.root, env=self.env,
@@ -329,6 +348,15 @@ class ReviewRunnerFixture(unittest.TestCase):
 
 
 class PlanReviewGoldenTest(ReviewRunnerFixture):
+    def test_opencode_can_be_selected_by_an_explicit_plan_model(self) -> None:
+        self.config.write_text(json.dumps({"plan_review_model": {"opencode": "openai/model#high"}}))
+        result = self.plan_review(reviewers=None)
+        self.assertIn("Coverage: 1 of 1 reviewers produced a review", result.stdout)
+        entry = self.reviewer(result, "opencode")
+        self.assertEqual(entry["model"], "openai/model#high")
+        self.assertEqual(entry["attempts"][0]["session_id"], "ses_123456abcdefABCDEFGHIJKLMN")
+        self.assertEqual(set(self.all_calls()), {"opencode"})
+
     def test_all_providers_files_arguments_and_stdout(self) -> None:
         # Empty CSV entries are ignored and reviewers run in registry order, not CSV order.
         result = self.plan_review(reviewers="agy,,cursor,claude,codex,")
@@ -522,7 +550,7 @@ class PlanReviewGoldenTest(ReviewRunnerFixture):
 
     def test_unknown_and_empty_reviewer_lists_stop_before_the_run(self) -> None:
         for reviewers, message in (
-                ("codex,cluade", "Error: unknown reviewer 'cluade'; configured providers: codex,claude,agy,cursor."),
+                ("codex,cluade", "Error: unknown reviewer 'cluade'; configured providers: codex,claude,agy,cursor,opencode."),
                 (",", "Error: reviewer list must contain at least one reviewer.")):
             with self.subTest(reviewers=reviewers):
                 result = self.plan_review(reviewers=reviewers, ok=False)
@@ -1352,7 +1380,7 @@ class PeerReviewGoldenTest(ReviewRunnerFixture):
         # No diff and an unreachable remote: the reviewer error must win over both.
         self.env.update(PEER_REVIEW_SKIP_FETCH="0", PEER_REVIEW_FETCH_REMOTE="nowhere")
         result = self.peer_review("cluade", ok=False)
-        self.assertIn("Error: unknown reviewer 'cluade'; configured providers: codex,claude,agy,cursor.",
+        self.assertIn("Error: unknown reviewer 'cluade'; configured providers: codex,claude,agy,cursor,opencode.",
                       result.stderr.splitlines())
         self.assertNotIn("No diff found", result.stderr)
         self.assertNotIn("nowhere", result.stderr)
@@ -1527,7 +1555,7 @@ class ReviewRunCommandTest(ReviewRunnerFixture):
         result = subprocess.run([*LAUNCHER, "review", "run", "--kind=plan", "--reviewers=extra,cluade", str(self.plan)],
                                 cwd=self.root, env=self.env, text=True, capture_output=True, timeout=60)
         self.assertEqual(result.returncode, 1)
-        self.assertIn("configured providers: codex,claude,agy,cursor,extra.", result.stderr)
+        self.assertIn("configured providers: codex,claude,agy,cursor,opencode,extra.", result.stderr)
 
 
 class ProviderReviewTest(ReviewRunnerFixture):
@@ -1590,6 +1618,53 @@ class ProviderReviewTest(ReviewRunnerFixture):
         self.assertEqual(Path(self.calls("agy")[-1]["cwd"]).resolve(), (self.root / "work/agy.work").resolve())
         self.assertFalse((self.root / "work/agy.work").exists())
         self.assertEqual(self.calls("cursor")[-1]["args"][2:5], ["text", "--mode", "ask"])
+
+    def test_opencode_uses_private_config_and_streams_text_with_native_session_id(self) -> None:
+        self.env_patch("OPENCODE_CONFIG_CONTENT", '{"agent": "untrusted override"}')
+        self.env_patch("OPENCODE_SESSION_ID", "inherited")
+        request = self.request("opencode", model="openai/model#high", read_dirs=(self.root,), cwd=self.root)
+        self.assertEqual(PROVIDERS["opencode"].review(request), 0)
+        self.assertEqual(request.output.read_text(), REVIEW)
+        self.assertEqual(request.attempts[0]["session_id"], "ses_123456abcdefABCDEFGHIJKLMN")
+        [call] = self.calls("opencode")
+        self.assertEqual(call["args"], ["run", "--standalone", "--archived", "--agent", "baton-review",
+                                        "--format", "json", "--model", "openai/model#high"])
+        self.assertEqual(call["stdin"], request.combined_input.read_text())
+        environment = json.loads((self.root / "opencode-environment.json").read_text())
+        self.assertEqual(environment["pwd"], call["cwd"])
+        self.assertEqual(environment["home"], call["cwd"])
+        self.assertEqual(environment["data"], str(Path(call["cwd"]) / "data"))
+        self.assertNotEqual(environment["pwd"], str(self.root))
+        self.assertFalse(Path(call["cwd"]).exists())
+        self.assertEqual(environment["project_disabled"], "1")
+        self.assertIsNone(environment["session"])
+        self.assertIsNone(environment["override"])
+        config = environment["config"]
+        deny = [{"action": "*", "resource": "*", "effect": "deny"}]
+        self.assertEqual(config["permissions"], deny)
+        self.assertEqual(config["agents"]["baton-review"]["permissions"], deny)
+        self.assertIn({"action": "tool.use", "resource": "*", "effect": "deny"}, config["policies"])
+
+    def test_opencode_refuses_default_model_and_v1_before_sending_input(self) -> None:
+        provider = PROVIDERS["opencode"]
+        request = self.request("opencode")
+        self.assertEqual(provider.review(request), 1)
+        self.assertEqual(request.failure, "startup_denied")
+        self.env_patch("STUB_OPENCODE", "v1")
+        request = self.request("opencode", model="openai/model")
+        self.assertEqual(provider.review(request), 1)
+        self.assertEqual(request.failure, "startup_denied")
+        self.assertEqual(self.calls("opencode"), [])
+
+    def test_opencode_rejects_error_or_tool_events_even_when_cli_succeeds(self) -> None:
+        for mode, reason in (("auth", "auth"), ("tool", "error")):
+            with self.subTest(mode=mode):
+                self.env_patch("STUB_OPENCODE", mode)
+                request = self.request("opencode", model="openai/model")
+                self.assertEqual(PROVIDERS["opencode"].review(request), 1)
+                self.assertEqual(request.failure, reason)
+                self.assertFalse(request.output.exists())
+                self.assertEqual(request.output.with_suffix(".md.failed").read_text(), REVIEW)
 
     def test_agy_large_unicode_and_crlf_input_is_lossless_and_isolated(self) -> None:
         request = self.request("agy", model="chosen-model")

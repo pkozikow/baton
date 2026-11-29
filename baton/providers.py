@@ -20,7 +20,7 @@ Contract for a provider (enforced by tests/test_providers.py):
   invocation must also keep user and project settings from widening it (Claude's
   ``--restricted``). ``read_confinement`` documents whether the CLI enforces reads
   (``enforced``) or only the prompt asks (``best_effort``).
-- ``session_env`` names the variable holding the current session UUID inside the
+- ``session_env`` names the variable holding the native session ID inside the
   agent's shell, or ``None`` when no verified variable exists. Baton scrubs every
   registered ``session_env`` from the CLIs it launches so a child cannot inherit and
   claim the owner's identity.
@@ -65,11 +65,13 @@ import json
 import math
 import os
 from pathlib import Path
+import pwd
 import re
 import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from typing import IO, Any, ClassVar, TextIO
@@ -318,10 +320,12 @@ class Provider:
     prompt_delivery: str = PROMPT_ARGV
     default_enabled: bool = True
     session_env: str | None = None
+    session_id_format: str = "UUID"
     skill_dir: str = ".agents/skills"
     skill_reads: tuple[str, ...] = (".agents/skills",)
     dedupes_skills: bool = False
     supports_fork: bool = False
+    supports_unattended: bool = True
     read_confinement: str = "best_effort"
     session_id_source: str = ""
     subagent_guidance: str = ""
@@ -356,6 +360,12 @@ class Provider:
             claim += " --session-id <current-session-uuid>"
         return {"claim_command": claim, "session_id_source": self.session_id_source,
                 "fresh_subagent": self.subagent_guidance}
+
+    def normalize_session_id(self, session_id: str) -> str:
+        return str(uuid.UUID(session_id))
+
+    def verify_resume(self, session_id: str, directory: Path) -> None:
+        """Check a session before launching a CLI that might otherwise create it or open another location."""
 
     def resume(self, session_id: str, directory: Path) -> list[str]:
         raise NotImplementedError
@@ -448,7 +458,8 @@ class Provider:
 def run_reviewer_command(command: list[str], request: ReviewRequest, *, stdin: Path | None,
                          stdout: IO[bytes], stderr: IO[bytes], cwd: Path | None = None,
                          completed: Callable[[], bool] | None = None,
-                         progress: Callable[[], None] | None = None) -> int:
+                         progress: Callable[[], None] | None = None,
+                         environment: Mapping[str, str] | None = None) -> int:
     """Runs one CLI in its own process group with the request's timeout; returns 124 on timeout.
 
     ``cwd`` defaults to the request's working directory. ``progress``, when given, is polled about once a
@@ -462,7 +473,7 @@ def run_reviewer_command(command: list[str], request: ReviewRequest, *, stdin: P
     processes = request.processes or ProcessGroups()
     with open(stdin if stdin is not None else os.devnull, "rb") as handle:
         process = processes.launch(command, stdin=handle, stdout=stdout, stderr=stderr,
-                                   env=scrubbed_environment(), cwd=cwd or request.cwd)
+                                   env=scrubbed_environment(environment), cwd=cwd or request.cwd)
         if process is None:
             return 124
         if request.attempts and request.attempts[-1].get("status") is None:
@@ -994,6 +1005,129 @@ class CursorProvider(Provider):
                 "--workspace", str(workspace), prompt], PROMPT_ARGV
 
 
+class OpenCodeProvider(Provider):
+    validates_review = True
+
+    def run_review(self, request: ReviewRequest) -> int:
+        if request.model == "default":
+            message = "OpenCode reviews require an explicit provider/model ID."
+            request.say(message)
+            request.fail("startup_denied", message)
+            return 1
+
+        # Managed settings have higher precedence than a private OpenCode config.
+        managed = [Path("/etc/opencode")]
+        if sys.platform == "darwin":
+            preferences = Path("/Library/Managed Preferences")
+            managed = [Path("/Library/Application Support/opencode"),
+                       preferences / "ai.opencode.managed.plist",
+                       preferences / pwd.getpwuid(os.getuid()).pw_name / "ai.opencode.managed.plist"]
+        if any(path.exists() or path.is_symlink() for path in managed):
+            message = "OpenCode reviews require a private configuration without managed OpenCode settings."
+            request.say(message)
+            request.fail("startup_denied", message)
+            return 1
+
+        with tempfile.TemporaryDirectory(prefix="baton-opencode-") as temporary:
+            root = Path(temporary).resolve()
+            config = root / "config"
+            config.mkdir()
+            deny = [{"action": "*", "resource": "*", "effect": "deny"}]
+            (config / "opencode.json").write_text(json.dumps({
+                "update": "disable",
+                "permissions": deny,
+                "agents": {"baton-review": {"mode": "primary", "permissions": deny},
+                           "title": {"disabled": True}},
+                "policies": [{"action": action, "resource": "*", "effect": "deny"}
+                             for action in ("tool.use", "plugin.use", "mcp.use", "skill.use", "websearch.use")],
+            }))
+            environment = {key: value for key, value in os.environ.items()
+                           if not key.startswith("OPENCODE_") or key == "OPENCODE_API_KEY"}
+            environment.update({
+                "HOME": str(root), "PWD": str(root),
+                **{f"XDG_{name.upper()}_HOME": str(root / name) for name in ("config", "data", "cache", "state")},
+                "OPENCODE_CONFIG_DIR": str(config),
+                "OPENCODE_CONFIG_PROJECT_DISABLE": "1", "OPENCODE_DISABLE_CLAUDE_CODE": "1",
+            })
+
+            request.begin_attempt(None, request.log, temporary_cwd=root)
+            with request.log.open("wb") as log, tempfile.TemporaryFile() as stream:
+                status = run_reviewer_command([request.executable, "--version"], request, stdin=None,
+                                              stdout=stream, stderr=log, cwd=root, environment=environment)
+                stream.seek(0)
+                version = re.fullmatch(rb"opencode v2\.(\d+)\.(\d+)", stream.read().strip())
+                if not status and (version is None or tuple(map(int, version.groups())) < (4, 1)):
+                    message = "OpenCode reviews require OpenCode v2.4.1 or a newer v2 release."
+                    request.say(message)
+                    request.fail("startup_denied", message)
+                    status = 1
+                if not status:
+                    stream.seek(0)
+                    stream.truncate()
+                    command = [request.executable, *self.args, self.model_flag, request.model]
+                    status = run_reviewer_command(command, request, stdin=request.combined_input,
+                                                  stdout=stream, stderr=log, cwd=root, environment=environment)
+                    stream.seek(0)
+                    with request.output.open("w", encoding="utf-8") as output:
+                        for line in stream:
+                            try:
+                                event = json.loads(line)
+                                if not isinstance(event, dict):
+                                    raise ValueError
+                            except ValueError:
+                                log.write(b"Invalid OpenCode JSON event.\n")
+                                status = status or 1
+                                continue
+                            session_id = event.get("sessionID")
+                            if isinstance(session_id, str):
+                                try:
+                                    request.update_attempt(session_id=self.normalize_session_id(session_id))
+                                except ValueError:
+                                    pass
+                            if event.get("type") == "text":
+                                part = event.get("part")
+                                if isinstance(part, dict) and isinstance(part.get("text"), str):
+                                    output.write(part["text"])
+                            elif event.get("type") == "tool_use":
+                                log.write(b"Unexpected tool event in OpenCode's tool-free review.\n")
+                                status = status or 1
+                            elif event.get("type") == "error":
+                                error = event.get("error")
+                                message = error.get("message") if isinstance(error, dict) else None
+                                log.write((str(message or "OpenCode reported an error") + "\n").encode())
+                                status = status or 1
+            request.update_attempt(status=status)
+            return status
+
+    def normalize_session_id(self, session_id: str) -> str:
+        if not re.fullmatch(r"ses_[0-9a-f]{12}[A-Za-z0-9]{14}", session_id):
+            raise ValueError("Invalid OpenCode session ID")
+        return session_id
+
+    def verify_resume(self, session_id: str, directory: Path) -> None:
+        # OpenCode creates a session for an unknown ID and follows a known session's saved location.
+        argv = [self.executable(), "api", "session.get", "--param", f"sessionID={session_id}"]
+        try:
+            result = subprocess.run(argv, cwd=directory, env=scrubbed_environment(dict(os.environ, PWD=str(directory))),
+                                    capture_output=True, text=True, timeout=15)
+            if result.returncode:
+                raise ValueError
+            record = json.loads(result.stdout)["data"]
+            location = record["location"]["directory"]
+            if record["id"] != session_id or not isinstance(location, str) or not Path(location).is_absolute():
+                raise ValueError
+        except (OSError, subprocess.TimeoutExpired, KeyError, TypeError, ValueError):
+            raise ProjectError(f"Cannot verify OpenCode session {session_id}; check that it exists on this server.") from None
+        if Path(location).resolve() != directory.resolve():
+            raise ProjectError(f"OpenCode session {session_id} belongs to a different directory: {location}")
+
+    def resume(self, session_id: str, directory: Path) -> list[str]:
+        return [self.executable(), str(directory), "--session", session_id]
+
+    def start(self, directory: Path, prompt: str) -> list[str]:
+        return [self.executable(), str(directory), "--prompt", prompt]
+
+
 PROVIDERS: dict[str, Provider] = {
     # No read_dir_flag: the read-only sandbox already reads any path, and codex's --add-dir grants writes.
     "codex": CodexProvider(
@@ -1033,6 +1167,17 @@ PROVIDERS: dict[str, Provider] = {
         session_id_source="CURSOR_CONVERSATION_ID in the agent shell holds the current chat ID (the ID "
                           "/copy-conversation-id copies); claim reads it when --session-id is omitted.",
         subagent_guidance="Use a Task-tool subagent, which starts with a clean context."),
+    "opencode": OpenCodeProvider(
+        "opencode", "opencode", default_enabled=False, session_env="OPENCODE_SESSION_ID",
+        supports_unattended=False, read_confinement="enforced",
+        args=("run", "--standalone", "--archived", "--agent", "baton-review", "--format", "json"),
+        prompt_delivery=PROMPT_STDIN,
+        session_id_format="ID (ses_…)", skill_dir=".agents/skills",
+        skill_reads=(".agents/skills", ".claude/skills", ".config/opencode/skills"), dedupes_skills=True,
+        session_id_source="OPENCODE_SESSION_ID in the OpenCode shell tool holds the current session ID; "
+                          "claim reads it when --session-id is omitted.",
+        subagent_guidance="Use a fresh OpenCode subagent via the subagent tool. When a model override is required, "
+                          "verify the selected subagent supports that model before dispatch."),
 }
 REVIEW_MODEL_OPTIONS = ("plan_review_model", "implementation_review_model")
 MODEL_OPTIONS = (*REVIEW_MODEL_OPTIONS, "worker_model")
@@ -1062,7 +1207,9 @@ def provider_guidance() -> dict[str, dict[str, str]]:
 
 def provider_settings() -> dict[str, dict[str, Any]]:
     return {name: {"binary": entry.binary, "binary_env": entry.binary_env, "session_env": entry.session_env,
-                   "supports_fork": entry.supports_fork, "read_confinement": entry.read_confinement,
+                   "session_id_format": entry.session_id_format, "supports_fork": entry.supports_fork,
+                   "supports_unattended": entry.supports_unattended,
+                   "read_confinement": entry.read_confinement,
                    "default_enabled": entry.default_enabled, "skill_dir": entry.skill_dir,
                    "skill_reads": list(entry.skill_reads), "dedupes_skills": entry.dedupes_skills,
                    "model_flag": entry.model_flag,
