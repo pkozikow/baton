@@ -55,7 +55,7 @@ replace the defaults. Default destinations are always `~/.agents/skills` and
 `~/.claude/skills`, plus the skill directory of every other registered provider that
 is present: its CLI is on `PATH` (honoring `<NAME>_BIN`) or its skill directory
 already exists. Today that adds `~/.gemini/antigravity-cli/skills` for agy; Codex and
-Cursor share `~/.agents/skills` and Claude uses `~/.claude/skills`. The command
+Cursor and OpenCode share `~/.agents/skills` and Claude uses `~/.claude/skills`. The command
 prints each skipped directory and why.
 
 Every provider should discover each Baton skill exactly once. Installation warns

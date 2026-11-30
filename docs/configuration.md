@@ -386,6 +386,7 @@ worker model), the tier's effort goes with its model. A literal model ID or
 | claude | `low`, `medium`, `high`, `xhigh`, `max` | `--effort EFFORT` |
 | agy | `low`, `medium`, `high`, `xhigh`, `max` | `--effort EFFORT` |
 | cursor | none | nothing: choose the effort in the model ID, such as `MODEL[effort=high]` |
+| opencode | model-specific | select a variant with `PROVIDER/MODEL#VARIANT` |
 
 - An effort is validated against its provider's list when it is set and whenever
   the configuration is loaded. Providers without an effort control reject the
@@ -449,7 +450,7 @@ doctor` validates worker references and smoke-tests non-default targets; see
 
 Baton's agent CLIs come from a built-in registry (`baton/providers.py`); users do
 not define providers in configuration. The registered providers are `codex`,
-`claude`, `agy` (Antigravity) and `cursor`. Each can own a project, resume it, fork
+`claude`, `agy` (Antigravity), `cursor` and `opencode`. Each can own a project, resume it, fork
 or start a fresh exploratory session, run interactive retrospectives, and receive
 skills. `<NAME>_BIN` (for example `CODEX_BIN` or `CURSOR_BIN`, whose default
 executable is `agent`) overrides an executable for every launch, including
@@ -457,10 +458,10 @@ interactive ones.
 
 A session claim without `--session-id` reads only the selected provider's session
 variable: `CODEX_THREAD_ID`, `CLAUDE_CODE_SESSION_ID`,
-`ANTIGRAVITY_CONVERSATION_ID` or `CURSOR_CONVERSATION_ID`. Every CLI Baton launches
-runs without any registered session variable, so a child cannot inherit and claim
-the owner's identity. Providers without a native fork (agy, Cursor) start a fresh
-session where others fork.
+`ANTIGRAVITY_CONVERSATION_ID`, `CURSOR_CONVERSATION_ID` or
+`OPENCODE_SESSION_ID`. Every CLI Baton launches runs with registered session
+variables removed to protect the owner's identity. Baton starts fresh exploratory
+and retrospective sessions for agy, Cursor and OpenCode.
 
 `baton config show --section providers` prints the registry: executables and
 override variables, session variables, fork and review settings, skill
@@ -480,3 +481,31 @@ run --reviewers cursor`); an absent model
 setting uses the CLI default. Saving a Cursor model with
 `--plan-review-model cursor=MODEL_ID` or `--implementation-review-model
 cursor=MODEL_ID` adds it to that workflow's default reviewer set.
+
+### OpenCode
+
+OpenCode v2.4.1 and newer v2 releases support project ownership, owner resume,
+fresh exploratory sessions, interactive retrospectives, and opt-in reviews.
+`OPENCODE_BIN` overrides the executable. The OpenCode shell tool exposes the
+current native `ses_…` ID through `OPENCODE_SESSION_ID`. Resume verifies the saved
+session location before opening it. OpenCode forks retain their saved location,
+so Baton uses a fresh session when opening an exploratory or retrospective session.
+
+Select OpenCode for the review workflows you want to enable:
+
+```sh
+baton config set --plan-review-model opencode=default
+baton config set --implementation-review-model 'opencode=PROVIDER/MODEL#VARIANT'
+```
+
+`default` uses OpenCode's configured default model. You can also specify a model
+ID, with a supported variant after `#` when needed. Reviews and doctor smoke
+tests use the local OpenCode server's model settings and active logins. For
+example, a saved **Sign in with ChatGPT** account works with the subscription
+models OpenCode offers under `openai/`. OpenCode handles account selection and
+token refresh. [OpenCode provider authentication](https://opencode.ai/docs/cli/providers/)
+
+Baton sends the embedded plan, diff, and per-file context to OpenCode's stateless
+text endpoint. This generation uses no agent session or tools. When OpenCode's
+background service is disabled, Baton uses a temporary server with the same
+local profile. Use another Baton provider for unattended retrospectives.

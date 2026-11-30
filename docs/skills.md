@@ -89,7 +89,8 @@ files (Markdown, reStructuredText, text, `.gitignore`, license files), then data
 schema files (YAML, JSON, CSV, XML, snapshots), then generated, lock and binary files. The default stays below the
 size at which agy silently drops the rest of its message (about 191,000 bytes), and
 every provider gets the same input. Reviewers open the other diffs, and the
-surrounding code, on demand: they may read the repository and the diffs directory.
+surrounding code, on demand when their provider allows file reads. OpenCode
+reviews use the embedded input with tools disabled.
 The record lists what was and was not embedded, and the stderr warning names the
 index; executors report whether reviewers read the non-embedded diffs. A failed
 `git fetch` (for example in a restricted sandbox) is a recorded warning, and the
@@ -127,7 +128,9 @@ its session ID and process group. An attempt is recorded when it starts and its
 session ID as soon as it is known, so a killed run still names its sessions. Each
 Codex fallback and each retry is a separate attempt; the accepted one is marked.
 Claude reviewers get a fresh session ID per attempt, Codex reports its own in its
-log and agy in its stream; Cursor exposes none. agy runs in a private temporary
+log and agy in its stream. OpenCode reviews use stateless generation. Cursor
+exposes no session ID.
+agy runs in a private temporary
 directory that its attempt removes, so that directory is recorded apart from the
 working directory and `show` says whether it is still present. A run that fails
 before its reviewers start records its error, and `show` names each failed
@@ -136,8 +139,7 @@ Command lines and prompts are not recorded.
 
 `baton review show RUN` (a run ID, run directory or `run.json`) prints the record,
 marking paths that no longer exist, and each attempt's provider, session ID and
-working directory, so a reviewer session can be reopened with that provider's own
-CLI. Reviewer sessions hold the untrusted diff or plan text they reviewed. A
+working directory. Use the provider's CLI to reopen sessions it retains. Reviewer sessions hold the untrusted diff or plan text they reviewed. A
 `running` record whose runner process is gone, or whose PID now belongs to another
 process, is shown as `interrupted`; this is how a dispatcher confirms that a
 backgrounded run finished. A runner killed outright (SIGKILL) cannot stop its

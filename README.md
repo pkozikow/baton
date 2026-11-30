@@ -16,9 +16,10 @@ Baton is a CLI for running projects that span several repositories and several
 agents at once. It manages Git worktrees for each participating repository, keeps
 plans, reviews, and retrospectives in a shared artifact checkout, and gives
 coordinating agents a shared blackboard and task list with ownership rules.
-Codex, Claude Code, Antigravity, and Cursor are built-in providers: any of them can
-own a project, and they run the review and retrospective workflows. The Python runtime uses only the standard
-library; the optional web UI ships two vendored browser libraries (see [Web UI](docs/web.md)).
+Codex, Claude Code, Antigravity, Cursor, and OpenCode can own projects and run
+reviews and interactive retrospectives. See [Providers](docs/configuration.md#providers)
+for unattended support. The Python runtime uses only the standard library, and
+the optional web UI ships two vendored browser libraries (see [Web UI](docs/web.md)).
 
 ## Operating principles
 
@@ -49,7 +50,7 @@ library; the optional web UI ships two vendored browser libraries (see [Web UI](
 - Git and Bash
 - [`uv`](https://docs.astral.sh/uv/) for installation
 - GitHub CLI (`gh`) for pull request and native stack operations
-- Optional: Codex, Claude Code, Antigravity, or Cursor as project owners, reviewers and retro authors
+- Optional: Codex, Claude Code, Antigravity, Cursor, or OpenCode as project owners and reviewers
 - Optional: `gws` (Google Workspace CLI) and `mmdc` (Mermaid CLI) for [Google Doc archives](docs/gdoc.md)
 
 ## Install

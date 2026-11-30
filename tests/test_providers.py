@@ -73,7 +73,7 @@ class ProviderContractTest(unittest.TestCase):
                     try:
                         argv, delivery = entry.exec_unattended(session_id, WORKSPACE, PROMPT)
                     except UnsupportedProviderOperation:
-                        self.assertTrue(session_id is not None and not entry.supports_fork)
+                        self.assertTrue(not entry.supports_unattended or (session_id is not None and not entry.supports_fork))
                         continue
                     self.assert_argv(argv, entry)
                     self.assertIn(delivery, (PROMPT_ARGV, PROMPT_STDIN))
@@ -102,7 +102,11 @@ class ProviderContractTest(unittest.TestCase):
             with self.subTest(provider=name), patch.dict(os.environ, {entry.binary_env: "/opt/bin/custom"}):
                 self.assertEqual(entry.resume(SESSION, DIRECTORY)[0], "/opt/bin/custom")
                 self.assertEqual(entry.start(DIRECTORY, PROMPT)[0], "/opt/bin/custom")
-                self.assertEqual(entry.exec_unattended(None, WORKSPACE, PROMPT)[0][0], "/opt/bin/custom")
+                if entry.supports_unattended:
+                    self.assertEqual(entry.exec_unattended(None, WORKSPACE, PROMPT)[0][0], "/opt/bin/custom")
+                else:
+                    with self.assertRaises(UnsupportedProviderOperation):
+                        entry.exec_unattended(None, WORKSPACE, PROMPT)
 
     def test_environment_names_derive_from_the_provider_name(self) -> None:
         hyphenated = replace(provider_fixtures.EXTRA, name="my-cli")
@@ -115,10 +119,10 @@ class ProviderContractTest(unittest.TestCase):
 
     def test_session_variables_are_scrubbed_for_children(self) -> None:
         environment = {"PATH": "/bin", "CODEX_THREAD_ID": SESSION, "CLAUDE_CODE_SESSION_ID": SESSION,
-                       "CURSOR_CONVERSATION_ID": SESSION, "EXTRA_SESSION_ID": SESSION}
+                       "CURSOR_CONVERSATION_ID": SESSION, "EXTRA_SESSION_ID": SESSION, "OPENCODE_SESSION_ID": SESSION}
         self.assertEqual(scrubbed_environment(environment), {"PATH": "/bin"})
         self.assertEqual(session_variables(), {"CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID",
-                                               "CURSOR_CONVERSATION_ID", "EXTRA_SESSION_ID"})
+                                               "CURSOR_CONVERSATION_ID", "EXTRA_SESSION_ID", "OPENCODE_SESSION_ID"})
 
     def test_guidance_covers_every_provider(self) -> None:
         self.assertEqual(set(provider_guidance()), set(PROVIDERS))

@@ -339,7 +339,9 @@ def summary_batches(manifest: dict[str, Any], inputs: list[SummaryInput], capaci
 
 
 def synthesize(manifest: dict[str, Any], provider_name: str, state: Path, timeout: int) -> str:
-    get_provider(provider_name)
+    provider = get_provider(provider_name)
+    if not provider.supports_unattended:
+        raise ProjectError(f"{provider_name} has no unattended mode that meets Baton's safety floor.")
     if provider_name not in CAPACITIES:
         raise ProjectError("Cannot establish a safe input capacity for this provider.")
     deadline = time.monotonic() + timeout

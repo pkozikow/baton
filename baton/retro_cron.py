@@ -66,6 +66,8 @@ def cron_entry(schedule: str, *, executable: Path, environment: Mapping[str, str
     if provider is not None:
         if provider not in PROVIDERS:
             raise ValueError(f"Unknown weekly retrospective provider: {provider}")
+        if not PROVIDERS[provider].supports_unattended:
+            raise ValueError(f"{provider} has no unattended mode that meets Baton's safety floor.")
         action = ["run-weekly", "--provider", provider]
     else:
         from .retro_automation import duration

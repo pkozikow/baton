@@ -79,7 +79,7 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--selector", help="Full UUID, project name, or active slot (default: current project's branch)")
         if action == "claim":
             command.add_argument("--provider", choices=tuple(PROVIDERS), required=True)
-            command.add_argument("--session-id", help="Current session UUID (default: the provider's session "
+            command.add_argument("--session-id", help="Current provider session ID (default: the provider's session "
                                                       "variable, when it has one; see provider_guidance)")
     create = commands.add_parser("create")
     create.add_argument("name")

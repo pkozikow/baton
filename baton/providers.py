@@ -20,7 +20,7 @@ Contract for a provider (enforced by tests/test_providers.py):
   invocation must also keep user and project settings from widening it (Claude's
   ``--restricted``). ``read_confinement`` documents whether the CLI enforces reads
   (``enforced``) or only the prompt asks (``best_effort``).
-- ``session_env`` names the variable holding the current session UUID inside the
+- ``session_env`` names the variable holding the native session ID inside the
   agent's shell, or ``None`` when no verified variable exists. Baton scrubs every
   registered ``session_env`` from the CLIs it launches so a child cannot inherit and
   claim the owner's identity.
@@ -70,6 +70,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from typing import IO, Any, ClassVar, TextIO
@@ -318,10 +319,12 @@ class Provider:
     prompt_delivery: str = PROMPT_ARGV
     default_enabled: bool = True
     session_env: str | None = None
+    session_id_format: str = "UUID"
     skill_dir: str = ".agents/skills"
     skill_reads: tuple[str, ...] = (".agents/skills",)
     dedupes_skills: bool = False
     supports_fork: bool = False
+    supports_unattended: bool = True
     read_confinement: str = "best_effort"
     session_id_source: str = ""
     subagent_guidance: str = ""
@@ -356,6 +359,12 @@ class Provider:
             claim += " --session-id <current-session-uuid>"
         return {"claim_command": claim, "session_id_source": self.session_id_source,
                 "fresh_subagent": self.subagent_guidance}
+
+    def normalize_session_id(self, session_id: str) -> str:
+        return str(uuid.UUID(session_id))
+
+    def verify_resume(self, session_id: str, directory: Path) -> None:
+        """Check a session before launching a CLI that might otherwise create it or open another location."""
 
     def resume(self, session_id: str, directory: Path) -> list[str]:
         raise NotImplementedError
@@ -448,7 +457,8 @@ class Provider:
 def run_reviewer_command(command: list[str], request: ReviewRequest, *, stdin: Path | None,
                          stdout: IO[bytes], stderr: IO[bytes], cwd: Path | None = None,
                          completed: Callable[[], bool] | None = None,
-                         progress: Callable[[], None] | None = None) -> int:
+                         progress: Callable[[], None] | None = None,
+                         environment: Mapping[str, str] | None = None) -> int:
     """Runs one CLI in its own process group with the request's timeout; returns 124 on timeout.
 
     ``cwd`` defaults to the request's working directory. ``progress``, when given, is polled about once a
@@ -462,7 +472,7 @@ def run_reviewer_command(command: list[str], request: ReviewRequest, *, stdin: P
     processes = request.processes or ProcessGroups()
     with open(stdin if stdin is not None else os.devnull, "rb") as handle:
         process = processes.launch(command, stdin=handle, stdout=stdout, stderr=stderr,
-                                   env=scrubbed_environment(), cwd=cwd or request.cwd)
+                                   env=scrubbed_environment(environment), cwd=cwd or request.cwd)
         if process is None:
             return 124
         if request.attempts and request.attempts[-1].get("status") is None:
@@ -994,6 +1004,51 @@ class CursorProvider(Provider):
                 "--workspace", str(workspace), prompt], PROMPT_ARGV
 
 
+class OpenCodeProvider(Provider):
+    validates_review = True
+
+    def run_review(self, request: ReviewRequest) -> int:
+        # The stateless native endpoint resolves OpenCode's models and sign-ins without entering its agent loop.
+        client = Path(__file__).with_name("opencode_client.py")
+        command = [sys.executable, str(client), request.executable, request.model]
+        with tempfile.TemporaryDirectory(prefix="baton-opencode-") as temporary:
+            root = Path(temporary).resolve()
+            request.begin_attempt(None, request.log, temporary_cwd=root)
+            with request.log.open("wb") as log, request.output.open("wb") as output:
+                status = run_reviewer_command(command, request, stdin=request.combined_input, stdout=output, stderr=log,
+                                              cwd=root, environment=dict(os.environ, PWD=str(root)))
+        request.update_attempt(status=status)
+        return status
+
+    def normalize_session_id(self, session_id: str) -> str:
+        if not re.fullmatch(r"ses_[0-9a-f]{12}[A-Za-z0-9]{14}", session_id):
+            raise ValueError("Invalid OpenCode session ID")
+        return session_id
+
+    def verify_resume(self, session_id: str, directory: Path) -> None:
+        # OpenCode creates a session for an unknown ID and follows a known session's saved location.
+        argv = [self.executable(), "api", "session.get", "--param", f"sessionID={session_id}"]
+        try:
+            result = subprocess.run(argv, cwd=directory, env=scrubbed_environment(dict(os.environ, PWD=str(directory))),
+                                    capture_output=True, text=True, timeout=15)
+            if result.returncode:
+                raise ValueError
+            record = json.loads(result.stdout)["data"]
+            location = record["location"]["directory"]
+            if record["id"] != session_id or not isinstance(location, str) or not Path(location).is_absolute():
+                raise ValueError
+        except (OSError, subprocess.TimeoutExpired, KeyError, TypeError, ValueError):
+            raise ProjectError(f"Cannot verify OpenCode session {session_id}; check that it exists on this server.") from None
+        if Path(location).resolve() != directory.resolve():
+            raise ProjectError(f"OpenCode session {session_id} belongs to a different directory: {location}")
+
+    def resume(self, session_id: str, directory: Path) -> list[str]:
+        return [self.executable(), str(directory), "--session", session_id]
+
+    def start(self, directory: Path, prompt: str) -> list[str]:
+        return [self.executable(), str(directory), "--prompt", prompt]
+
+
 PROVIDERS: dict[str, Provider] = {
     # No read_dir_flag: the read-only sandbox already reads any path, and codex's --add-dir grants writes.
     "codex": CodexProvider(
@@ -1033,6 +1088,16 @@ PROVIDERS: dict[str, Provider] = {
         session_id_source="CURSOR_CONVERSATION_ID in the agent shell holds the current chat ID (the ID "
                           "/copy-conversation-id copies); claim reads it when --session-id is omitted.",
         subagent_guidance="Use a Task-tool subagent, which starts with a clean context."),
+    "opencode": OpenCodeProvider(
+        "opencode", "opencode", default_enabled=False, session_env="OPENCODE_SESSION_ID",
+        supports_unattended=False, read_confinement="enforced",
+        prompt_delivery=PROMPT_STDIN,
+        session_id_format="ID (ses_…)", skill_dir=".agents/skills",
+        skill_reads=(".agents/skills", ".claude/skills", ".config/opencode/skills"), dedupes_skills=True,
+        session_id_source="OPENCODE_SESSION_ID in the OpenCode shell tool holds the current session ID; "
+                          "claim reads it when --session-id is omitted.",
+        subagent_guidance="Use a fresh OpenCode subagent via the subagent tool. When a model override is required, "
+                          "verify the selected subagent supports that model before dispatch."),
 }
 REVIEW_MODEL_OPTIONS = ("plan_review_model", "implementation_review_model")
 MODEL_OPTIONS = (*REVIEW_MODEL_OPTIONS, "worker_model")
@@ -1062,7 +1127,9 @@ def provider_guidance() -> dict[str, dict[str, str]]:
 
 def provider_settings() -> dict[str, dict[str, Any]]:
     return {name: {"binary": entry.binary, "binary_env": entry.binary_env, "session_env": entry.session_env,
-                   "supports_fork": entry.supports_fork, "read_confinement": entry.read_confinement,
+                   "session_id_format": entry.session_id_format, "supports_fork": entry.supports_fork,
+                   "supports_unattended": entry.supports_unattended,
+                   "read_confinement": entry.read_confinement,
                    "default_enabled": entry.default_enabled, "skill_dir": entry.skill_dir,
                    "skill_reads": list(entry.skill_reads), "dedupes_skills": entry.dedupes_skills,
                    "model_flag": entry.model_flag,
