@@ -491,18 +491,21 @@ current native `ses_…` ID through `OPENCODE_SESSION_ID`. Resume verifies the s
 session location before opening it. OpenCode forks retain their saved location,
 so Baton uses a fresh session when opening an exploratory or retrospective session.
 
-Configure an explicit model for the review workflows you want to enable:
+Select OpenCode for the review workflows you want to enable:
 
 ```sh
-baton config set --plan-review-model 'opencode=PROVIDER/MODEL'
+baton config set --plan-review-model opencode=default
 baton config set --implementation-review-model 'opencode=PROVIDER/MODEL#VARIANT'
 ```
 
-Use an OpenCode model ID, with a supported variant after `#` when needed. Review
-and doctor runs use a private standalone OpenCode instance with tools disabled.
-They consume the embedded plan, diff, and per-file context. Supply credentials
-through the selected OpenCode model provider's environment variables. Interactive
-sessions use your normal OpenCode configuration and saved credentials. Review
-logs keep the resulting text and session ID, and the private session storage
-expires when the run ends. Use another Baton provider for unattended
-retrospectives. [OpenCode CLI](https://opencode.ai/docs/cli/)
+`default` uses OpenCode's configured default model. You can also specify a model
+ID, with a supported variant after `#` when needed. Reviews and doctor smoke
+tests use the local OpenCode server's model settings and active logins. For
+example, a saved **Sign in with ChatGPT** account works with the subscription
+models OpenCode offers under `openai/`. OpenCode handles account selection and
+token refresh. [OpenCode provider authentication](https://opencode.ai/docs/cli/providers/)
+
+Baton sends the embedded plan, diff, and per-file context to OpenCode's stateless
+text endpoint. This generation uses no agent session or tools. When OpenCode's
+background service is disabled, Baton uses a temporary server with the same
+local profile. Use another Baton provider for unattended retrospectives.

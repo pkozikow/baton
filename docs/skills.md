@@ -128,9 +128,8 @@ its session ID and process group. An attempt is recorded when it starts and its
 session ID as soon as it is known, so a killed run still names its sessions. Each
 Codex fallback and each retry is a separate attempt; the accepted one is marked.
 Claude reviewers get a fresh session ID per attempt, Codex reports its own in its
-log and agy in its stream. OpenCode's session ID is read from its stream after
-the attempt ends, and its temporary session storage is removed. Cursor exposes
-no session ID.
+log and agy in its stream. OpenCode reviews use stateless generation. Cursor
+exposes no session ID.
 agy runs in a private temporary
 directory that its attempt removes, so that directory is recorded apart from the
 working directory and `show` says whether it is still present. A run that fails

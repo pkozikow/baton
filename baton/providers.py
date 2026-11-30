@@ -65,7 +65,6 @@ import json
 import math
 import os
 from pathlib import Path
-import pwd
 import re
 import shutil
 import signal
@@ -1009,95 +1008,17 @@ class OpenCodeProvider(Provider):
     validates_review = True
 
     def run_review(self, request: ReviewRequest) -> int:
-        if request.model == "default":
-            message = "OpenCode reviews require an explicit provider/model ID."
-            request.say(message)
-            request.fail("startup_denied", message)
-            return 1
-
-        # Managed settings have higher precedence than a private OpenCode config.
-        managed = [Path("/etc/opencode")]
-        if sys.platform == "darwin":
-            preferences = Path("/Library/Managed Preferences")
-            managed = [Path("/Library/Application Support/opencode"),
-                       preferences / "ai.opencode.managed.plist",
-                       preferences / pwd.getpwuid(os.getuid()).pw_name / "ai.opencode.managed.plist"]
-        if any(path.exists() or path.is_symlink() for path in managed):
-            message = "OpenCode reviews require a private configuration without managed OpenCode settings."
-            request.say(message)
-            request.fail("startup_denied", message)
-            return 1
-
+        # The stateless native endpoint resolves OpenCode's models and sign-ins without entering its agent loop.
+        client = Path(__file__).with_name("opencode_client.py")
+        command = [sys.executable, str(client), request.executable, request.model]
         with tempfile.TemporaryDirectory(prefix="baton-opencode-") as temporary:
             root = Path(temporary).resolve()
-            config = root / "config"
-            config.mkdir()
-            deny = [{"action": "*", "resource": "*", "effect": "deny"}]
-            (config / "opencode.json").write_text(json.dumps({
-                "update": "disable",
-                "permissions": deny,
-                "agents": {"baton-review": {"mode": "primary", "permissions": deny},
-                           "title": {"disabled": True}},
-                "policies": [{"action": action, "resource": "*", "effect": "deny"}
-                             for action in ("tool.use", "plugin.use", "mcp.use", "skill.use", "websearch.use")],
-            }))
-            environment = {key: value for key, value in os.environ.items()
-                           if not key.startswith("OPENCODE_") or key == "OPENCODE_API_KEY"}
-            environment.update({
-                "HOME": str(root), "PWD": str(root),
-                **{f"XDG_{name.upper()}_HOME": str(root / name) for name in ("config", "data", "cache", "state")},
-                "OPENCODE_CONFIG_DIR": str(config),
-                "OPENCODE_CONFIG_PROJECT_DISABLE": "1", "OPENCODE_DISABLE_CLAUDE_CODE": "1",
-            })
-
             request.begin_attempt(None, request.log, temporary_cwd=root)
-            with request.log.open("wb") as log, tempfile.TemporaryFile() as stream:
-                status = run_reviewer_command([request.executable, "--version"], request, stdin=None,
-                                              stdout=stream, stderr=log, cwd=root, environment=environment)
-                stream.seek(0)
-                version = re.fullmatch(rb"opencode v2\.(\d+)\.(\d+)", stream.read().strip())
-                if not status and (version is None or tuple(map(int, version.groups())) < (4, 1)):
-                    message = "OpenCode reviews require OpenCode v2.4.1 or a newer v2 release."
-                    request.say(message)
-                    request.fail("startup_denied", message)
-                    status = 1
-                if not status:
-                    stream.seek(0)
-                    stream.truncate()
-                    command = [request.executable, *self.args, self.model_flag, request.model]
-                    status = run_reviewer_command(command, request, stdin=request.combined_input,
-                                                  stdout=stream, stderr=log, cwd=root, environment=environment)
-                    stream.seek(0)
-                    with request.output.open("w", encoding="utf-8") as output:
-                        for line in stream:
-                            try:
-                                event = json.loads(line)
-                                if not isinstance(event, dict):
-                                    raise ValueError
-                            except ValueError:
-                                log.write(b"Invalid OpenCode JSON event.\n")
-                                status = status or 1
-                                continue
-                            session_id = event.get("sessionID")
-                            if isinstance(session_id, str):
-                                try:
-                                    request.update_attempt(session_id=self.normalize_session_id(session_id))
-                                except ValueError:
-                                    pass
-                            if event.get("type") == "text":
-                                part = event.get("part")
-                                if isinstance(part, dict) and isinstance(part.get("text"), str):
-                                    output.write(part["text"])
-                            elif event.get("type") == "tool_use":
-                                log.write(b"Unexpected tool event in OpenCode's tool-free review.\n")
-                                status = status or 1
-                            elif event.get("type") == "error":
-                                error = event.get("error")
-                                message = error.get("message") if isinstance(error, dict) else None
-                                log.write((str(message or "OpenCode reported an error") + "\n").encode())
-                                status = status or 1
-            request.update_attempt(status=status)
-            return status
+            with request.log.open("wb") as log, request.output.open("wb") as output:
+                status = run_reviewer_command(command, request, stdin=request.combined_input, stdout=output, stderr=log,
+                                              cwd=root, environment=dict(os.environ, PWD=str(root)))
+        request.update_attempt(status=status)
+        return status
 
     def normalize_session_id(self, session_id: str) -> str:
         if not re.fullmatch(r"ses_[0-9a-f]{12}[A-Za-z0-9]{14}", session_id):
@@ -1170,7 +1091,6 @@ PROVIDERS: dict[str, Provider] = {
     "opencode": OpenCodeProvider(
         "opencode", "opencode", default_enabled=False, session_env="OPENCODE_SESSION_ID",
         supports_unattended=False, read_confinement="enforced",
-        args=("run", "--standalone", "--archived", "--agent", "baton-review", "--format", "json"),
         prompt_delivery=PROMPT_STDIN,
         session_id_format="ID (ses_…)", skill_dir=".agents/skills",
         skill_reads=(".agents/skills", ".claude/skills", ".config/opencode/skills"), dedupes_skills=True,

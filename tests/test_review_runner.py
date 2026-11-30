@@ -6,7 +6,9 @@ validation and preflight ordering; the rest cover the run record, sessions, per-
 failure handling.
 """
 
+import base64
 from dataclasses import replace
+import http.server
 import io
 import json
 import os
@@ -19,6 +21,7 @@ import threading
 import time
 import unittest
 import uuid
+from urllib.parse import parse_qs, urlsplit
 
 from baton.review_runner import FileDiff, diff_file_names
 from baton.providers import (AGY_REVIEW_NOTE, PROMPT_STDIN, PROVIDERS, ProcessGroups, ReviewRequest, classify_failure,
@@ -39,6 +42,11 @@ STUB = r'''#!/usr/bin/env python3
 import json, os, pathlib, signal, subprocess, sys, time
 name = pathlib.Path(sys.argv[0]).name.removeprefix("fake-")
 args = sys.argv[1:]
+if name == "opencode" and args[:1] == ["serve"]:
+    assert args == ["serve", "--stdio", "--hostname", "127.0.0.1", "--port", "0"]
+    print(json.dumps({"url": os.environ["OPENCODE_TEST_URL"]}), flush=True)
+    sys.stdin.read()
+    raise SystemExit(0)
 stdin = sys.stdin.buffer.read().decode("utf-8", errors="replace")
 root = pathlib.Path(os.environ["REVIEW_TEST_ROOT"])
 if name == "opencode" and args == ["--version"]:
@@ -63,19 +71,13 @@ behavior = os.environ.get("STUB_" + name.upper(), "ok")
 review = ''' + repr(REVIEW) + r'''
 
 if name == "opencode":
-    config = pathlib.Path(os.environ["OPENCODE_CONFIG_DIR"]) / "opencode.json"
-    (root / "opencode-environment.json").write_text(json.dumps({
-        "config": json.loads(config.read_text()), "home": os.environ["HOME"], "pwd": os.environ["PWD"],
-        "data": os.environ["XDG_DATA_HOME"], "project_disabled": os.environ["OPENCODE_CONFIG_PROJECT_DISABLE"],
-        "session": os.environ.get("OPENCODE_SESSION_ID"), "override": os.environ.get("OPENCODE_CONFIG_CONTENT"),
-    }))
-    session = "ses_123456abcdefABCDEFGHIJKLMN"
-    for chunk in (review[:15], review[15:]):
-        print(json.dumps({"sessionID": session, "type": "text", "part": {"text": chunk}}))
-    if behavior == "auth":
-        print(json.dumps({"type": "error", "error": {"message": "HTTP 401 unauthorized"}}))
-    elif behavior == "tool":
-        print(json.dumps({"type": "tool_use", "sessionID": session}))
+    replies = {
+        ("service", "get", "disabled"): os.environ.get("OPENCODE_TEST_DISABLED", "false"),
+        ("service", "start"): os.environ["OPENCODE_TEST_URL"],
+        ("debug", "paths", "state"): os.environ["OPENCODE_TEST_STATE"],
+        ("debug", "paths", "config"): os.environ["OPENCODE_TEST_CONFIG"],
+    }
+    print("" if args[:3] == ["service", "get", "env"] else replies[tuple(args)])
     raise SystemExit(0)
 
 def emit(text):
@@ -304,6 +306,62 @@ class ReviewRunnerFixture(unittest.TestCase):
         path = self.root / f"{name}.calls"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
+    def start_opencode(self, *, status: int = 200, body: dict | None = None, disabled: bool = False
+                       ) -> tuple[list[dict], Path]:
+        calls = []
+        paths = []
+        config = self.root / "opencode-config"
+        config.mkdir()
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                pass
+
+            def send_json(self, code: int, data: dict) -> None:
+                response = json.dumps(data).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(response)))
+                self.end_headers()
+                self.wfile.write(response)
+
+            def do_GET(self) -> None:
+                path = urlsplit(self.path)
+                if parse_qs(path.query) != {"location[directory]": [str(config)]}:
+                    self.send_json(400, {})
+                    return
+                paths.append(path.path)
+                if path.path == "/api/plugin":
+                    plugins = ("opencode.config.provider", "opencode.config.policy", "opencode.provider.chatgpt")
+                    inventory = [] if len(paths) == 1 else [
+                        {"id": name, "state": {"status": "active"}} for name in plugins
+                    ]
+                elif path.path == "/api/model":
+                    inventory = [{"providerID": "openai", "id": name} for name in ("model", "m")]
+                else:
+                    self.send_json(404, {})
+                    return
+                self.send_json(200, {"data": inventory, "location": {"directory": str(config)}})
+
+            def do_POST(self) -> None:
+                calls.append({"path": self.path, "body": json.loads(self.rfile.read(int(self.headers["Content-Length"]))),
+                              "authorization": self.headers.get("Authorization"), "preflight": paths.copy()})
+                self.send_json(status, body if body is not None else {"data": {"text": REVIEW}})
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}"
+        state = self.root / "opencode-state"
+        state.mkdir()
+        registration = state / "service.json"
+        registration.write_text(json.dumps({"url": url, "password": "local-fixture-password"}))
+        registration.chmod(0o600)
+        self.env.update(OPENCODE_TEST_URL=url, OPENCODE_TEST_STATE=str(state), OPENCODE_TEST_CONFIG=str(config),
+                        OPENCODE_TEST_DISABLED=str(disabled).lower())
+        return calls, registration
+
     def all_calls(self) -> dict[str, list[dict]]:
         return {name: self.calls(name) for name in self.bins if self.calls(name)}
 
@@ -349,12 +407,14 @@ class ReviewRunnerFixture(unittest.TestCase):
 
 class PlanReviewGoldenTest(ReviewRunnerFixture):
     def test_opencode_can_be_selected_by_an_explicit_plan_model(self) -> None:
+        calls, _ = self.start_opencode()
         self.config.write_text(json.dumps({"plan_review_model": {"opencode": "openai/model#high"}}))
         result = self.plan_review(reviewers=None)
         self.assertIn("Coverage: 1 of 1 reviewers produced a review", result.stdout)
         entry = self.reviewer(result, "opencode")
         self.assertEqual(entry["model"], "openai/model#high")
-        self.assertEqual(entry["attempts"][0]["session_id"], "ses_123456abcdefABCDEFGHIJKLMN")
+        self.assertIsNone(entry["attempts"][0]["session_id"])
+        self.assertEqual(calls[0]["body"]["model"], {"providerID": "openai", "id": "model", "variant": "high"})
         self.assertEqual(set(self.all_calls()), {"opencode"})
 
     def test_all_providers_files_arguments_and_stdout(self) -> None:
@@ -1596,10 +1656,12 @@ class ProviderReviewTest(ReviewRunnerFixture):
         stub.write_text(STUB)
         stub.chmod(0o755)
         bypass = ("bypassPermissions", "acceptEdits", "--force", "--yolo", "danger-full-access", "workspace-write")
+        self.configure_opencode()
         with provider_fixtures.registered():
             for name, provider in PROVIDERS.items():
                 with self.subTest(provider=name):
-                    self.assertEqual(provider.review(self.request(name, model="m", read_dirs=(self.root,))), 0)
+                    model = "openai/m" if name == "opencode" else "m"
+                    self.assertEqual(provider.review(self.request(name, model=model, read_dirs=(self.root,))), 0)
                     args = self.calls(name)[-1]["args"]
                     self.assertFalse([value for value in args
                                       if value in bypass or value.startswith("--dangerously")], args)
@@ -1619,52 +1681,70 @@ class ProviderReviewTest(ReviewRunnerFixture):
         self.assertFalse((self.root / "work/agy.work").exists())
         self.assertEqual(self.calls("cursor")[-1]["args"][2:5], ["text", "--mode", "ask"])
 
-    def test_opencode_uses_private_config_and_streams_text_with_native_session_id(self) -> None:
-        self.env_patch("OPENCODE_CONFIG_CONTENT", '{"agent": "untrusted override"}')
-        self.env_patch("OPENCODE_SESSION_ID", "inherited")
+    def configure_opencode(self, **options: object) -> tuple[list[dict], Path]:
+        calls, registration = self.start_opencode(**options)
+        for name in ("OPENCODE_TEST_URL", "OPENCODE_TEST_STATE", "OPENCODE_TEST_CONFIG", "OPENCODE_TEST_DISABLED"):
+            self.env_patch(name, self.env[name])
+        return calls, registration
+
+    def test_opencode_reuses_the_local_service_for_large_tool_free_reviews(self) -> None:
+        calls, _ = self.configure_opencode()
         request = self.request("opencode", model="openai/model#high", read_dirs=(self.root,), cwd=self.root)
+        prompt = "Quoted \"text\" with 日本語 🦊\r\n" * 11000
+        request.combined_input.write_bytes(prompt.encode())
         self.assertEqual(PROVIDERS["opencode"].review(request), 0)
         self.assertEqual(request.output.read_text(), REVIEW)
-        self.assertEqual(request.attempts[0]["session_id"], "ses_123456abcdefABCDEFGHIJKLMN")
-        [call] = self.calls("opencode")
-        self.assertEqual(call["args"], ["run", "--standalone", "--archived", "--agent", "baton-review",
-                                        "--format", "json", "--model", "openai/model#high"])
-        self.assertEqual(call["stdin"], request.combined_input.read_text())
-        environment = json.loads((self.root / "opencode-environment.json").read_text())
-        self.assertEqual(environment["pwd"], call["cwd"])
-        self.assertEqual(environment["home"], call["cwd"])
-        self.assertEqual(environment["data"], str(Path(call["cwd"]) / "data"))
-        self.assertNotEqual(environment["pwd"], str(self.root))
-        self.assertFalse(Path(call["cwd"]).exists())
-        self.assertEqual(environment["project_disabled"], "1")
-        self.assertIsNone(environment["session"])
-        self.assertIsNone(environment["override"])
-        config = environment["config"]
-        deny = [{"action": "*", "resource": "*", "effect": "deny"}]
-        self.assertEqual(config["permissions"], deny)
-        self.assertEqual(config["agents"]["baton-review"]["permissions"], deny)
-        self.assertIn({"action": "tool.use", "resource": "*", "effect": "deny"}, config["policies"])
+        self.assertIsNone(request.attempts[0]["session_id"])
+        [call] = calls
+        self.assertEqual(call["path"], "/api/experimental/generate/text")
+        self.assertEqual(call["preflight"], ["/api/plugin", "/api/plugin", "/api/model"])
+        self.assertEqual(call["body"], {"prompt": prompt, "model": {
+            "providerID": "openai", "id": "model", "variant": "high",
+        }})
+        self.assertEqual(base64.b64decode(call["authorization"].split()[1]), b"opencode:local-fixture-password")
+        self.assertTrue(all(not item["stdin"] for item in self.calls("opencode")))
+        self.assertNotIn("local-fixture-password", request.log.read_text())
 
-    def test_opencode_refuses_default_model_and_v1_before_sending_input(self) -> None:
-        provider = PROVIDERS["opencode"]
+    def test_opencode_can_use_the_configured_default_when_background_service_is_disabled(self) -> None:
+        calls, _ = self.configure_opencode(disabled=True)
         request = self.request("opencode")
-        self.assertEqual(provider.review(request), 1)
-        self.assertEqual(request.failure, "startup_denied")
+        self.assertEqual(PROVIDERS["opencode"].review(request), 0)
+        [call] = calls
+        self.assertEqual(call["body"], {"prompt": request.combined_input.read_text()})
+        self.assertTrue(base64.b64decode(call["authorization"].split()[1]).startswith(b"opencode:"))
+        self.assertEqual([entry["args"] for entry in self.calls("opencode")],
+                         [["service", "get", "disabled"], ["debug", "paths", "config"]])
+
+    def test_opencode_refuses_v1_before_contacting_the_service(self) -> None:
         self.env_patch("STUB_OPENCODE", "v1")
         request = self.request("opencode", model="openai/model")
-        self.assertEqual(provider.review(request), 1)
-        self.assertEqual(request.failure, "startup_denied")
+        self.assertEqual(PROVIDERS["opencode"].review(request), 1)
+        self.assertIn("require OpenCode v2.4.1", request.log.read_text())
         self.assertEqual(self.calls("opencode"), [])
 
-    def test_opencode_rejects_error_or_tool_events_even_when_cli_succeeds(self) -> None:
-        for mode, reason in (("auth", "auth"), ("tool", "error")):
-            with self.subTest(mode=mode):
-                self.env_patch("STUB_OPENCODE", mode)
-                request = self.request("opencode", model="openai/model")
-                self.assertEqual(PROVIDERS["opencode"].review(request), 1)
-                self.assertEqual(request.failure, reason)
-                self.assertFalse(request.output.exists())
-                self.assertEqual(request.output.with_suffix(".md.failed").read_text(), REVIEW)
+    def test_opencode_does_not_send_input_with_an_unsafe_service_registration(self) -> None:
+        calls, registration = self.configure_opencode()
+        registration.chmod(0o644)
+        request = self.request("opencode", model="openai/model")
+        self.assertEqual(PROVIDERS["opencode"].review(request), 1)
+        self.assertIn("private registration", request.log.read_text())
+        self.assertEqual(calls, [])
+
+    def test_opencode_does_not_send_input_for_an_unavailable_model(self) -> None:
+        calls, _ = self.configure_opencode()
+        request = self.request("opencode", model="openai/unavailable")
+        self.assertEqual(PROVIDERS["opencode"].review(request), 1)
+        self.assertIn("Selected model is unavailable", request.log.read_text())
+        self.assertEqual(calls, [])
+
+    def test_opencode_classifies_provider_auth_errors_without_logging_credentials(self) -> None:
+        calls, _ = self.configure_opencode(status=502, body={"reason": "authentication", "message": "secret message"})
+        request = self.request("opencode", model="openai/model")
+        self.assertEqual(PROVIDERS["opencode"].review(request), 1)
+        self.assertEqual(request.failure, "auth")
+        self.assertNotIn("secret message", request.log.read_text())
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(request.output.with_suffix(".md.failed").exists())
 
     def test_agy_large_unicode_and_crlf_input_is_lossless_and_isolated(self) -> None:
         request = self.request("agy", model="chosen-model")
