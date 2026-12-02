@@ -46,6 +46,13 @@ runs appear on the next load.
   checkout, a non-GitHub remote, a missing `gh` or a failed call shows
   "unavailable"; the rest of the page does not depend on the network.
 
+Artifact files have a GitHub link when the artifacts checkout has a GitHub
+origin. Copy it to share the file with anyone who has access to the repository.
+The link points to the project's dedicated artifacts branch while it is active.
+Archived projects and projects using the shared checkout link to the default
+branch (usually `main`). A file becomes accessible on GitHub once it is published
+to that branch.
+
 Markdown and Mermaid diagrams render in the browser. A diagram that fails to parse
 stays visible as its source with the error beneath it.
 
