@@ -10,6 +10,7 @@ import shlex
 import subprocess
 import unittest
 from unittest import mock
+from urllib.parse import quote
 import uuid
 
 from baton.configuration import configured_dedicated_artifacts_branch
@@ -17,6 +18,7 @@ from baton.errors import ProjectError
 from baton.manager import Manager
 from baton.manifest import artifacts_branch_name, artifacts_final_path, project_claims
 from baton.retro_summary import run_summary
+from baton.web import server
 
 import test_project_manager as fixtures
 import test_project_retirement as retirement_fixtures
@@ -232,9 +234,19 @@ class DedicatedArtifactsTest(DedicatedFixture):
         self.env["TMPDIR"] = str(self.root)
         self.port = 0
         self.serve()
-        self.assertIn("Branch-only plan text", self.page(f"/project/{project['uuid']}/files/plan.md"))
-        self.assertIn(f'href="/project/{project["uuid"]}/files/plan.md"', self.page("/search?q=%22Branch-only+plan+text%22"))
-        self.assertIn(f'href="/project/{project["uuid"]}/files/plan.md"', self.page(f"/project/{project['uuid']}"))
+        branch = quote(project["artifacts_branch"]["branch"], safe="")
+        artifact = plan.relative_to(worktree).as_posix()
+        github = f"https://github.com/example/artifacts/blob/refs/heads/{branch}/{artifact}"
+        project_url = f"/project/{project['uuid']}"
+        viewer = self.page(f"{project_url}/files/plan.md")
+        self.assertIn("Branch-only plan text", viewer)
+        self.assertIn(f'href="{github}">GitHub</a>', viewer)
+        for path in (project_url, "/search?q=%22Branch-only+plan+text%22"):
+            with self.subTest(path=path):
+                body = self.page(path)
+                self.assertIn(f'href="{project_url}/files/plan.md"', body)
+                self.assertIn(f'href="{github}">GitHub</a>', body)
+        self.assertIn(f'href="{github}">GitHub</a>', self.page(f"{project_url}/files/"))
 
     def test_projects_without_the_record_keep_the_shared_checkout(self) -> None:
         self.cli("config", "set", "--no-dedicated-artifacts-branch")
@@ -546,6 +558,15 @@ class DedicatedCleanupTest(DedicatedFixture):
         self.assertIn(str(final), self.cli("search", "example", "--json").stdout)
         shown = json.loads(self.cli("retro", "show", "--selector", project["uuid"], "--json").stdout)
         self.assertEqual(shown["artifacts_path"], str(final))
+        project_url = f"/project/{project['uuid']}"
+        github = f"https://github.com/example/artifacts/blob/refs/heads/main/projects/{final.name}"
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            plan = server.route(f"{project_url}/files/plan.md", {})
+            self.assertEqual(plan.status, 200)
+            self.assertIn(f'href="{github}/plan.md">GitHub</a>', plan.body)
+            board = server.route(f"{project_url}/board", {})
+            self.assertIn(f'href="{github}/coordination/overview.md">GitHub</a>', board.body)
+            self.assertIn(f'href="{github}/coordination/history.md">GitHub</a>', board.body)
         self.cli("config", "set", "--no-dedicated-artifacts-branch")
         self.cli("create", "follow-up", "--from", project["uuid"], cwd=self.slots / "p3")
         context = Path(self.project("example-followup")["follow_up_path"]).read_text()
@@ -919,6 +940,14 @@ class DedicatedCleanupTest(DedicatedFixture):
     def test_force_cleanup_from_active_retains_the_artifacts_worktree(self) -> None:
         project, worktree, name, final = self.started()
         self.assert_force_retained(self.force(), project, worktree, name)
+        self.assertFalse(final.exists())
+        branch = quote(name, safe="")
+        directory = Path(project["artifacts_path"]).relative_to(worktree).as_posix()
+        github = f"https://github.com/example/artifacts/blob/refs/heads/{branch}/{directory}/plan.md"
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            plan = server.route(f"/project/{project['uuid']}/files/plan.md", {})
+        self.assertEqual(plan.status, 200)
+        self.assertIn(f'href="{github}">GitHub</a>', plan.body)
 
     def test_force_cleanup_from_cleaning_retains_the_artifacts_worktree(self) -> None:
         project, worktree, name, final = self.started()

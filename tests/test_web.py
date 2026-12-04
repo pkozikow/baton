@@ -168,7 +168,26 @@ class WebTest(unittest.TestCase):
         self.assertIn(f'href="/project/{old["uuid"]}/files/coordination/history.md"', archived)
         self.assertIn("Coordination: old", self.page(f"/project/{old['uuid']}/files/coordination/overview.md"))
 
+    def test_file_github_links_use_the_shared_default_and_escape_paths(self) -> None:
+        fixtures.ProjectManagerTest.add_artifacts_origin(self)
+        directory = self.directory / "reports & notes"
+        directory.mkdir()
+        (directory / "résumé #1?.bin").write_bytes(b"\0")
+        self.git(self.artifacts, "checkout", "-b", "local-work")
+        self.serve()
+        local = f"/project/{self.uuid}/files/reports%20%26%20notes/"
+        file = "r%C3%A9sum%C3%A9%20%231%3F.bin"
+        github = f"https://github.com/example/artifacts/blob/refs/heads/main/{self.directory.name}"
+        github_link = f'href="{github}/reports%20%26%20notes/{file}">GitHub</a>'
+        listing = self.page(local)
+        self.assertIn(f'href="{file}">résumé #1?.bin</a>', listing)
+        self.assertIn(github_link, listing)
+        viewer = self.page(local + file)
+        self.assertIn(github_link, viewer)
+        self.assertIn("binary or non-UTF-8", viewer)
+
     def test_reviews_link_saved_outputs_and_list_unsaved_runs_without_links(self) -> None:
+        fixtures.ProjectManagerTest.add_artifacts_origin(self)
         saved_id, unsaved_id = "20261123T205223Z-plan-saved1", "20261123T210000Z-implementation-unsaved1"
         run = self.directory / "reviews" / saved_id
         run.mkdir(parents=True)
@@ -191,6 +210,9 @@ class WebTest(unittest.TestCase):
         review = f"/project/{self.uuid}/files/reviews/{saved_id}/example-plan-review-claude.md"
         self.assertIn(f'href="{review}"', body)
         self.assertIn(f'href="/project/{self.uuid}/files/reviews/{saved_id}/run.json"', body)
+        github = f"https://github.com/example/artifacts/blob/refs/heads/main/{self.directory.name}/reviews/{saved_id}"
+        self.assertIn(f'href="{github}/example-plan-review-claude.md">GitHub</a>', body)
+        self.assertIn(f'href="{github}/run.json">GitHub</a>', body)
         self.assertIn("1 of 2", body)
         self.assertIn("implementation/security", body)
         self.assertIn(str(unsaved), body)
@@ -272,6 +294,8 @@ class WebTest(unittest.TestCase):
         listing = self.page(f"{base}/")
         self.assertIn('href="branches/"', listing)
         self.assertIn('href="plan.md"', listing)
+        self.assertNotIn(">GitHub</a>", listing)
+        self.assertNotIn(">GitHub</a>", plan)
         for absent in ("linked", ".hidden", "blackboard", "data.db"):
             self.assertNotIn(absent, listing)
         code, headers, _body = self.request(f"{base}/branches")

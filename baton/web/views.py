@@ -19,7 +19,10 @@ from blackboard import BlackboardError
 from ..artifacts import open_artifact, read_artifact, unsafe_artifact_path
 from ..blackboard_sqlite import entry_text
 from ..errors import ProjectError
-from ..manifest import entries, entry_stack_root, member_name, subplan_directory
+from ..gitutil import git
+from ..manifest import (artifacts_branch_name, artifacts_final_path, entries, entry_stack_root,
+                        member_name, subplan_directory)
+from ..native import github_repository
 from ..review_records import RECORD, run_rows, saved_runs_safely, unsaved_runs
 from ..slots import SLOT_NAMES
 from . import prs
@@ -178,6 +181,44 @@ def artifact_root(manager: Any, project: dict[str, Any]) -> Path | None:
     return None if unsafe_artifact_path(directory) or not directory.is_dir() else directory
 
 
+def artifact_github_base(project: dict[str, Any], directory: Path | None) -> str | None:
+    """Read local Git metadata once for all the artifact links for this project on the page."""
+    if directory is None:
+        return None
+    try:
+        branch = artifacts_branch_name(project, directory)
+        record = project.get("artifacts_branch")
+        if record and branch is None:
+            checkout = Path(record["source"])
+            directory = artifacts_final_path(project)
+        else:
+            checkout = directory
+        toplevel = git(checkout, "rev-parse", "--show-toplevel", check=False)
+        if not toplevel:
+            return None
+        root = Path(toplevel).resolve()
+        relative = directory.resolve().relative_to(root)
+        repository = github_repository(root)
+        if repository is None:
+            return None
+        if branch is None:
+            ref = git(root, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", check=False)
+            branch = ref.removeprefix("refs/remotes/origin/") or "main"
+        prefix = quote(relative.as_posix()) + "/" if relative.parts else ""
+        return f"https://{repository}/blob/refs/heads/{quote(branch, safe='')}/{prefix}"
+    except (KeyError, OSError, TypeError, ValueError):
+        return None
+
+
+def github_file_link(base: str | None, relative: PurePosixPath) -> str:
+    return link(base + quote(relative.as_posix()), "GitHub") if base else ""
+
+
+def artifact_link(href: str, label: Any, github_base: str | None, relative: PurePosixPath) -> str:
+    github = github_file_link(github_base, relative)
+    return link(href, label) + (f" · {github}" if github else "")
+
+
 def artifact_links(project: dict[str, Any], directory: Path | None) -> str:
     if directory is None:
         return '<p class="muted">The artifact directory is unavailable.</p>'
@@ -194,11 +235,13 @@ def artifact_links(project: dict[str, Any], directory: Path | None) -> str:
     candidates += [("Retrospective", PurePosixPath("retro.md")), ("Follow-up context", PurePosixPath("follow-up.md"))]
     items = []
     seen = set()
+    github_base = artifact_github_base(project, directory)
     for label, relative in candidates:
         path = directory / relative
         if relative not in seen and path.is_file() and not path.is_symlink():
             seen.add(relative)
-            items.append(f"<li>{link(file_url(project['uuid'], relative), label)} <code>{e(relative)}</code></li>")
+            artifact = artifact_link(file_url(project["uuid"], relative), label, github_base, relative)
+            items.append(f"<li>{artifact} <code>{e(relative)}</code></li>")
     items.append(f"<li>{link(project_url(project['uuid'], '/files/'), 'All artifacts')}</li>")
     return "<ul>" + "".join(items) + "</ul>"
 
@@ -289,11 +332,14 @@ def board_page(manager: Any, project: dict[str, Any]) -> Page:
     info = project.get("blackboard")
     if project.get("_archived") or not info:
         directory = artifact_root(manager, project)
+        github_base = artifact_github_base(project, directory)
         items = []
         for name in ("overview.md", "history.md"):
             relative = PurePosixPath("coordination", name)
             if directory is not None and (directory / relative).is_file():
-                items.append(f"<li>{link(file_url(project['uuid'], relative), 'Coordination ' + name.removesuffix('.md'))}</li>")
+                label = "Coordination " + name.removesuffix(".md")
+                artifact = artifact_link(file_url(project["uuid"], relative), label, github_base, relative)
+                items.append(f"<li>{artifact}</li>")
         note = ("The live board was sealed when the project was cleaned up." if project.get("_archived")
                 else "This project has no live board.")
         body = f"<p>{e(note)}</p>" + ("<ul>" + "".join(items) + "</ul>" if items else '<p class="muted">No saved coordination files.</p>')
@@ -335,18 +381,20 @@ def board_page(manager: Any, project: dict[str, Any]) -> Page:
     return Page(f"{project['name']} board", body, mermaid=any(map(has_mermaid, texts)))
 
 
-def reviewer_links(directory: Path, project: dict[str, Any], record: dict[str, Any]) -> str:
+def reviewer_links(directory: Path, uuid: str, record: dict[str, Any], github_base: str | None) -> str:
     """Links to a saved run's record and each reviewer's saved output, by basename within the run's directory."""
     relative = PurePosixPath("reviews", record["id"])
-    items = [link(file_url(project["uuid"], relative / RECORD), "record")]
+    items = [artifact_link(file_url(uuid, relative / RECORD), "record", github_base, relative / RECORD)]
     for reviewer in record["reviewers"]:
         label = f"{reviewer.get('provider')}: {reviewer.get('status')}"
         outputs = []
         for key in ("review", "failed_output"):
             name = PurePosixPath(str(reviewer.get(key) or "")).name
-            saved = directory / relative / name
+            output = relative / name
+            saved = directory / output
             if name and not name.startswith(".") and saved.is_file() and not saved.is_symlink():
-                outputs.append(link(file_url(project["uuid"], relative / name), "review" if key == "review" else "failed output"))
+                label_text = "review" if key == "review" else "failed output"
+                outputs.append(artifact_link(file_url(uuid, output), label_text, github_base, output))
         items.append(e(label) + (" (" + ", ".join(outputs) + ")" if outputs else ""))
     return "<br>".join(items)
 
@@ -354,6 +402,7 @@ def reviewer_links(directory: Path, project: dict[str, Any], record: dict[str, A
 def reviews_page(manager: Any, project: dict[str, Any]) -> Page:
     directory = artifact_root(manager, project)
     saved = [] if directory is None else saved_runs_safely(directory)
+    github_base = artifact_github_base(project, directory) if saved else None
     records = {record["id"]: record for _path, record in saved}
     rows = []
     for row in reversed(run_rows(saved, unsaved_runs(project))):
@@ -361,7 +410,8 @@ def reviews_page(manager: Any, project: dict[str, Any]) -> Page:
         is_saved = row["saved"]
         rows.append([f"<code>{e(row['id'])}</code>", e(kind), e(row["started"]), e(row["coverage"]), e(row["status"]),
                      "saved" if is_saved else f'unsaved<br><code class="muted">{e(row["path"])}</code>',
-                     reviewer_links(directory, project, records[row["id"]]) if is_saved and directory else ""])
+                     reviewer_links(directory, project["uuid"], records[row["id"]], github_base)
+                     if is_saved and directory else ""])
     body = (project_nav(project, "Reviews")
             + table(("Run", "Kind", "Started", "Reviewers", "Status", "Saved", "Outputs"), rows, "No review runs found."))
     return Page(f"{project['name']} reviews", body)
@@ -385,7 +435,7 @@ def crumbs(project: dict[str, Any], relative: PurePosixPath) -> str:
     return '<p class="crumbs">' + " / ".join(items) + "</p>"
 
 
-def listing(project: dict[str, Any], relative: PurePosixPath, descriptor: int) -> str:
+def listing(project: dict[str, Any], relative: PurePosixPath, descriptor: int, github_base: str | None) -> str:
     folders, files = [], []
     with os.scandir(descriptor) as scan:
         for item in scan:
@@ -396,7 +446,8 @@ def listing(project: dict[str, Any], relative: PurePosixPath, descriptor: int) -
             elif item.is_file(follow_symlinks=False):
                 files.append((item.name, item.stat(follow_symlinks=False).st_size))
     rows = [[link(quote(name) + "/", name + "/"), ""] for name in sorted(folders)]
-    rows += [[link(quote(name), name), e(f"{size:,} B")] for name, size in sorted(files)]
+    rows += [[artifact_link(quote(name), name, github_base, relative / name), e(f"{size:,} B")]
+             for name, size in sorted(files)]
     return crumbs(project, relative) + table(("Name", "Size"), rows, "Empty directory.")
 
 
@@ -416,7 +467,8 @@ def files_page(manager: Any, project: dict[str, Any], path: str) -> Page:
         if stat.S_ISDIR(mode):
             if path and not path.endswith("/"):
                 return Page(title, "", status=301, location=file_url(project["uuid"], relative) + "/")
-            return Page(title, nav + listing(project, relative, descriptor))
+            github_base = artifact_github_base(project, directory)
+            return Page(title, nav + listing(project, relative, descriptor, github_base))
         if not stat.S_ISREG(mode):
             return not_found()
         if path.endswith("/"):
@@ -432,6 +484,9 @@ def files_page(manager: Any, project: dict[str, Any], path: str) -> Page:
     if data.startswith(SQLITE_MAGIC):
         return not_found()
     head = nav + crumbs(project, relative)
+    github = github_file_link(artifact_github_base(project, directory), relative)
+    if github:
+        head += f"<p>{github}</p>"
     if len(data) > TEXT_LIMIT:
         return Page(title, head + f'<p class="notice">This file has {size:,} bytes, more than the '
                                   f'{TEXT_LIMIT // (1024 * 1024)} MiB view limit; it is not shown.</p>')
@@ -464,16 +519,24 @@ def search_page(manager: Any, query: str, state: str) -> Page:
     for project in result["results"]:
         uuid = project["uuid"]
         root = Path(project["artifacts_path"])
+        github_base = None
+        if any(match["kind"] == "artifact" for match in project["matches"]):
+            record = find_project(manager, uuid)
+            if record is not None:
+                github_base = artifact_github_base(record, artifact_root(manager, record))
         evidence = []
         for match in project["matches"]:
             source = e(match["source"])
+            github = ""
             if match["kind"] == "artifact" and UUID.fullmatch(uuid):
                 try:
                     relative = PurePosixPath(Path(match["source"]).relative_to(root).as_posix())
                     source = link(file_url(uuid, relative), relative)
+                    github = github_file_link(github_base, relative)
                 except ValueError:
                     pass
-            evidence.append(f"<li>{source}:{e(match['line'])} — {e(match['excerpt'])}</li>")
+            location = f"{source}:{e(match['line'])}" + (f" · {github}" if github else "")
+            evidence.append(f"<li>{location} — {e(match['excerpt'])}</li>")
         name = link(project_url(uuid), project["name"]) if UUID.fullmatch(uuid) else e(project["name"])
         items.append(f'<li class="result">{name} <span class="badge">{e(project["state"])}</span> '
                      f'<code>{e(uuid)}</code> <span class="muted">{e(", ".join(project["repository_ids"]))}</span>'
