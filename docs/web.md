@@ -48,10 +48,11 @@ runs appear on the next load.
 
 Artifact files have a GitHub link when the artifacts checkout has a GitHub
 origin. Copy it to share the file with anyone who has access to the repository.
-The link points to the project's dedicated artifacts branch while it is active.
-Archived projects and projects using the shared checkout link to the default
+The link points to the project's dedicated artifacts branch as long as the
+artifacts live in that branch's worktree. This includes archives that retain their
+worktree after force cleanup. Artifacts in the shared checkout link to the default
 branch (usually `main`). A file becomes accessible on GitHub once it is published
-to that branch.
+to the linked branch.
 
 Markdown and Mermaid diagrams render in the browser. A diagram that fails to parse
 stays visible as its source with the error beneath it.

@@ -186,7 +186,7 @@ def artifact_github_base(project: dict[str, Any], directory: Path | None) -> str
     if directory is None:
         return None
     try:
-        branch = None if project.get("_archived") else artifacts_branch_name(project, directory)
+        branch = artifacts_branch_name(project, directory)
         record = project.get("artifacts_branch")
         if record and branch is None:
             checkout = Path(record["source"])

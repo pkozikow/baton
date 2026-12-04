@@ -940,6 +940,14 @@ class DedicatedCleanupTest(DedicatedFixture):
     def test_force_cleanup_from_active_retains_the_artifacts_worktree(self) -> None:
         project, worktree, name, final = self.started()
         self.assert_force_retained(self.force(), project, worktree, name)
+        self.assertFalse(final.exists())
+        branch = quote(name, safe="")
+        directory = Path(project["artifacts_path"]).relative_to(worktree).as_posix()
+        github = f"https://github.com/example/artifacts/blob/refs/heads/{branch}/{directory}/plan.md"
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            plan = server.route(f"/project/{project['uuid']}/files/plan.md", {})
+        self.assertEqual(plan.status, 200)
+        self.assertIn(f'href="{github}">GitHub</a>', plan.body)
 
     def test_force_cleanup_from_cleaning_retains_the_artifacts_worktree(self) -> None:
         project, worktree, name, final = self.started()
