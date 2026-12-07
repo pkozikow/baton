@@ -41,7 +41,7 @@ For single-branch planning, omit the multi-branch reference; framework startup s
   Outside the framework, agree on a project name with the user or use the current branch, removing a configured branch prefix only when known.
 - Assume the repository is already on the intended branch.
 - Use `master_path` and each entry's `subplan_path` from baton status as the durable plan paths. The durable plan is the working plan. Outside the framework, use a user-supplied path or `<artifacts_root>/<project>/plan.md`, taking `artifacts_root` from `baton config show --section paths` (environment overrides are included).
-- Commit plans, subplans and retros with `baton artifacts commit [--selector <project>] -m <message> <path>...`, using absolute paths. Branch workers commit only their own subplan paths; the parent owns the master. Outside the framework, follow the artifact repository's commit instructions.
+- Commit plans, architecture briefs, subplans and retros with `baton artifacts commit [--selector <project>] -m <message> <path>...`, using absolute paths. Branch workers commit only their own subplan paths; the parent owns the master and architecture brief. Outside the framework, follow the artifact repository's commit instructions.
 - In framework projects, read [baton-workflow](../baton-workflow/SKILL.md) and its role-required references. They own identity, paths, artifact safety, board/task handoffs, settlement and lifecycle operations. Branch workers retain the full task protocol; plan reviewers use the review-only scope below.
 - Before dispatching, read the complete [Worker dispatch](../baton-workflow/references/coordination.md#worker-dispatch) section, which also applies outside projects without startup or an ownership claim.
 - If the plan file already exists, edit it instead of starting from scratch.
@@ -63,12 +63,33 @@ Include an issue link when supplied by the user or required by repository guidan
 
 When drafting or refining the plan:
 
-- Write or update the durable plan path.
+- Write or update the durable plan path and, for the project-level plan, its architecture brief.
 - Check any referenced spec for conflicts.
 - After the initial draft or a large revision, dispatch a plan review worker as described below, with `Reviewers: configured` and the durable plan path.
 - Apply its triaged findings as described below.
-- Commit after every meaningful plan update.
+- Commit after every meaningful plan update. Include any corresponding architecture brief changes in the same commit.
 - After the initial version and every meaningful update, give an update proportional to the scope and decisions that need attention.
+
+### Architecture brief
+
+Write or update one `architecture.md` in the same directory as the durable
+project-level plan and link to it from the plan. In multi-branch projects, the
+brief belongs alongside the master. Branch workers report changes that affect
+the brief to the parent.
+
+Write for readers who are unfamiliar with the project. Explain what changes and
+why, and aim for at most two rendered pages including diagrams. Use fenced
+`mermaid` diagrams to show the relevant system components and how data moves
+between them. Show services, databases, queues and worker fleets where they
+are relevant. Show the affected data model and relationships, and label key
+interactions with API endpoints or event contracts. Summarize important request,
+response or event semantics in prose or a compact table when needed.
+
+For changes to an existing system, distinguish the current and proposed
+architecture and focus on what changes between them. For new systems, show the
+proposed design. Describe the system using domain and component names. Keep
+code paths, classes, functions and other implementation details in the plan.
+Keep the brief aligned with accepted design changes, including after plan review.
 
 ### Plan review delegation
 
