@@ -242,7 +242,7 @@ class LifecycleMixin(ManagerCore):
         self.reconcile_coordinator_links(project, coordinator, previous_links)
         manifest = {k: v for k, v in project.items() if k not in ("state", "requested", "pending_add", "pending_manifest", "pending_rename", "pending_member", "pending_retirement", "pending_abandon", "pending_follow_up_context")}
         if project.get("stable_coordinator"):
-            for key in ("slot", "last_slot", "paused_at", "display_base"):
+            for key in ("slot", "last_slot", "paused_at", "display_base", "display_commit"):
                 manifest.pop(key, None)
         project["pending_manifest"] = json.dumps(manifest, indent=2) + "\n"
         self.save()

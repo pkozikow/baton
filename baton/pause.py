@@ -170,9 +170,18 @@ class PauseMixin(ManagerCore):
         if git(anchor, "status", "--porcelain", "--untracked-files=all"):
             git(anchor, "add", "--", "project")
             git(anchor, "commit", "--only", "-m", f"Display project {display}", "--", "project")
-        self.verify_display_ref(project, git(anchor, "rev-parse", "HEAD"))
+        tip = git(anchor, "rev-parse", "HEAD")
+        self.verify_display_ref(project, tip)
+        project["display_commit"] = tip
+        self.save()
 
     def verify_display_ref(self, project: dict[str, Any], tip: str) -> None:
+        expected = project.get("display_commit")
+        if expected is not None:
+            if tip != expected:
+                raise ProjectError(f"Display branch for {project['name']} moved; restore its recorded tip.")
+        elif not project.get("display_base") or git(self.repo, "rev-parse", f"{tip}^", check=False) != project["display_base"]:
+            raise ProjectError(f"Display branch for {project['name']} has an unexpected base.")
         target = str(self.coordinator_path(project))
         tree = git(self.repo, "ls-tree", tip, "--", "project")
         if not tree.startswith("120000 blob ") or git(self.repo, "show", f"{tip}:project") != target:
