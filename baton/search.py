@@ -14,6 +14,7 @@ from .providers import get_provider
 
 EXCLUDED_FILES = {"blackboard-lock.md", "archive-skipped.txt", "blackboard.md"}
 DEFAULT_CATEGORIES = ("ordinary", "coordination_overview", "coordination_history")
+SEARCH_STATES = ("all", "active", "paused", "archived")
 
 
 def query_terms(query: str) -> list[str]:
@@ -120,8 +121,8 @@ class SearchMixin(ManagerCore):
     def search_projects(self, query: str, *, state: str = "all", limit: int = 20,
                         categories: tuple[str, ...] = DEFAULT_CATEGORIES) -> dict[str, Any]:
         terms = query_terms(query)
-        if state not in {"all", "active", "archived"}:
-            raise ProjectError("Search state must be all, active or archived.")
+        if state not in SEARCH_STATES:
+            raise ProjectError("Search state must be all, active, paused or archived.")
         if limit <= 0:
             raise ProjectError("Search limit must be positive.")
         self.load()
@@ -165,7 +166,9 @@ class SearchMixin(ManagerCore):
         results = []
         for project_id, project in sorted(unique.items()):
             archived = bool(project.get("_archived"))
-            if state != "all" and archived != (state == "archived"):
+            unassigned = project.get("stable_coordinator") and project.get("slot") is None
+            category = "archived" if archived else "paused" if unassigned else "active"
+            if state != "all" and category != state:
                 continue
             directory = self.artifact_directory(project)
             found: set[str] = set()

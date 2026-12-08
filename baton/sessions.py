@@ -57,7 +57,10 @@ class SessionsMixin(ManagerCore):
             identity, current = common_dir(Path(root)), branch(Path(root))
             if current:
                 for project in self.state["projects"].values():
-                    if (current == project["branch"] and identity == common_dir(self.repo)) or any(
+                    display_slot = (project.get("stable_coordinator") and project["slot"] is not None
+                                    and Path(root).resolve() == self.slots / project["slot"]
+                                    and current == project["name"])
+                    if ((current == project["branch"] or display_slot) and identity == common_dir(self.repo)) or any(
                         current == entry["branch"] and identity == Path(entry["common_dir"])
                         for entry in project_entries(project)
                     ):
@@ -283,6 +286,7 @@ class SessionsMixin(ManagerCore):
                 current = self.artifact_project(project["uuid"])
                 if self.validate_retro_directory(current) != directory or current.get("owner") != project.get("owner"):
                     raise ProjectError("Project artifact identity or owner changed during the retrospective.")
+                self.require_open_artifacts(current)
                 data = source.read_bytes()
                 with (directory / "retro.md").open("xb") as target:
                     target.write(data)
@@ -390,6 +394,7 @@ class SessionsMixin(ManagerCore):
             command = (provider.fork(owner["session_id"], source, prompt) if provider.supports_fork
                        else provider.start(source, prompt))
             return subprocess.run(command, cwd=source, env=scrubbed_environment()).returncode
+        self.require_unpaused(project)
         if project["state"] != "active":
             raise ProjectError("Finish the outstanding project operation before launching the owner session.")
         owner = project.get("owner")
@@ -420,4 +425,5 @@ class SessionsMixin(ManagerCore):
                 )
             command = (provider.fork(session_id, coordinator, prompt) if provider.supports_fork
                        else provider.start(coordinator, prompt))
-        return subprocess.run(command, cwd=coordinator, env=scrubbed_environment()).returncode
+        return subprocess.run(command, cwd=coordinator, env=scrubbed_environment(
+            dict(os.environ, PWD=str(coordinator)))).returncode

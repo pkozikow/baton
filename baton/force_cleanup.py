@@ -37,6 +37,8 @@ class ForceCleanupMixin(ManagerCore):
         from .cleanup import unarchived_notes
 
         project = self.project(selector)
+        if project.get("stable_coordinator"):
+            raise ProjectError("Force cleanup is unavailable for stable-coordinator projects; use ordinary cleanup or abandon.")
         original = copy.deepcopy(project)
         warnings: list[str] = []
 

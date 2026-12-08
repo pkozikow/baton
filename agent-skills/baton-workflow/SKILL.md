@@ -1,11 +1,11 @@
 ---
 name: baton-workflow
-description: "When started in a Baton coordinator slot under {{BATON_SLOTS_ROOT}} (p1 through p10), read and follow this skill before project work. Also use from anywhere when asked to find, revisit, or ask about a current or past Baton project, or explicitly instructed to work in one."
+description: "When started in a Baton slot (p1 through p10) or project coordinator under {{BATON_SLOTS_ROOT}}, read and follow this skill before project work. Also use from anywhere when asked to find, revisit, or ask about a current or past Baton project, or explicitly instructed to work in one."
 ---
 
 # Baton workflow
 
-Use this skill in configured coordinator slots, for finding or revisiting Baton
+Use this skill in configured slots and project coordinators, for finding or revisiting Baton
 projects from anywhere, or when explicitly assigned Baton project work. The
 installed slot-root description is discovery metadata; `baton status --json`
 owns current project identity and paths. Operate only within the user's scope.
@@ -24,8 +24,8 @@ Terms used throughout:
 - **Parent** (dispatcher): the agent that launched a worker or reviewer.
   Topology, publication and lifecycle authority belongs only to the parent of
   the branch workers, never to a branch worker dispatching its own reviews.
-- **Coordinator:** a slot directory (`p1` through `p10`) holding project
-  metadata; never an agent.
+- **Coordinator:** the checkout holding project metadata. Take its path from
+  `baton status --json`. A slot may point to a separate project coordinator.
 
 ## Required reading by role
 

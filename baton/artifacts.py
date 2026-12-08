@@ -20,7 +20,6 @@ from .gitutil import git, common_dir, branch, file_lock, inside, require_agent_w
 from .manifest import (project_entries, subplan_directory, coordination_context, artifacts_branch_name,
                        artifacts_final_path)
 from .native import github_repository
-from .slots import read_active_project
 from .core import ManagerCore
 
 
@@ -253,8 +252,7 @@ class ArtifactsMixin(ManagerCore):
         They go on the project's artifacts branch when it has one, otherwise on the shared checkout's default branch.
         """
         target = artifacts_branch_name(project)
-        if target is not None:
-            self.require_open_artifacts(project)
+        self.require_open_artifacts(project)
         directory = self.artifact_directory(project)
         if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
             raise ProjectError(f"Unsafe project artifacts directory: {directory}")
@@ -271,7 +269,7 @@ class ArtifactsMixin(ManagerCore):
                                    f"{owned}, and leave other subplans to their workers or the parent.")
             relative.append(str(path.relative_to(root)))
         self.commit_artifact_paths(root, message, relative, push, artifacts_root=directory.parent,
-                                   prepare=None if target is None else lambda: self.require_open_artifacts(project),
+                                   prepare=lambda: self.require_open_artifacts(project),
                                    expected_branch=target)
 
     def require_open_artifacts(self, project: dict[str, Any]) -> None:
@@ -283,14 +281,10 @@ class ArtifactsMixin(ManagerCore):
         current = None
         # An archived record is final, and its old slot may hold an unrelated project by now.
         if not project.get("_archived"):
-            try:
-                record = read_active_project(self.layout / "projects" / f"{project['slot']}.json")
-            except FileNotFoundError:
-                record = {}
-            if record.get("uuid") == project["uuid"]:
-                current = record
+            current = self.current_project_record(project)
         if current is None:
             current = next((p for p in self.archived_projects() if p["uuid"] == project["uuid"]), project)
+        self.require_unpaused(current)
         state = "archived" if current.get("_archived") else current.get("state")
         # The caller's own record counts too: read before a cleanup that has since archived the project at its
         # final path, it would still commit on the merged branch.

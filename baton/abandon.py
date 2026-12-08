@@ -171,7 +171,12 @@ class AbandonMixin(ManagerCore):
         if snapshot["state"] == "abandoning":
             snapshot["state"] = "active"
         coordinator, _parked, _links, failures, _dirty, status = self.inspect_cleanup(snapshot, True, set(), set())
-        fingerprint = {"coordinator": [git(coordinator, "symbolic-ref", "--short", "HEAD"), git(coordinator, "rev-parse", "HEAD"), status], "entries": []}
+        if self.stable_coordinator_removed(snapshot, coordinator):
+            coordinator_identity = [snapshot["branch"], snapshot["coordinator_sha"], status]
+        else:
+            coordinator_identity = [git(coordinator, "symbolic-ref", "--short", "HEAD"),
+                                    git(coordinator, "rev-parse", "HEAD"), status]
+        fingerprint = {"coordinator": coordinator_identity, "entries": []}
         for repo in project_entries(snapshot):
             path = Path(repo["path"])
             fingerprint["entries"].append([repo["branch"], repo.get("cleanup_sha"),
@@ -184,7 +189,10 @@ class AbandonMixin(ManagerCore):
     def abandon(self, selector: str | None) -> None:
         project = self.project(selector)
         pending = project.get("pending_abandon")
-        if project["state"] not in (("active",) if pending is None else ("active", "abandoning", "cleaning")):
+        allowed = ("active", "abandoning", "cleaning") if pending is not None else ("active",)
+        if project.get("stable_coordinator"):
+            allowed += ("paused",)
+        if project["state"] not in allowed:
             raise ProjectError("Finish the outstanding project operation before abandonment.")
         resume = f"baton abandon {project['uuid']}"
         if not sys.stdin.isatty():
@@ -221,7 +229,7 @@ class AbandonMixin(ManagerCore):
                          for pr in [*(pending.get("closed", []) if pending else []),
                                     *(pending.get("attempted", []) if pending else []), *approved, *prs]}
             project["pending_abandon"] = {"approved": list(approvals.values()), "branches": fingerprint["branches"], "repositories": fingerprint["repositories"], "fingerprint": fingerprint, "attempted": pending.get("attempted", []) if pending else [], "closed": pending.get("closed", []) if pending else []}
-            if project["state"] == "active":
+            if project["state"] in ("active", "paused"):
                 project["state"] = "abandoning"
             self.save()
             pending = project["pending_abandon"]

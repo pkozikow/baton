@@ -19,9 +19,11 @@ branch names.
 
 See [Find and revisit projects](../README.md#find-and-revisit-projects) for
 examples. Run search from any directory, including outside Git and without an active
-project. It scans the configured active registry and saved archives. `--state`
-is `all` by default; `active` includes current projects with pending operations,
-and `archived` selects closed projects. Results retain their actual lifecycle state.
+project. It scans the configured project registry and saved archives. `--state`
+is `all` by default. `active` selects projects assigned to a slot, including
+pending operations. `paused` selects unassigned projects, including pending
+abandonment. `archived` selects closed projects. Results retain their actual
+lifecycle state.
 
 The query is one string of literal, case-insensitive keywords and double-quoted
 phrases. All terms must occur within the same project, possibly in different
@@ -54,15 +56,15 @@ measurement, see the [developer benchmark](../README.md#development).
 
 An agent can refine queries and read matching artifacts to identify the intended
 project. If several candidates remain plausible, ask the user to clarify. Follow-up
-commands should use the selected UUID: an active name or previous name takes
-precedence over an archived name, slots select current occupants, and ambiguous archived names
-require a full UUID. Finding a project does not reopen it or authorize new work.
+commands should use the selected UUID. A current project name or previous name
+takes precedence over an archived name. Slots select current occupants, and
+ambiguous archived names require a full UUID. Finding a project does not reopen it or authorize new work.
 
 ## Project selectors
 
 Project-scoped commands accept `--selector PROJECT` from any directory. Selectors
 use a project name, full UUID, or current slot (`p1` through `p10`); commands retain
-their active/archived eligibility rules. Without a selector, commands infer the
+their lifecycle eligibility rules. Without a selector, commands infer the
 current project as before. `status`, `path`, `rename`, `cleanup`, and `abandon` also
 retain their positional project forms; do not combine a positional project with
 `--selector`.
@@ -77,8 +79,9 @@ Use `baton path --artifacts` for the current project's artifact directory, or
 `baton path PROJECT --artifacts` is also accepted; in artifacts mode the positional
 argument is strictly a project selector, without repository-name fallback.
 `--artifacts` cannot be combined with a repository argument or `--member`.
-Archived projects are selectable by full UUID or an unambiguous name; an active
-name takes precedence, and slots select only their current occupants. The command
+Paused and archived projects are selectable by full UUID or an unambiguous
+name. A current project name takes precedence over an archived name, and slots
+select only their current occupants. The command
 prints the recorded absolute `artifacts_path`, which stays stable through renames.
 
 Creation instead selects a target slot: `baton create NAME --selector p1 --repos REPO...`
@@ -92,15 +95,57 @@ Existing project-scoped commands retain their `--selector` support. Global
 
 ## Coordinator slots
 
-Coordinator slots and their idle branches are `p1` through `p10`. Active slots
-use the project name as their local coordinator branch. `main` and the slot
-names are reserved. `baton list` always shows those ten slots. Historical
+Coordinator slots and their idle branches are `p1` through `p10`. Occupied slots
+use the project name as their local branch. `main` and the slot names are
+reserved. `baton list` shows the ten slots and paused projects. Historical
 archives keep their original metadata and remain selectable by project UUID or
 unambiguous project name.
 
-Registered coordinator slots are metadata-only: code changes belong in the
-participating worktrees. `baton handoff` supplies authoritative paths and worker
-rules.
+Coordinators hold metadata. Code changes belong in the participating worktrees.
+`baton handoff` supplies authoritative paths and worker rules.
+
+## Pause and reassign
+
+The pause pilot supports projects with a Claude owner. Existing projects stay in
+their original slots until explicitly migrated. `baton create` still creates
+slot-owned projects. To migrate and pause an eligible project, first exit the
+owner session and stop its workers. Then run:
+
+```sh
+baton pause --selector p1 --migrate --confirm-stopped
+```
+
+`--confirm-stopped` attests that the owner and workers have exited, including
+processes started outside Baton. A tracked owner session must also release its
+lease. Finish any pending project operation before pausing. Migration requires
+a clean coordinator checkout and preserves the project's code worktrees,
+uncommitted code, owner session ID, blackboard, artifact paths, and PRs.
+
+The coordinator moves to a UUID-keyed worktree under the configured slots root.
+The original slot worktree returns to its idle branch. A paused project can be
+inspected by name or UUID, and Baton refuses new work until the project is
+reassigned. The remaining worktrees stay on disk, so avoid editing them
+directly while the project is paused.
+
+To reactivate the project, choose a free slot:
+
+```sh
+baton resume --selector PROJECT --slot p7
+baton session resume --selector p7
+```
+
+The slot branch shows the project name and its `project` link points to the
+stable coordinator, so terminal tabs can stay in their original slot
+directories. `baton session resume` launches the same owner in the stable
+coordinator and tracks its lifetime. The canonical path is reported by
+`baton status --json`. To pause again, stop the owner and workers and run
+`baton pause --selector p7 --confirm-stopped`.
+
+Use `baton abandon --selector PROJECT` to abandon a paused project directly.
+The usual PR confirmations and archival safeguards apply, and no free slot is
+required. Rename and force cleanup are unavailable for migrated projects in the
+pilot. Use a Baton version that supports this layout while any migrated project
+remains in the registry.
 
 ## Artifact directories
 

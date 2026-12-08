@@ -224,6 +224,7 @@ def project_status() -> dict[str, Any] | None:
         project = manager.project()
     except NoProject:
         return None
+    manager.require_unpaused(project)
     return manager.status_data(project)
 
 
@@ -784,6 +785,9 @@ def run_command(args: argparse.Namespace) -> int:
         data = status() if status.cache_info().currsize else project_identity()
     except (OSError, ValueError, ProjectError):
         data = None
+    if data is not None:
+        from .pause import PauseMixin
+        PauseMixin.require_unpaused(data)
     if args.focus_area is not None:
         print(f"Focus area: {args.focus_area}")
         for reviewer in reviewers:

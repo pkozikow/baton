@@ -72,10 +72,14 @@ class CleanupMixin(ForceCleanupMixin):
             return
         allowed_repos, allowed_members = self.allowed_unmerged(project, allow_unmerged)
 
-        if project["state"] not in (("active", "cleaning", "abandoning") if abandonment_verified else ("active", "cleaning")):
+        allowed_states = ("active", "cleaning", "abandoning") if abandonment_verified else ("active", "cleaning")
+        if project["state"] not in allowed_states:
+            if project["state"] == "paused":
+                raise ProjectError("Resume a paused project to clean it up, or use baton abandon.")
             raise ProjectError("Finish project creation/addition before cleanup.")
         coordinator, parked, links, failures, dirty_repos, coordinator_status = self.inspect_cleanup(project, dry_run, allowed_repos, allowed_members)
-        print(f"{'Would clean' if dry_run else 'Cleaning'} {project['name']} ({project['slot']}):")
+        location = project["slot"] or "no slot"
+        print(f"{'Would clean' if dry_run else 'Cleaning'} {project['name']} ({location}):")
         for repo in project_entries(project):
             print(f"  {repo['path']} and local branch {repo['branch']}")
             if repo.get("backup_ref"):
@@ -99,7 +103,8 @@ class CleanupMixin(ForceCleanupMixin):
                 raise ProjectError("Cleanup cancelled; project unchanged.")
         if project.get("pending_abandon"):
             self.abandonment_repositories(project)
-        self.check_coordinator(project, idle=parked, allow_dirty=bool(coordinator_status))
+        if not self.stable_coordinator_removed(project, coordinator):
+            self.check_coordinator(project, idle=parked, allow_dirty=bool(coordinator_status))
         if coordinator_status:
             if git(coordinator, "status", "--porcelain", "--untracked-files=all") != coordinator_status:
                 raise ProjectError("Coordinator files changed during cleanup checks; retry to confirm the current changes.")
@@ -145,12 +150,19 @@ class CleanupMixin(ForceCleanupMixin):
         def allowed(entry: dict[str, Any]) -> bool:
             return entry["id"] in allowed_repos or (entry["id"], member_name(entry) or "root") in allowed_members
         self.preflight_coordination_export(project)
-        coordinator = self.slots / project["slot"]
-        parked = project["state"] == "cleaning" and branch(coordinator) == project["slot"]
-        self.check_coordinator(project, idle=parked, allow_dirty=True)
+        coordinator = self.coordinator_path(project)
+        stable = project.get("stable_coordinator", False)
+        parked = not stable and project["state"] == "cleaning" and branch(coordinator) == project["slot"]
+        removed = self.stable_coordinator_removed(project, coordinator)
         links = coordinator / "repos"
+        coordinator_status = ""
+        if not removed:
+            self.check_coordinator(project, idle=parked, allow_dirty=True)
+            coordinator_status = git(coordinator, "status", "--porcelain", "--untracked-files=all")
+            if stable and git(coordinator, "ls-files", "--others", "--ignored", "--exclude-standard", "-z",
+                              "--", ".", ":(exclude)repos"):
+                raise ProjectError(f"Stable coordinator {coordinator} contains ignored files; preserve them before cleanup.")
         failures: list[str] = self.inspect_artifacts_branch(project) if project.get("artifacts_branch") else []
-        coordinator_status = git(coordinator, "status", "--porcelain", "--untracked-files=all")
         if coordinator_status:
             failures.append(f"Coordinator has uncommitted files: {coordinator}\n{coordinator_status}\nThese changes will be saved in a local Git stash before cleanup.")
         dirty_repos: set[str] = set()
@@ -262,7 +274,7 @@ class CleanupMixin(ForceCleanupMixin):
 
     def finish_cleanup(self, project: dict[str, Any], coordinator: Path, parked: bool,
                        dirty_repos: set[str], links: Path) -> None:
-        os.chdir(coordinator)
+        os.chdir(self.repo if self.stable_coordinator_removed(project, coordinator) else coordinator)
         ordered = []
         for repo in project["repos"]:
             by_branch = {entry["branch"]: entry for entry in entries(repo)}
@@ -296,23 +308,66 @@ class CleanupMixin(ForceCleanupMixin):
             for link in links.iterdir():
                 link.unlink()
             links.rmdir()
-        project["coordinator_sha"] = git(coordinator, "rev-parse", f"refs/heads/{project['branch']}", check=False) or project.get("coordinator_sha")
-        project.setdefault("archive_ref", f"refs/project-archive/{project['name']}/{uuid.uuid4().hex}")
-        archived_tip = git(self.repo, "rev-parse", "--verify", project["archive_ref"], check=False)
-        if archived_tip and archived_tip != project["coordinator_sha"]:
-            project["archive_ref"] = f"refs/project-archive/{project['name']}/{uuid.uuid4().hex}"
-            archived_tip = ""
-        git(self.repo, "update-ref", project["archive_ref"], project["coordinator_sha"], archived_tip)
-        self.save()
-        if not parked:
+        if not project.get("removing_coordinator"):
+            project["coordinator_sha"] = git(self.repo, "rev-parse", "--verify",
+                                             f"refs/heads/{project['branch']}", check=False) or project.get("coordinator_sha")
+            project.setdefault("archive_ref", f"refs/project-archive/{project['name']}/{uuid.uuid4().hex}")
+            archived_tip = git(self.repo, "rev-parse", "--verify", project["archive_ref"], check=False)
+            if archived_tip and archived_tip != project["coordinator_sha"]:
+                project["archive_ref"] = f"refs/project-archive/{project['name']}/{uuid.uuid4().hex}"
+                archived_tip = ""
+            git(self.repo, "update-ref", project["archive_ref"], project["coordinator_sha"], archived_tip)
+            if project.get("stable_coordinator"):
+                project["removing_coordinator"] = True
+            self.save()
+        if project.get("stable_coordinator"):
+            self.remove_stable_coordinator(project, coordinator)
+            self.remove_display_ref(project)
+        elif not parked:
             git(coordinator, "switch", project["slot"])
         if git(self.repo, "rev-parse", "--verify", f"refs/heads/{project['branch']}", check=False):
             git(self.repo, "update-ref", "-d", f"refs/heads/{project['branch']}", project["coordinator_sha"])
         if project.get("artifacts_branch"):
             self.relocate_artifacts(project)
         project["state"] = "archived"
+        project.pop("removing_coordinator", None)
         self.archive_project(project)
-        print(f"Slot {project['slot']} is ready for another project.")
+        if project["slot"] is not None:
+            print(f"Slot {project['slot']} is ready for another project.")
+        else:
+            print(f"Archived {project['name']}.")
+
+    def stable_coordinator_removed(self, project: dict[str, Any], coordinator: Path) -> bool:
+        if (not project.get("stable_coordinator") or project["state"] != "cleaning"
+                or not project.get("removing_coordinator") or coordinator.exists() or coordinator.is_symlink()):
+            return False
+        self.verify_coordinator_archive(project)
+        if any(entry["step"] != "removed" for entry in project_entries(project)):
+            raise ProjectError("Stable coordinator disappeared before its code worktrees were removed.")
+        return True
+
+    def verify_coordinator_archive(self, project: dict[str, Any]) -> None:
+        ref, tip = project.get("archive_ref"), project.get("coordinator_sha")
+        if not ref or not tip or git(self.repo, "rev-parse", "--verify", ref, check=False) != tip:
+            raise ProjectError("The saved coordinator archive ref is missing or changed. Restore it before cleanup.")
+
+    def remove_stable_coordinator(self, project: dict[str, Any], coordinator: Path) -> None:
+        self.verify_coordinator_archive(project)
+        if not self.stable_coordinator_removed(project, coordinator):
+            self.check_coordinator(project)
+            if git(coordinator, "rev-parse", "HEAD") != project["coordinator_sha"]:
+                raise ProjectError("Stable coordinator moved after its tip was archived.")
+        os.chdir(self.repo)
+        self.release_display_slot(project)
+        # Git can leave a prunable registration when the process stops partway through removal.
+        records = git(self.repo, "worktree", "list", "--porcelain", "-z").split("\0\0")
+        registered = [record.split("\0") for record in records if f"worktree {coordinator}" in record.split("\0")]
+        if registered:
+            if len(registered) != 1 or f"branch refs/heads/{project['branch']}" not in registered[0]:
+                raise ProjectError(f"Unexpected worktree registration for stable coordinator {coordinator}.")
+            git(self.repo, "worktree", "remove", str(coordinator))
+        elif coordinator.exists() or coordinator.is_symlink():
+            raise ProjectError(f"Unregistered files remain at {coordinator}; preserve them before resuming cleanup.")
 
     def artifacts_branch_paths(self, project: dict[str, Any]) -> tuple[Path, Path, str, Path]:
         """The artifacts worktree, the shared checkout, the branch and the final directory of a project's record."""

@@ -11,8 +11,9 @@ from .status import StatusMixin
 from .retirement import RetirementMixin
 from .sessions import SessionsMixin
 from .search import SearchMixin
+from .pause import PauseMixin
 
 
 # The mixins define disjoint methods over ManagerCore, so their order does not change behavior.
-class Manager(LifecycleMixin, ArtifactsMixin, MembersMixin, RenameMixin, CleanupMixin, AbandonMixin, FollowUpMixin, StatusMixin, RetirementMixin, SessionsMixin, SearchMixin):
+class Manager(LifecycleMixin, ArtifactsMixin, MembersMixin, RenameMixin, CleanupMixin, AbandonMixin, FollowUpMixin, StatusMixin, RetirementMixin, SessionsMixin, SearchMixin, PauseMixin):
     pass

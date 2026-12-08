@@ -50,6 +50,8 @@ class LifecycleMixin(ManagerCore):
         slot = self.current_slot(selector)
         existing = self.state["projects"].get(slot)
         if existing:
+            if existing.get("stable_coordinator"):
+                raise ProjectError(f"Slot {slot} is occupied by {existing['name']}; pause it or clean it up explicitly.")
             if existing["state"] == "creating" and existing["name"] == name and existing["requested"] == repos and existing.get("follow_up_from") == from_uuid:
                 self.finish_create(existing)
                 return
@@ -185,7 +187,7 @@ class LifecycleMixin(ManagerCore):
 
     def materialize(self, project: dict[str, Any], *, create_worktrees: bool = True,
                     previous_links: dict[str, Path] | None = None) -> None:
-        coordinator = self.slots / project["slot"]
+        coordinator = self.coordinator_path(project)
         if common_dir(coordinator) != common_dir(self.repo) or branch(coordinator) != project["branch"]:
             raise ProjectError("Coordinator identity or branch changed during project operation.")
         links = coordinator / "repos"
@@ -237,6 +239,32 @@ class LifecycleMixin(ManagerCore):
                         git(source, "worktree", "add", "--no-track", "-b", repo["branch"], str(path), repo["base_sha"])
             repo["step"] = "ready"
             self.save()
+        self.reconcile_coordinator_links(project, coordinator, previous_links)
+        manifest = {k: v for k, v in project.items() if k not in ("state", "requested", "pending_add", "pending_manifest", "pending_rename", "pending_member", "pending_retirement", "pending_abandon", "pending_follow_up_context")}
+        if project.get("stable_coordinator"):
+            for key in ("slot", "last_slot", "paused_at", "display_base"):
+                manifest.pop(key, None)
+        project["pending_manifest"] = json.dumps(manifest, indent=2) + "\n"
+        self.save()
+        message = manifest_message(project["name"], git(coordinator, "show", "HEAD:project.json", check=False), manifest)
+        write_json(coordinator / "project.json", manifest)
+        git(coordinator, "add", "project.json")
+        if git(coordinator, "diff", "--cached", "--name-only"):
+            git(coordinator, "commit", "--only", "project.json", "-m", message)
+        project["state"] = ("renaming" if project.get("pending_rename") else "branching" if project.get("pending_member")
+                            else "retiring" if project.get("pending_retirement") else "active")
+        project.pop("display_base", None)
+        project.pop("pending_add", None)
+        project.pop("pending_manifest", None)
+        project.pop("pending_follow_up_context", None)
+        self.save()
+        print(f"Project {project['name']} ready in {coordinator}")
+
+    def reconcile_coordinator_links(self, project: dict[str, Any], coordinator: Path,
+                                    previous_links: dict[str, Path] | None = None) -> None:
+        links = coordinator / "repos"
+        if links.is_symlink() or (links.exists() and not links.is_dir()):
+            raise ProjectError("Unexpected coordinator repos directory.")
         links.mkdir(exist_ok=True)
         expected_links = managed_links(project)
         previous_mappings = (previous_links or {},)
@@ -256,21 +284,6 @@ class LifecycleMixin(ManagerCore):
             if link.exists() or link.is_symlink():
                 raise ProjectError(f"Unexpected file at managed link: {link}")
             link.symlink_to(target, target_is_directory=True)
-        manifest = {k: v for k, v in project.items() if k not in ("state", "requested", "pending_add", "pending_manifest", "pending_rename", "pending_member", "pending_retirement", "pending_abandon", "pending_follow_up_context")}
-        project["pending_manifest"] = json.dumps(manifest, indent=2) + "\n"
-        self.save()
-        message = manifest_message(project["name"], git(coordinator, "show", "HEAD:project.json", check=False), manifest)
-        write_json(coordinator / "project.json", manifest)
-        git(coordinator, "add", "project.json")
-        if git(coordinator, "diff", "--cached", "--name-only"):
-            git(coordinator, "commit", "--only", "project.json", "-m", message)
-        project["state"] = ("renaming" if project.get("pending_rename") else "branching" if project.get("pending_member")
-                            else "retiring" if project.get("pending_retirement") else "active")
-        project.pop("pending_add", None)
-        project.pop("pending_manifest", None)
-        project.pop("pending_follow_up_context", None)
-        self.save()
-        print(f"Project {project['name']} ready in {coordinator}")
 
     def add(self, names: list[str], selector: str | None = None) -> None:
         project = self.project(selector)

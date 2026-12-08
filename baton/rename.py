@@ -15,6 +15,8 @@ from .slots import SLOT_NAMES
 class RenameMixin(ManagerCore):
     def rename(self, name: str, selector: str | None) -> None:
         project = self.project(selector)
+        if project.get("stable_coordinator"):
+            raise ProjectError("Renaming a stable-coordinator project is unavailable in the pause pilot.")
         if any(entry.get("retirement_state") for repo in project["repos"] for entry in entries(repo, include_retired=True)):
             raise ProjectError("Project rename with retired members is not supported; finish this project before renaming.")
         if any(len(entries(repo)) > 1 or member_name(repo) for repo in project["repos"]):
