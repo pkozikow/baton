@@ -61,6 +61,65 @@
     });
   }
 
+  function diagramViewer(dialog) {
+    const viewport = dialog.querySelector('.diagram-viewport');
+    const canvas = dialog.querySelector('.diagram-canvas');
+    const level = dialog.querySelector('output');
+    let opener, width, height, zoom, fittedZoom;
+
+    function setZoom(scale) {
+      zoom = scale;
+      canvas.style.width = (width * zoom) + 'px';
+      canvas.style.height = (height * zoom) + 'px';
+      level.value = Math.round(zoom * 100) + '%';
+    }
+
+    function fit() {
+      // Offset dimensions include the space used by scrollbars at the old zoom.
+      fittedZoom = Math.min(viewport.offsetWidth / width, viewport.offsetHeight / height, 2);
+      setZoom(fittedZoom);
+      viewport.scrollTo(0, 0);
+    }
+
+    function zoomBy(factor) {
+      const next = Math.max(Math.min(fittedZoom, 0.25), Math.min(4, zoom * factor));
+      if (next === zoom) {
+        return;
+      }
+      const view = viewport.getBoundingClientRect();
+      const old = canvas.getBoundingClientRect();
+      const x = (view.left + viewport.clientWidth / 2 - old.left) / old.width;
+      const y = (view.top + viewport.clientHeight / 2 - old.top) / old.height;
+      setZoom(next);
+      const resized = canvas.getBoundingClientRect();
+      viewport.scrollBy(
+        resized.left + x * resized.width - view.left - viewport.clientWidth / 2,
+        resized.top + y * resized.height - view.top - viewport.clientHeight / 2,
+      );
+    }
+
+    dialog.querySelector('[data-zoom="out"]').addEventListener('click', () => zoomBy(1 / 1.25));
+    dialog.querySelector('[data-zoom="in"]').addEventListener('click', () => zoomBy(1.25));
+    dialog.querySelector('[data-zoom="fit"]').addEventListener('click', fit);
+    dialog.addEventListener('close', () => {
+      opener.append(canvas.firstElementChild);
+      opener.focus({ preventScroll: true });
+    });
+
+    return function open(button) {
+      opener = button;
+      const svg = button.querySelector('svg');
+      const viewBox = svg.viewBox.baseVal;
+      const bounds = svg.getBoundingClientRect();
+      width = Math.max(1, viewBox.width || bounds.width);
+      height = Math.max(1, viewBox.height || bounds.height);
+      // Move the rendered SVG so its document-scoped IDs stay unique.
+      canvas.append(svg);
+      dialog.showModal();
+      fit();
+    };
+  }
+
   async function renderDiagrams() {
     const url = document.body.dataset.mermaid;
     const blocks = Array.from(document.querySelectorAll('.markdown pre > code.language-mermaid'));
@@ -94,16 +153,24 @@
       secure: ['secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'suppressErrorRendering', 'maxEdges',
         'dompurifyConfig', 'htmlLabels', 'flowchart'],
     });
+    const openDiagram = diagramViewer(document.getElementById('diagram-viewer'));
     let index = 0;
     for (const code of blocks) {
       const id = 'baton-mermaid-' + index++;
       const pre = code.parentElement;
       try {
         const result = await mermaid.render(id, code.textContent);
-        const figure = document.createElement('div');
-        figure.className = 'mermaid-diagram';
-        figure.innerHTML = result.svg;
-        pre.replaceWith(figure);
+        const preview = document.createElement('button');
+        preview.type = 'button';
+        preview.className = 'mermaid-diagram';
+        preview.setAttribute('aria-label', 'View diagram ' + index + ' full screen');
+        preview.setAttribute('aria-haspopup', 'dialog');
+        preview.innerHTML = result.svg;
+        const label = document.createElement('span');
+        label.textContent = 'View full screen';
+        preview.prepend(label);
+        preview.addEventListener('click', () => openDiagram(preview));
+        pre.replaceWith(preview);
       } catch (error) {
         const leftover = document.getElementById('d' + id);
         if (leftover) {

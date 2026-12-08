@@ -54,8 +54,11 @@ worktree after force cleanup. Artifacts in the shared checkout link to the defau
 branch (usually `main`). A file becomes accessible on GitHub once it is published
 to the linked branch.
 
-Markdown and Mermaid diagrams render in the browser. A diagram that fails to parse
-stays visible as its source with the error beneath it.
+Markdown and Mermaid diagrams render in the browser. Select a rendered diagram
+to open it full screen. Use **+** and **−** to zoom, scroll in either direction to
+explore, and use **Fit to screen** to reset the view. Press **Esc** or select
+**Close** to return to the page. A diagram that fails to parse stays visible as
+its source with the error beneath it.
 
 ## Read-only guarantees
 

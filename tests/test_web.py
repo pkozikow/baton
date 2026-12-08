@@ -384,9 +384,11 @@ class WebTest(unittest.TestCase):
         code, headers, body = self.request(f"/project/{self.uuid}/files/plan.md")
         self.assertEqual(code, 200)
         self.assertIn('data-mermaid="/static/vendor/mermaid.min.js"', body)
+        self.assertIn('<dialog id="diagram-viewer"', body)
         self.assertEqual(headers["Content-Security-Policy"], STRICT_CSP.replace("style-src 'self'", "style-src 'self' 'unsafe-inline'"))
         code, headers, body = self.request(f"/project/{self.uuid}/files/retro.md")
         self.assertNotIn("mermaid.min.js", body)
+        self.assertNotIn('id="diagram-viewer"', body)
         self.assertEqual(headers["Content-Security-Policy"], STRICT_CSP)
         fences = {"crlf.md": "# CRLF\r\n\r\n```mermaid\r\ngraph TD; A-->B\r\n```\r\n",
                   "list.md": "- Step\n\n    ```mermaid\n    graph TD; A-->B\n    ```\n",
