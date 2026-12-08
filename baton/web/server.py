@@ -24,6 +24,17 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self';
 # Mermaid's SVG output carries <style> elements and style attributes, so only pages with diagrams relax style-src.
 MERMAID_CSP = CSP.replace("style-src 'self'", "style-src 'self' 'unsafe-inline'")
 MERMAID_SCRIPT = "/static/vendor/mermaid.min.js"
+DIAGRAM_VIEWER = (
+    '<dialog id="diagram-viewer" class="diagram-viewer" aria-labelledby="diagram-viewer-title">'
+    '<header class="diagram-toolbar"><h2 id="diagram-viewer-title">Mermaid diagram</h2>'
+    '<div class="diagram-controls"><button type="button" data-zoom="out" aria-label="Zoom out">−</button>'
+    '<output aria-label="Zoom level"></output>'
+    '<button type="button" data-zoom="in" aria-label="Zoom in">+</button>'
+    '<button type="button" data-zoom="fit">Fit to screen</button>'
+    '<form method="dialog"><button autofocus>Close</button></form></div></header>'
+    '<div class="diagram-viewport" role="region" aria-label="Scrollable diagram" tabindex="0">'
+    '<div class="diagram-canvas"></div></div></dialog>'
+)
 STATIC_ROOT = Path(__file__).resolve().parent / "static"
 STATIC_TYPES = {
     "app.css": "text/css; charset=utf-8",
@@ -48,6 +59,7 @@ def static_file(name: str) -> tuple[bytes, str] | None:
 
 def layout(page: views.Page) -> str:
     mermaid = f' data-mermaid="{MERMAID_SCRIPT}"' if page.mermaid else ""
+    viewer = DIAGRAM_VIEWER if page.mermaid else ""
     return ("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
             f"<title>{views.e(page.title)} · Baton</title><link rel=\"stylesheet\" href=\"/static/app.css\">"
@@ -59,7 +71,7 @@ def layout(page: views.Page) -> str:
             "aria-label=\"Search projects\"></form></header>"
             f"<main>{page.body}</main><footer class=\"muted\">Third-party licenses: "
             "<a href=\"/static/vendor/markdown-it.LICENSE.txt\">markdown-it</a>, "
-            "<a href=\"/static/vendor/mermaid.LICENSE.txt\">Mermaid</a></footer></body></html>\n")
+            f'<a href="/static/vendor/mermaid.LICENSE.txt">Mermaid</a></footer>{viewer}</body></html>\n')
 
 
 class RequestManager(Manager):

@@ -222,7 +222,7 @@ def artifact_link(href: str, label: Any, github_base: str | None, relative: Pure
 def artifact_links(project: dict[str, Any], directory: Path | None) -> str:
     if directory is None:
         return '<p class="muted">The artifact directory is unavailable.</p>'
-    candidates: list[tuple[str, PurePosixPath]] = [("Plan", PurePosixPath("plan.md"))]
+    candidates = [("Architecture", PurePosixPath("architecture.md")), ("Plan", PurePosixPath("plan.md"))]
     for repo in project.get("repos", []):
         for entry in entries(repo, include_retired=True):
             if isinstance(entry.get("branch"), str):

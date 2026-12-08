@@ -115,6 +115,7 @@ class WebTest(unittest.TestCase):
         state["pending_add"] = ["beta"]
         fixtures.state_file(self.projects).write_text(json.dumps(state))
         (self.directory / "plan.md").write_text("# Plan\n")
+        (self.directory / "architecture.md").write_text("# Architecture\n")
         self.archive("finished", "c" * 32, "2026-03-01T00:00:00+00:00", 1, previous_names=["earlier"],
                      follow_up_from=self.uuid)
         self.serve()
@@ -123,11 +124,16 @@ class WebTest(unittest.TestCase):
         self.assertIn("Retired members", body)
         self.assertIn("baton/example--old", body)
         self.assertIn("baton add beta", body)
-        self.assertIn(f'href="/project/{self.uuid}/files/plan.md"', body)
+        files = f"/project/{self.uuid}/files/"
+        architecture = body.index(f'href="{files}architecture.md">Architecture</a>')
+        plan = body.index(f'href="{files}plan.md">Plan</a>')
+        self.assertLess(architecture, plan)
+        self.assertLess(plan, body.index(f'href="{files}">All artifacts</a>'))
         self.assertIn(f'href="/project/{"c" * 32}">finished</a>', body)
         self.assertIn(f'data-pull-requests="/project/{self.uuid}/prs?fragment=1"', body)
         archived = self.page(f"/project/{'c' * 32}")
         self.assertIn("archived", archived)
+        self.assertNotIn(">Architecture</a>", archived)
         self.assertIn("earlier", archived)
         self.assertIn(f'href="/project/{self.uuid}">example</a>', archived)
         self.assertIn("2026-03-01", archived)
@@ -384,9 +390,11 @@ class WebTest(unittest.TestCase):
         code, headers, body = self.request(f"/project/{self.uuid}/files/plan.md")
         self.assertEqual(code, 200)
         self.assertIn('data-mermaid="/static/vendor/mermaid.min.js"', body)
+        self.assertIn('<dialog id="diagram-viewer"', body)
         self.assertEqual(headers["Content-Security-Policy"], STRICT_CSP.replace("style-src 'self'", "style-src 'self' 'unsafe-inline'"))
         code, headers, body = self.request(f"/project/{self.uuid}/files/retro.md")
         self.assertNotIn("mermaid.min.js", body)
+        self.assertNotIn('id="diagram-viewer"', body)
         self.assertEqual(headers["Content-Security-Policy"], STRICT_CSP)
         fences = {"crlf.md": "# CRLF\r\n\r\n```mermaid\r\ngraph TD; A-->B\r\n```\r\n",
                   "list.md": "- Step\n\n    ```mermaid\n    graph TD; A-->B\n    ```\n",
