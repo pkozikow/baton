@@ -25,6 +25,9 @@ def live_project_guard(manager: Any, project: dict[str, Any], board: Any, expect
     with manager.global_lock():
         current = manager.current_project_record(project)
         if current is None:
+            slot = project["slot"]
+            if slot is not None and slot in manager.registered_projects(manager.layout / "projects"):
+                raise ProjectError("Blackboard generation changed; this agent session is stale.")
             raise NoProject("No active project; the blackboard is closed.")
         if (current.get("uuid") != project["uuid"] or
                 current.get("blackboard", {}).get("generation") != expected_generation):
