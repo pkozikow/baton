@@ -14,7 +14,7 @@ from typing import Any
 from ..manifest import entries
 from ..native import github_repository_for_remote
 
-LOOKUP_WORKERS = 4
+LOOKUP_WORKERS = 8
 CALL_TIMEOUT = 5.0
 TOTAL_BUDGET = 15.0
 REAP_TIMEOUT = 5.0

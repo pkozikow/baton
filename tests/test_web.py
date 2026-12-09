@@ -432,7 +432,7 @@ class WebTest(unittest.TestCase):
         self.assertEqual([(pulls.repo, pulls.unavailable) for pulls in result],
                          [("first", "lookup failed"), ("second", "lookup time budget exhausted")])
 
-    def test_branch_lookups_run_four_at_a_time_and_keep_partial_results_in_order(self) -> None:
+    def test_branch_lookups_run_eight_at_a_time_and_keep_partial_results_in_order(self) -> None:
         tools = self.root / "tools"
         tools.mkdir()
         started = self.root / "started"
@@ -445,7 +445,7 @@ class WebTest(unittest.TestCase):
                       '[ "$6" != first ] || exit 1\n'
                       'printf "%s\\n" "[]"\n')
         gh.chmod(0o755)
-        branches = ["first", "second", "third", "fourth", "fifth", "sixth"]
+        branches = ["first", *(f"branch-{index}" for index in range(1, 10))]
         repo = {"id": "alpha", "source": str(self.repos / "alpha"), "branch": branches[0],
                 "members": [{"branch": name, "retirement_state": "retired"} for name in branches[1:]]}
         with patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}):
@@ -453,9 +453,9 @@ class WebTest(unittest.TestCase):
                 lookup = executor.submit(prs.lookup, {"repos": [repo]}, call_timeout=10, total_budget=15)
                 try:
                     deadline = time.monotonic() + 8
-                    while len(list(started.iterdir())) < 4 and time.monotonic() < deadline:
+                    while len(list(started.iterdir())) < 8 and time.monotonic() < deadline:
                         time.sleep(0.01)
-                    self.assertEqual({path.name for path in started.iterdir()}, set(branches[:4]))
+                    self.assertEqual({path.name for path in started.iterdir()}, set(branches[:8]))
                 finally:
                     ready.touch()
                 pulls, = lookup.result()
@@ -471,7 +471,7 @@ class WebTest(unittest.TestCase):
         gh = tools / "gh"
         gh.write_text(f'#!/bin/sh\ntouch "{started}/$6"\nexec sleep 30\n')
         gh.chmod(0o755)
-        branches = [f"branch-{index}" for index in range(6)]
+        branches = [f"branch-{index}" for index in range(10)]
         repo = {"id": "alpha", "source": str(self.repos / "alpha"), "branch": branches[0],
                 "members": [{"branch": name} for name in branches[1:]]}
         with patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}):
@@ -482,7 +482,7 @@ class WebTest(unittest.TestCase):
         self.assertEqual(pulls.branches, {})
         attempted = {path.name for path in started.iterdir()}
         self.assertTrue(attempted)
-        self.assertLessEqual(attempted, set(branches[:4]))
+        self.assertLessEqual(attempted, set(branches[:8]))
 
     def test_stopping_reaps_in_flight_lookups(self) -> None:
         self.addCleanup(setattr, prs, "_closing", False)
