@@ -133,7 +133,7 @@ class ProjectBranchesTest(unittest.TestCase):
         for name in ("api", "api-tests", "docs", "docs-tests", "tooling"):
             self.assertIn("example--" + name, status)
         self.assertIn("main", status)
-        self.assertEqual(self.git(self.slots / "p3", "status", "--porcelain"), "")
+        self.assertEqual(self.git(self.coordinator("p3"), "status", "--porcelain"), "")
 
     def test_independent_add_preserves_dirty_members_and_native_stack(self) -> None:
         first = self.init_members()
@@ -367,7 +367,7 @@ class ProjectBranchesTest(unittest.TestCase):
         self.env["GIT_CONFIG_VALUE_3"] = "/dev/null"
         self.cli("branch", "add", "alpha", "docs", cwd=self.slots / "p3")
         self.assertEqual(self.git(self.member("docs"), "rev-parse", "HEAD"), tip)
-        self.assertEqual(self.git(self.slots / "p3", "status", "--porcelain"), "")
+        self.assertEqual(self.git(self.coordinator("p3"), "status", "--porcelain"), "")
         self.assertEqual(unfinished.read_text(), "Worker is mid-edit.\n")
 
     def test_dependency_add_recovers_after_native_add_succeeds_then_fails(self) -> None:

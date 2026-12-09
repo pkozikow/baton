@@ -83,7 +83,7 @@ class ProjectRetirementTest(unittest.TestCase):
         return ([(str(path), path.read_bytes()) for path in sorted(files)],
                 self.git(source, "for-each-ref", "--format=%(refname) %(objectname)"),
                 self.git(source, "worktree", "list", "--porcelain"),
-                self.git(self.slots / "p3", "rev-parse", "HEAD"),
+                self.git(self.coordinator("p3"), "rev-parse", "HEAD"),
                 sorted((path.name, os.readlink(path)) for path in (self.coordinator("p3") / "repos").iterdir()))
 
     def assert_retired(self, member: str, path: Path, tip: str) -> None:

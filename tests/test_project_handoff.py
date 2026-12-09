@@ -352,7 +352,7 @@ class ProjectHandoffTest(unittest.TestCase):
                          "Child planning")
         self.assertEqual(self.git(self.artifacts, "diff", "--cached", "--name-only"),
                          f"{artifact_path(self.projects, self.artifacts).name}/branches/alpha/example--docs/plan.md")
-        self.assertEqual(self.git(self.slots / "p3", "status", "--porcelain"), "")
+        self.assertEqual(self.git(self.coordinator(), "status", "--porcelain"), "")
 
     def test_planned_handoff_allows_stale_predecessor_but_registered_handoff_requires_rebase(self) -> None:
         first = self.init_members()

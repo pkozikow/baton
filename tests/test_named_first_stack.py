@@ -52,7 +52,7 @@ class NamedFirstStackTest(unittest.TestCase):
                           (("path", "alpha"), root)):
             self.assertEqual(self.cli(*args, cwd=cwd).stdout.strip(), str(root))
         self.assertFalse((source / ".git" / "gh-stack").exists())
-        self.assertEqual(self.git(self.slots / "p3", "status", "--porcelain"), "")
+        self.assertEqual(self.git(self.coordinator("p3"), "status", "--porcelain"), "")
         self.assertEqual(self.state()["state"], "active")
         self.assertNotIn("pending_member", self.state())
 

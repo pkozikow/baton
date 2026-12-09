@@ -855,14 +855,15 @@ os.execv({real_git!r}, [{real_git!r}, *args])
 
     def test_inherited_foreign_manifest_deletion_does_not_block_rename_history(self) -> None:
         source = self.make_repo("alpha")
-        coordinator = self.coordinator()
+        # A new coordinator branches from the idle slot tip.
+        base = self.slots / "p3"
         foreign = {"uuid": "f" * 32, "name": "foreign", "repos": [
             {"id": "alpha", "source": str(source), "common_dir": str(source / ".git"), "branch": "baton/foreign"}]}
-        (coordinator / "project.json").write_text(json.dumps(foreign) + "\n")
-        self.git(coordinator, "add", "project.json")
-        self.git(coordinator, "commit", "-m", "Record inherited foreign project manifest")
-        self.git(coordinator, "rm", "project.json")
-        self.git(coordinator, "commit", "-m", "Remove inherited foreign project manifest")
+        (base / "project.json").write_text(json.dumps(foreign) + "\n")
+        self.git(base, "add", "project.json")
+        self.git(base, "commit", "-m", "Record inherited foreign project manifest")
+        self.git(base, "rm", "project.json")
+        self.git(base, "commit", "-m", "Remove inherited foreign project manifest")
         self.create("alpha")
         self.cli("rename", "renamed", "example")
         prs = self.github(source, [self.pr(1), self.pr(2, "baton/renamed"), self.pr(3, "baton/foreign")])
