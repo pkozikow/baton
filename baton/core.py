@@ -143,7 +143,7 @@ class ManagerCore:
             if key in projects:
                 raise ProjectError(f"Conflicting project assignments for {key}.")
             projects[key] = project
-        return projects
+        return dict(sorted(projects.items()))
 
     def load(self) -> None:
         self.ensure_layout()
