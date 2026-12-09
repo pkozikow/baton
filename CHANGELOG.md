@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `baton pause` no longer requires `--confirm-stopped` for unowned projects or
+  after a verified clean exit of the Baton-launched owner. A held owner lease
+  still blocks pause, regardless of the flag.
+
 - `baton config set --dedicated-artifacts-branch` (`dedicated_artifacts_branch`,
   default off) supports artifacts repositories whose default branch accepts
   changes only through pull requests. Each new project keeps its artifacts on its

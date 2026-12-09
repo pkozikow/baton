@@ -88,8 +88,9 @@ baton session start --provider claude   # start the owner in the stable coordina
 a stable coordinator worktree that stays in place when their slot changes. Each
 participating repository has a worktree on a `<branch-prefix>/<project>` branch
 (`baton/<project>` by default). Plans and retros live under the artifact root.
-After the owner and workers exit, `baton pause --confirm-stopped` frees the slot
-while preserving the project. See [Pause and reassign](docs/projects.md#pause-and-reassign).
+After a Baton-launched owner exits cleanly, `baton pause` frees the slot while
+preserving the project. If Baton cannot verify the exit, it asks for
+`--confirm-stopped`. See [Pause and reassign](docs/projects.md#pause-and-reassign).
 When the work is merged, `baton cleanup` seals the coordination history and
 releases the worktrees.
 `baton cleanup --force` warns and confirms a best-effort local cleanup when normal

@@ -112,17 +112,25 @@ projects are paused or closed.
 
 ## Pause and reassign
 
-Exit the owner session, join its workers and reviews, and finish any pending
-project operation. Then run:
+Finish any pending project operation and exit the owner session, including its
+workers. Then run:
 
 ```sh
-baton pause --selector p1 --confirm-stopped
+baton pause --selector p1
 ```
 
-`--confirm-stopped` attests that the owner and workers have exited, including
-processes started outside Baton. A tracked owner session must also release its
-lease. If the project still uses a slot-based coordinator, the first pause
-migrates its clean coordinator checkout to a stable worktree. Move any local
+Baton refuses to pause while a tracked owner holds its lease, even with
+`--confirm-stopped`. An unowned project or one with a recorded clean exit from
+`baton session start` or `baton session resume` needs no flag. If Baton cannot
+verify the exit, wait for the owner and workers to stop, then retry with
+`--confirm-stopped`.
+
+Always use Baton to resume the owner so it can track the launch. If you launch
+the owner directly in its provider, run `baton session claim` again before
+working so Baton won't rely on an earlier exit.
+
+If the project still uses a slot-based coordinator, the first pause migrates
+its clean coordinator checkout to a stable worktree. Move any local
 ignored files out of a legacy coordinator before pausing, since Git cannot carry
 them into the new checkout. A failed preflight leaves the project active.
 Pausing preserves the project UUID, owner session ID, code worktrees,

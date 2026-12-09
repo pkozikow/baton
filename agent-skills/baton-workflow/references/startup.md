@@ -46,7 +46,9 @@ A configured slot is a coordinator, not a code repository. Inspect its `project.
 The slot's `project` link and display branch are for navigation when the
 project has a stable coordinator. Use `baton session start --provider NAME`
 for a new owner and `baton session resume` for the existing owner so the
-provider starts in the recorded coordinator. Paused projects can be inspected
+provider starts in the recorded coordinator and Baton can track its exit.
+If launched directly through the provider, repeat the ownership claim before
+working so a previous tracked exit is not reused. Paused projects can be inspected
 by name or UUID. Resume their slot assignment before starting work.
 
 Take project `name`, `uuid`, `master_path`, `current_entry`, every `subplan_path`, `pr_base`, and diffable `base_ref` from status. If `base_reliable` is false, stop and report `base_error`; never substitute the default branch. A child's `needs_rebase: true` requires parent-coordinated group rebase before review or publication.

@@ -1,6 +1,7 @@
 """Resume-safe slot assignment for projects with independent coordinators."""
 
 import contextlib
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
@@ -25,13 +26,28 @@ class PauseMixin(ManagerCore):
                 raise ProjectError(f"An owner session is running for {project['name']}; exit it before retrying.")
             yield
 
+    def owner_exit_record(self, project: dict[str, Any]) -> Path:
+        return self.lock_path("owner-" + project["uuid"]).with_suffix(".exit.json")
+
+    def pause_needs_confirmation(self, project: dict[str, Any]) -> bool:
+        owner = project.get("owner")
+        if owner is None:
+            return False
+        try:
+            return json.loads(self.owner_exit_record(project).read_text()) != owner
+        except (OSError, ValueError):
+            return True
+
     def pause_project(self, selector: str | None, confirm_stopped: bool) -> None:
         project = self.project(selector)
         if project["state"] not in ("active", "pausing") or project.get("pending_abandon"):
             raise ProjectError("Only an active project can be paused; finish any pending operation first.")
-        if not confirm_stopped:
-            raise ProjectError("Exit the owner session and stop its workers, then retry with --confirm-stopped.")
         with self.owner_run_lock(project):
+            if not confirm_stopped and self.pause_needs_confirmation(project):
+                raise ProjectError(
+                    "Baton has no verified exit for the owner session. "
+                    "Once the owner and its workers have exited, retry with --confirm-stopped."
+                )
             slot = project["slot"]
             stable = project.get("stable_coordinator")
             if stable:

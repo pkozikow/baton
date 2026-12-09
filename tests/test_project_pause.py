@@ -80,7 +80,7 @@ class ProjectPauseTest(unittest.TestCase):
         self.cli("session", "resume", cwd=second)
         self.assertEqual(marker.read_text().splitlines(), [str(coordinator), "--resume", session])
 
-        self.cli("pause", "--selector", "p4", "--confirm-stopped")
+        self.cli("pause", "--selector", "p4")
         self.assertFalse((second / "project").is_symlink())
         self.assertEqual(self.git(second, "branch", "--show-current"), "p4")
         self.cli("resume", "--selector", identifier, "--slot", "p4")
@@ -188,8 +188,11 @@ class ProjectPauseTest(unittest.TestCase):
 
     def test_pause_requires_attestation_and_refuses_paused_work(self) -> None:
         identifier, _session = self.make_owned_project()
-        refused = self.cli("pause", "--selector", "p3", ok=False)
-        self.assertIn("--confirm-stopped", refused.stderr)
+        # A failed pause also takes the lease, but cannot establish a clean exit.
+        for _ in range(2):
+            refused = self.cli("pause", "--selector", "p3", ok=False)
+            self.assertIn("Baton has no verified exit", refused.stderr)
+            self.assertIn("--confirm-stopped", refused.stderr)
         self.cli("pause", "--selector", "p3", "--confirm-stopped")
         data = self.snapshot(identifier)
         generation = data["blackboard"]["generation"]
@@ -242,7 +245,7 @@ class ProjectPauseTest(unittest.TestCase):
         self.cli("session", "start", "--provider", "agy", cwd=slot)
         self.assertEqual(marker.read_text().strip(), str(coordinator))
         self.assertEqual(self.snapshot("p3")["owner"]["session_id"], session)
-        self.cli("pause", "--selector", "p3", "--confirm-stopped")
+        self.cli("pause", "--selector", "p3")
         self.ensure_slot("p4")
         self.cli("resume", "--selector", identifier, "--slot", "p4")
         self.cli("session", "resume", cwd=self.slots / "p4")
@@ -252,10 +255,35 @@ class ProjectPauseTest(unittest.TestCase):
         self.make_repo("alpha")
         self.create("alpha")
         identifier = self.snapshot("p3")["uuid"]
-        self.cli("pause", "--selector", "p3", "--confirm-stopped")
+        self.cli("pause", "--selector", "p3")
         paused = self.snapshot(identifier)
         self.assertEqual(paused["state"], "paused")
         self.assertIsNone(paused["owner"])
+
+    def test_failed_resume_invalidates_previous_clean_exit(self) -> None:
+        self.make_owned_project()
+        provider = self.root / "fake-claude"
+        provider.write_text("#!/bin/sh\nexit 0\n")
+        provider.chmod(0o755)
+        self.env["CLAUDE_BIN"] = str(provider)
+        self.cli("session", "resume", "--selector", "p3")
+        provider.write_text("#!/bin/sh\nexit 9\n")
+        failed = self.cli("session", "resume", "--selector", "p3", ok=False)
+        self.assertEqual(failed.returncode, 9)
+        refused = self.cli("pause", "--selector", "p3", ok=False)
+        self.assertIn("Baton has no verified exit", refused.stderr)
+
+    def test_direct_claim_invalidates_previous_clean_exit(self) -> None:
+        _identifier, session = self.make_owned_project()
+        provider = self.root / "fake-claude"
+        provider.write_text("#!/bin/sh\nexit 0\n")
+        provider.chmod(0o755)
+        self.env["CLAUDE_BIN"] = str(provider)
+        self.cli("session", "resume", "--selector", "p3")
+        self.cli("session", "claim", "--selector", "p3", "--provider", "claude", "--session-id", session,
+                 cwd=self.coordinator("p3"))
+        refused = self.cli("pause", "--selector", "p3", ok=False)
+        self.assertIn("Baton has no verified exit", refused.stderr)
 
     def test_pause_refuses_while_baton_managed_owner_is_running(self) -> None:
         identifier, _session = self.make_owned_project()
@@ -274,8 +302,10 @@ class ProjectPauseTest(unittest.TestCase):
                         break
                     time.sleep(0.02)
                 self.assertTrue(marker.exists())
-                result = self.cli("pause", "--selector", "p3", "--confirm-stopped", ok=False)
-                self.assertIn("owner session is running", result.stderr)
+                for flags in ([], ["--confirm-stopped"]):
+                    with self.subTest(flags=flags):
+                        result = self.cli("pause", "--selector", "p3", *flags, ok=False)
+                        self.assertIn("owner session is running", result.stderr)
             finally:
                 if marker.exists() and marker.read_text():
                     os.kill(int(marker.read_text()), 15)
