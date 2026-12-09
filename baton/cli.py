@@ -63,7 +63,8 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser("list")
     pause = commands.add_parser("pause", help="Release the slot while preserving the project")
     pause.add_argument("--selector", help=selector_help)
-    pause.add_argument("--confirm-stopped", action="store_true", help="Confirm the owner and workers have exited")
+    pause.add_argument("--confirm-stopped", action="store_true",
+                       help="Confirm the owner and workers have exited when Baton cannot verify it")
     resume = commands.add_parser("resume", help="Assign a paused project to a free slot")
     resume.add_argument("--selector", required=True, help="Name or UUID of the paused project")
     resume.add_argument("--slot", required=True, choices=SLOT_NAMES)

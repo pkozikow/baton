@@ -56,7 +56,10 @@ class StatusMixin(ManagerCore):
         if project.get("pending_abandon") or state == "abandoning":
             return shlex.join(["baton", "abandon", project["uuid"]])
         if state == "pausing":
-            return shlex.join(["baton", "pause", "--selector", project["uuid"], "--confirm-stopped"])
+            command = ["baton", "pause", "--selector", project["uuid"]]
+            if self.pause_needs_confirmation(project):
+                command.append("--confirm-stopped")
+            return shlex.join(command)
         if state == "resuming":
             return shlex.join(["baton", "resume", "--selector", project["uuid"], "--slot", slot])
         # Resume creation and addition from the assigned slot.

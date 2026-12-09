@@ -13,7 +13,7 @@ from typing import Any
 
 from .core import ManagerCore
 from .errors import ProjectError
-from .gitutil import branch, common_dir, git, require_agent_write_path
+from .gitutil import branch, common_dir, git, require_agent_write_path, write_json
 from .manifest import project_entries, coordination_context, render_coordination_context, artifacts_branch_name
 from .providers import PROVIDERS, Provider, UnsupportedProviderOperation, get_provider, scrubbed_environment
 
@@ -90,6 +90,8 @@ class SessionsMixin(ManagerCore):
             if project.get("stable_coordinator") and Path.cwd().resolve() != self.coordinator_path(project):
                 raise ProjectError("Claim ownership from the project coordinator; run baton session start from the slot.")
             self.check_coordinator(project)
+        self.owner_exit_record(project).unlink(missing_ok=True)
+        if owner is None:
             project["owner"] = {"provider": provider, "session_id": session_id,
                                 "claimed_at": datetime.now(timezone.utc).isoformat()}
             # Save the immutable claim before materialization so a failed commit cannot let another session win.
@@ -386,6 +388,19 @@ class SessionsMixin(ManagerCore):
             + f"Frozen manifest: {json.dumps(project, sort_keys=True)}\n"
         )
 
+    def run_tracked_owner(self, project: dict[str, Any], command: list[str], coordinator: Path) -> int:
+        # The caller holds the lease. If the wrapper dies before the provider returns,
+        # a free lease must not be mistaken for a clean exit.
+        record = self.owner_exit_record(project)
+        record.unlink(missing_ok=True)
+        result = subprocess.run(command, cwd=coordinator, env=scrubbed_environment(
+            dict(os.environ, PWD=str(coordinator))))
+        if result.returncode == 0:
+            current = self.current_project_record(project)
+            if current is not None and current["state"] == "active" and current.get("owner") is not None:
+                write_json(record, current["owner"])
+        return result.returncode
+
     def start_owner(self, selector: str, provider_name: str) -> int:
         project = self.project(selector)
         self.require_unpaused(project)
@@ -402,8 +417,7 @@ class SessionsMixin(ManagerCore):
             "session identity instructions, then claim ownership for this current session. "
             "Wait for the user's task before starting any project work."
         )
-        return subprocess.run(provider.start(coordinator, prompt), cwd=coordinator,
-                              env=scrubbed_environment(dict(os.environ, PWD=str(coordinator)))).returncode
+        return self.run_tracked_owner(project, provider.start(coordinator, prompt), coordinator)
 
     def launch_owner(self, selector: str, action: str, *, prompt: str | None = None) -> int:
         project = self.artifact_project(selector) if action == "fork" else self.project(selector)
@@ -431,7 +445,7 @@ class SessionsMixin(ManagerCore):
                     "Resume is unavailable after relocating it."
                 )
             provider.verify_resume(session_id, coordinator)
-            command = provider.resume(session_id, coordinator)
+            return self.run_tracked_owner(project, provider.resume(session_id, coordinator), coordinator)
         else:
             if prompt is None:
                 prompt = (
