@@ -23,13 +23,14 @@ class ProjectBranchesTest(unittest.TestCase):
     make_repo = fixtures.ProjectManagerTest.make_repo
     checkout = fixtures.ProjectManagerTest.checkout
     create = fixtures.ProjectManagerTest.create
+    coordinator = fixtures.ProjectManagerTest.coordinator
     replace_interactively = fixtures.ProjectManagerTest.replace_interactively
     native = stacks.ProjectStacksTest.native
     commit_file = stacks.ProjectStacksTest.commit_file
     fake_pull_requests = stacks.ProjectStacksTest.fake_pull_requests
 
     def manifest(self) -> dict[str, Any]:
-        return json.loads((self.slots / "p3" / "project.json").read_text())
+        return json.loads((self.coordinator("p3") / "project.json").read_text())
 
     def member(self, name: str, repo: str = "alpha") -> Path:
         return Path(self.cli("path", "p3", repo, "--member", name).stdout.strip())
@@ -79,15 +80,15 @@ class ProjectBranchesTest(unittest.TestCase):
         self.git(source, "show-ref", "--verify", "refs/heads/baton/example", ok=False)
         self.assertEqual(self.catalog(source)["stacks"], [])
         self.assertEqual(self.git(self.slots / "p3", "branch", "--show-current"), "example")
-        self.assertEqual({p.name for p in (self.slots / "p3" / "repos").iterdir()}, {"alpha--api"})
-        self.assertEqual((self.slots / "p3" / "repos" / "alpha--api").resolve(), first)
+        self.assertEqual({p.name for p in (self.coordinator("p3") / "repos").iterdir()}, {"alpha--api"})
+        self.assertEqual((self.coordinator("p3") / "repos" / "alpha--api").resolve(), first)
         self.assertEqual(self.cli("path", "p3", "alpha").stdout.strip(), str(first))
 
 
     def test_unnamed_checkout_keeps_plain_link(self) -> None:
         self.make_repo("alpha")
         self.create("alpha")
-        links = self.slots / "p3" / "repos"
+        links = self.coordinator("p3") / "repos"
         self.assertEqual({p.name for p in links.iterdir()}, {"alpha"})
         self.assertEqual((links / "alpha").readlink(), self.checkout("alpha"))
 
@@ -175,7 +176,7 @@ class ProjectBranchesTest(unittest.TestCase):
         child = self.add_member("api-tests", after="api")
         self.commit_file(child, "tests.txt", "Committed child change\n")
         sibling = self.add_member("cli-quirks")
-        before = (self.slots / "p3" / "project.json").read_bytes()
+        before = (self.coordinator("p3") / "project.json").read_bytes()
         catalog = self.catalog(self.repos / "alpha")
         for path in (first, child, sibling):
             with self.subTest(dirty_member=path.name):
@@ -184,7 +185,7 @@ class ProjectBranchesTest(unittest.TestCase):
                 result = self.cli("branch", "add", "alpha", "blocked", "--after", "api-tests",
                                   cwd=self.slots / "p3", ok=False)
                 self.assertIn(f"Worktree has dirty or untracked files: {path}", result.stderr)
-                self.assertEqual((self.slots / "p3" / "project.json").read_bytes(), before)
+                self.assertEqual((self.coordinator("p3") / "project.json").read_bytes(), before)
                 self.assertEqual(self.catalog(self.repos / "alpha"), catalog)
                 self.assertFalse(self.checkout("alpha", "example--blocked").exists())
                 self.assertEqual(unfinished.read_text(), "Worker is mid-edit.\n")
@@ -227,11 +228,11 @@ class ProjectBranchesTest(unittest.TestCase):
         self.commit_file(first, "api.txt", "API\n")
         child = self.add_member("api-tests", after="api")
         self.commit_file(child, "tests.txt", "Tests\n")
-        before = (self.slots / "p3" / "project.json").read_bytes()
+        before = (self.coordinator("p3") / "project.json").read_bytes()
         result = self.cli("branch", "add", "alpha", "inserted", "--after", "api",
                           cwd=self.slots / "p3", ok=False)
         self.assertIn("top", result.stderr.lower())
-        self.assertEqual((self.slots / "p3" / "project.json").read_bytes(), before)
+        self.assertEqual((self.coordinator("p3") / "project.json").read_bytes(), before)
         self.assertFalse(self.checkout("alpha", "example--inserted").exists())
 
     def test_stack_selection_is_ambiguous_in_slot_but_inferred_from_member(self) -> None:
@@ -273,7 +274,7 @@ class ProjectBranchesTest(unittest.TestCase):
         for name, path in (("api", api), ("docs", docs), ("tests", child)):
             for flag in ("--member",):
                 self.assertEqual(self.cli("path", "alpha", flag, name, cwd=docs).stdout.strip(), str(path))
-            self.assertEqual((self.slots / "p3" / "repos" / ("alpha--" + name)).resolve(), path)
+            self.assertEqual((self.coordinator("p3") / "repos" / ("alpha--" + name)).resolve(), path)
 
     def test_native_rebase_changes_only_selected_group(self) -> None:
         _, paths = self.two_groups()
@@ -297,12 +298,12 @@ class ProjectBranchesTest(unittest.TestCase):
         (occupied / "keep.txt").write_text("Foreign files\n")
         dangling = self.checkout("alpha", "example--dangling")
         dangling.symlink_to(self.root / "missing")
-        before = (self.slots / "p3" / "project.json").read_bytes()
+        before = (self.coordinator("p3") / "project.json").read_bytes()
         for name in ("api", "existing", "occupied", "dangling", "../outside", "nested/name"):
             result = self.cli("branch", "add", "alpha", name, cwd=self.slots / "p3", ok=False)
             if name in ("api", "existing", "occupied", "dangling"):
                 self.assertIn("already", result.stderr)
-            self.assertEqual((self.slots / "p3" / "project.json").read_bytes(), before)
+            self.assertEqual((self.coordinator("p3") / "project.json").read_bytes(), before)
         self.assertEqual((occupied / "keep.txt").read_text(), "Foreign files\n")
         self.assertEqual(unfinished.read_text(), "Worker is mid-edit.\n")
 
@@ -409,10 +410,10 @@ class ProjectBranchesTest(unittest.TestCase):
         parent = paths[3]
         self.native(parent, "add", "baton/example--docs-final")
         self.git(parent, "switch", "baton/example--docs-tests")
-        before = (self.slots / "p3" / "project.json").read_bytes()
+        before = (self.coordinator("p3") / "project.json").read_bytes()
         self.cli("branch", "register", "alpha", "docs-final", "--after", "api-tests",
                  cwd=self.slots / "p3", ok=False)
-        self.assertEqual((self.slots / "p3" / "project.json").read_bytes(), before)
+        self.assertEqual((self.coordinator("p3") / "project.json").read_bytes(), before)
         self.assertFalse(self.checkout("alpha", "example--docs-final").exists())
 
     def test_cleanup_all_groups_once_without_touching_foreign_branches_or_catalog(self) -> None:

@@ -1,4 +1,4 @@
-"""Opt-in Claude coordinator migration and slot reuse."""
+"""Coordinator creation, migration, and slot reuse."""
 
 import json
 import os
@@ -19,26 +19,29 @@ class ProjectPauseTest(unittest.TestCase):
     make_repo = fixtures.ProjectManagerTest.make_repo
     checkout = fixtures.ProjectManagerTest.checkout
     create = fixtures.ProjectManagerTest.create
+    create_legacy = fixtures.ProjectManagerTest.create_legacy
     ensure_slot = fixtures.ProjectManagerTest.ensure_slot
+    coordinator = fixtures.ProjectManagerTest.coordinator
 
     def snapshot(self, selector: str) -> dict:
         return json.loads(self.cli("status", "--selector", selector, "--json").stdout)
 
-    def make_owned_project(self, provider: str = "claude") -> tuple[str, str]:
+    def make_owned_project(self, provider: str = "claude", *, legacy: bool = False) -> tuple[str, str]:
         self.make_repo("alpha")
-        self.create("alpha")
+        (self.create_legacy if legacy else self.create)("alpha")
         session = str(uuid4())
-        self.cli("session", "claim", "--selector", "p3", "--provider", provider, "--session-id", session)
+        self.cli("session", "claim", "--selector", "p3", "--provider", provider, "--session-id", session,
+                 cwd=self.coordinator("p3"))
         return self.snapshot("p3")["uuid"], session
 
     def test_pause_migrates_once_and_resumes_in_another_slot(self) -> None:
-        identifier, session = self.make_owned_project()
+        identifier, session = self.make_owned_project(legacy=True)
         original = self.snapshot("p3")
         first = self.slots / "p3"
         old_tip = self.git(first, "rev-parse", "HEAD")
         code = Path(original["entries"][0]["path"])
         (code / "unfinished.txt").write_text("work in progress")
-        self.cli("pause", "--selector", "p3", "--migrate", "--confirm-stopped")
+        self.cli("pause", "--selector", "p3", "--confirm-stopped")
         paused = self.snapshot(identifier)
         coordinator = Path(paused["coordinator"])
         self.assertEqual((paused["state"], paused["slot"], paused["last_slot"]), ("paused", None, "p3"))
@@ -87,8 +90,8 @@ class ProjectPauseTest(unittest.TestCase):
         return json.loads(self.cli("status", "--json", cwd=cwd).stdout)
 
     def test_interrupted_resume_keeps_slot_reserved_and_can_retry(self) -> None:
-        identifier, _session = self.make_owned_project()
-        self.cli("pause", "--selector", "p3", "--migrate", "--confirm-stopped")
+        identifier, _session = self.make_owned_project(legacy=True)
+        self.cli("pause", "--selector", "p3", "--confirm-stopped")
         self.ensure_slot("p4")
         coordinator = Path(self.snapshot(identifier)["coordinator"])
         hooks = self.root / "hooks"
@@ -109,9 +112,9 @@ class ProjectPauseTest(unittest.TestCase):
 
     def test_pause_requires_attestation_and_refuses_paused_work(self) -> None:
         identifier, _session = self.make_owned_project()
-        refused = self.cli("pause", "--selector", "p3", "--migrate", ok=False)
+        refused = self.cli("pause", "--selector", "p3", ok=False)
         self.assertIn("--confirm-stopped", refused.stderr)
-        self.cli("pause", "--selector", "p3", "--migrate", "--confirm-stopped")
+        self.cli("pause", "--selector", "p3", "--confirm-stopped")
         data = self.snapshot(identifier)
         generation = data["blackboard"]["generation"]
         plan = Path(data["master_path"])
@@ -125,11 +128,58 @@ class ProjectPauseTest(unittest.TestCase):
             with self.subTest(command=args[:2]):
                 self.assertIn("paused", self.cli(*args, ok=False).stderr)
 
-    def test_refuses_migrating_an_antigravity_owner(self) -> None:
-        identifier, _session = self.make_owned_project("agy")
-        error = self.cli("pause", "--selector", "p3", "--migrate", "--confirm-stopped", ok=False)
-        self.assertIn("only supports Claude-owned projects", error.stderr)
-        self.assertEqual(self.snapshot("p3")["uuid"], identifier)
+    def test_legacy_antigravity_can_pause_and_reassign(self) -> None:
+        identifier, _session = self.make_owned_project("agy", legacy=True)
+        self.cli("pause", "--selector", "p3", "--confirm-stopped")
+        self.assertEqual(self.snapshot(identifier)["state"], "paused")
+        self.ensure_slot("p4")
+        self.cli("resume", "--selector", identifier, "--slot", "p4")
+        self.assertEqual(self.snapshot("p4")["uuid"], identifier)
+        # The native resume command can silently reopen the old slot's workspace.
+        result = self.cli("session", "resume", "--selector", identifier, ok=False)
+        self.assertIn("still uses the original coordinator", result.stderr)
+
+    def test_new_project_launches_owner_in_stable_coordinator(self) -> None:
+        self.make_repo("alpha")
+        self.create("alpha")
+        data = self.snapshot("p3")
+        identifier = data["uuid"]
+        coordinator = Path(data["coordinator"])
+        slot = self.slots / "p3"
+        self.assertEqual(coordinator, self.slots / "coordinators" / identifier)
+        self.assertEqual((slot / "project").readlink(), coordinator)
+        self.assertEqual(self.git(slot, "branch", "--show-current"), "example")
+        self.assertEqual(self.git(coordinator, "branch", "--show-current"), "baton-coordinator/" + identifier)
+
+        session = str(uuid4())
+        refused = self.cli("session", "claim", "--provider", "agy", "--session-id", session, cwd=slot, ok=False)
+        self.assertIn("run baton session start from the slot", refused.stderr)
+        marker = self.root / "provider-cwd"
+        provider = self.root / "fake-agy"
+        provider.write_text(
+            f"#!/bin/sh\npwd -P > '{marker}'\n"
+            f"if [ \"$1\" = '-i' ]; then '{fixtures.SCRIPT}' session claim "
+            f"--provider agy --session-id '{session}'; fi\n"
+        )
+        provider.chmod(0o755)
+        self.env["AGY_BIN"] = str(provider)
+        self.cli("session", "start", "--provider", "agy", cwd=slot)
+        self.assertEqual(marker.read_text().strip(), str(coordinator))
+        self.assertEqual(self.snapshot("p3")["owner"]["session_id"], session)
+        self.cli("pause", "--selector", "p3", "--confirm-stopped")
+        self.ensure_slot("p4")
+        self.cli("resume", "--selector", identifier, "--slot", "p4")
+        self.cli("session", "resume", cwd=self.slots / "p4")
+        self.assertEqual(marker.read_text().strip(), str(coordinator))
+
+    def test_unowned_project_can_pause(self) -> None:
+        self.make_repo("alpha")
+        self.create("alpha")
+        identifier = self.snapshot("p3")["uuid"]
+        self.cli("pause", "--selector", "p3", "--confirm-stopped")
+        paused = self.snapshot(identifier)
+        self.assertEqual(paused["state"], "paused")
+        self.assertIsNone(paused["owner"])
 
     def test_pause_refuses_while_baton_managed_owner_is_running(self) -> None:
         identifier, _session = self.make_owned_project()
@@ -148,7 +198,7 @@ class ProjectPauseTest(unittest.TestCase):
                         break
                     time.sleep(0.02)
                 self.assertTrue(marker.exists())
-                result = self.cli("pause", "--selector", "p3", "--migrate", "--confirm-stopped", ok=False)
+                result = self.cli("pause", "--selector", "p3", "--confirm-stopped", ok=False)
                 self.assertIn("owner session is running", result.stderr)
             finally:
                 if marker.exists() and marker.read_text():

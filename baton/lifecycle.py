@@ -50,8 +50,6 @@ class LifecycleMixin(ManagerCore):
         slot = self.current_slot(selector)
         existing = self.state["projects"].get(slot)
         if existing:
-            if existing.get("stable_coordinator"):
-                raise ProjectError(f"Slot {slot} is occupied by {existing['name']}; pause it or clean it up explicitly.")
             if existing["state"] == "creating" and existing["name"] == name and existing["requested"] == repos and existing.get("follow_up_from") == from_uuid:
                 self.finish_create(existing)
                 return
@@ -62,10 +60,12 @@ class LifecycleMixin(ManagerCore):
         if any(name in (p["name"], p.get("pending_rename", {}).get("name"), *p.get("previous_names", []))
                and p["slot"] != slot for p in self.state["projects"].values()):
             raise ProjectError(f"Project already active or a former name of one: {name}")
-        if not existing or existing["branch"] != name:
+        if not existing or existing["name"] != name:
             self.check_coordinator_branch_available(name)
-        project = {"name": name, "slot": slot, "branch": name, "branch_prefix": self.branch_prefix, "state": "creating", "repos": [],
-                   "requested": repos, "uuid": uuid.uuid4().hex, "owner": None}
+        identifier = uuid.uuid4().hex
+        project = {"name": name, "slot": slot, "branch": "baton-coordinator/" + identifier,
+                   "branch_prefix": self.branch_prefix, "state": "creating", "repos": [],
+                   "requested": repos, "uuid": identifier, "owner": None, "stable_coordinator": True}
         project["artifacts_path"] = str(self.artifacts / f"{name}-{project['uuid'][:8]}")
         if self.dedicated_artifacts_branch:
             self.plan_artifacts_branch(project)
@@ -79,7 +79,8 @@ class LifecycleMixin(ManagerCore):
             self.preflight_follow_up(project, final)
         self.check_fresh_artifacts(final)
         record = project.get("artifacts_branch")
-        claims = {("name", name), ("coordinator", name.casefold()), ("artifacts", project["artifacts_path"]), ("artifacts", str(final))}
+        claims = {("name", name), ("coordinator", name.casefold()), ("coordinator", project["branch"]),
+                  ("artifacts", project["artifacts_path"]), ("artifacts", str(final))}
         if record:
             claims |= entry_claims(record["common_dir"], record["branch"], record["path"])
         self.reserve(claims | set().union(*(entry_claims(r["common_dir"], r["branch"], r["path"])
@@ -109,8 +110,10 @@ class LifecycleMixin(ManagerCore):
             self.preflight_follow_up(project, final)
         if existing:
             os.chdir(self.slots / slot)
-            self.cleanup(slot, dry_run=False, allow_unmerged=[])
+            with self.owner_run_lock(existing):
+                self.cleanup(slot, dry_run=False, allow_unmerged=[])
             self.check_coordinator(project, idle=True)
+        project["coordinator_base"] = project["display_base"] = git(self.slots / slot, "rev-parse", "HEAD")
         self.state["projects"][slot] = project
         self.save()
         self.finish_create(project)
@@ -169,8 +172,11 @@ class LifecycleMixin(ManagerCore):
             raise ProjectError(f"Artifact destination still has tracked files: {directory}; retry creation for a new UUID.")
 
     def finish_create(self, project: dict[str, Any]) -> None:
-        coordinator = self.slots / project["slot"]
-        if branch(coordinator) == project["slot"]:
+        coordinator = self.coordinator_path(project)
+        if project.get("stable_coordinator"):
+            self.ensure_stable_coordinator(project, project["coordinator_base"])
+            self.attach_display_slot(project)
+        elif branch(coordinator) == project["slot"]:
             self.check_coordinator(project, idle=True)
             git(coordinator, "switch", "-c", project["branch"])
         elif branch(coordinator) != project["branch"]:
@@ -242,7 +248,7 @@ class LifecycleMixin(ManagerCore):
         self.reconcile_coordinator_links(project, coordinator, previous_links)
         manifest = {k: v for k, v in project.items() if k not in ("state", "requested", "pending_add", "pending_manifest", "pending_rename", "pending_member", "pending_retirement", "pending_abandon", "pending_follow_up_context")}
         if project.get("stable_coordinator"):
-            for key in ("slot", "last_slot", "paused_at", "display_base", "display_commit"):
+            for key in ("slot", "last_slot", "paused_at", "display_base", "display_commit", "coordinator_base"):
                 manifest.pop(key, None)
         project["pending_manifest"] = json.dumps(manifest, indent=2) + "\n"
         self.save()
@@ -254,6 +260,7 @@ class LifecycleMixin(ManagerCore):
         project["state"] = ("renaming" if project.get("pending_rename") else "branching" if project.get("pending_member")
                             else "retiring" if project.get("pending_retirement") else "active")
         project.pop("display_base", None)
+        project.pop("coordinator_base", None)
         project.pop("pending_add", None)
         project.pop("pending_manifest", None)
         project.pop("pending_follow_up_context", None)

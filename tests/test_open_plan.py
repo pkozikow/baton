@@ -146,7 +146,7 @@ class OpenPlanTest(unittest.TestCase):
     def test_name_comes_from_project_state_not_the_slot_manifest(self) -> None:
         self.fixture.make_repo("alpha")
         self.fixture.create("alpha")
-        manifest_path = self.fixture.slots / "p3" / "project.json"
+        manifest_path = self.fixture.coordinator() / "project.json"
         manifest = json.loads(manifest_path.read_text())
         manifest["name"] = "../escape"
         manifest_path.write_text(json.dumps(manifest))

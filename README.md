@@ -81,12 +81,17 @@ cd <slots_root>/p1                      # default ~/dev/baton-wt
 baton create example --repos example-repo /absolute/path/to/other-repo
 baton status --json                     # authoritative paths for this project
 baton handoff --agent worker --repo example-repo   # worker paths and rules
+baton session start --provider claude   # start the owner in the stable coordinator
 ```
 
-`baton init` creates ten coordinator slots, `p1` through `p10`. A project lives in
-one slot, owns a worktree per participating repository on a `<branch-prefix>/<project>` branch (`baton/<project>` by default),
-and stores its plans and retro under the artifact root. When the work is merged,
-`baton cleanup` seals the coordination history and releases the worktrees.
+`baton init` creates ten coordinator slots, `p1` through `p10`. New projects have
+a stable coordinator worktree that stays in place when their slot changes. Each
+participating repository has a worktree on a `<branch-prefix>/<project>` branch
+(`baton/<project>` by default). Plans and retros live under the artifact root.
+After the owner and workers exit, `baton pause --confirm-stopped` frees the slot
+while preserving the project. See [Pause and reassign](docs/projects.md#pause-and-reassign).
+When the work is merged, `baton cleanup` seals the coordination history and
+releases the worktrees.
 `baton cleanup --force` warns and confirms a best-effort local cleanup when normal
 cleanup is blocked; it prioritizes making the slot reusable and reports leftovers.
 `baton abandon [PROJECT]` confirms and closes project PRs before regular cleanup.
@@ -115,8 +120,8 @@ See [Project discovery](docs/projects.md#project-discovery) for coverage and
 
 ## Browse projects in a web UI
 
-`baton web` serves a local, read-only UI on `127.0.0.1` until Ctrl-C: slots and
-archived projects, per-project status, artifacts with rendered Markdown and Mermaid
+`baton web` serves a local, read-only UI on `127.0.0.1` until Ctrl-C. It shows slots,
+paused and archived projects, per-project status, artifacts with rendered Markdown and Mermaid
 diagrams, the live board and tasks, review runs, search and pull request state.
 
 ```sh
@@ -127,8 +132,11 @@ See [Web UI](docs/web.md) for the views and the safety model.
 
 ## Concepts
 
-- **Coordinator slot**: a metadata-only checkout of the coordinator repository that
-  hosts one active project. Code changes never happen here.
+- **Coordinator slot**: one of ten fixed places to assign an active project. For
+  stable-coordinator projects, the slot displays the project name and links to
+  its coordinator worktree.
+- **Coordinator worktree**: the metadata checkout where the owner starts. A
+  stable coordinator retains its path while the project is active or paused.
 - **Code worktree**: one Git worktree per registered repository and branch. Paths
   come from `baton status --json`, never from branch names.
 - **Artifacts**: the master plan, per-branch subplans, and the retrospective, kept in

@@ -14,6 +14,7 @@ class WorkerGuidanceTest(unittest.TestCase):
     make_repo = fixtures.ProjectSessionsTest.make_repo
     checkout = fixtures.ProjectSessionsTest.checkout
     create = fixtures.ProjectSessionsTest.create
+    coordinator = fixtures.ProjectSessionsTest.coordinator
     start_project = fixtures.ProjectSessionsTest.start_project
     claim = fixtures.ProjectSessionsTest.claim
 
@@ -33,7 +34,7 @@ class WorkerGuidanceTest(unittest.TestCase):
     def test_literal_tier_and_reset_apply_live_without_manifest_changes(self) -> None:
         self.start_project()
         self.claim()
-        coordinator = self.slots / "p3"
+        coordinator = self.coordinator()
         tip = self.git(coordinator, "rev-parse", "HEAD")
         manifest = (coordinator / "project.json").read_bytes()
         owner = self.status()["owner"]

@@ -22,6 +22,7 @@ class ProjectRetirementTest(unittest.TestCase):
     make_repo = branches.ProjectBranchesTest.make_repo
     checkout = branches.ProjectBranchesTest.checkout
     create = branches.ProjectBranchesTest.create
+    coordinator = branches.ProjectBranchesTest.coordinator
     native = branches.ProjectBranchesTest.native
     commit_file = branches.ProjectBranchesTest.commit_file
     member = branches.ProjectBranchesTest.member
@@ -74,7 +75,7 @@ class ProjectRetirementTest(unittest.TestCase):
 
     def snapshot(self) -> tuple[Any, ...]:
         source = self.repos / "alpha"
-        files = [fixtures.state_file(self.projects), self.slots / "p3" / "project.json"]
+        files = [fixtures.state_file(self.projects), self.coordinator("p3") / "project.json"]
         files.extend(path for path in (artifact_path(self.projects, self.artifacts, "example")).rglob("*") if path.is_file())
         catalog = source / ".git" / "gh-stack"
         if catalog.exists():
@@ -83,7 +84,7 @@ class ProjectRetirementTest(unittest.TestCase):
                 self.git(source, "for-each-ref", "--format=%(refname) %(objectname)"),
                 self.git(source, "worktree", "list", "--porcelain"),
                 self.git(self.slots / "p3", "rev-parse", "HEAD"),
-                sorted((path.name, os.readlink(path)) for path in (self.slots / "p3" / "repos").iterdir()))
+                sorted((path.name, os.readlink(path)) for path in (self.coordinator("p3") / "repos").iterdir()))
 
     def assert_retired(self, member: str, path: Path, tip: str) -> None:
         self.assertFalse(path.exists())
@@ -111,9 +112,9 @@ class ProjectRetirementTest(unittest.TestCase):
         self.assertEqual(plan.read_text(), "Project remains open\n")
         self.assertEqual(board.read_bytes(), board_before)
         self.assertEqual(self.git(self.slots / "p3", "branch", "--show-current"), branch_before)
-        self.assertFalse((self.slots / "p3" / "repos" / "alpha").is_symlink())
-        self.assertEqual({p.name for p in (self.slots / "p3" / "repos").iterdir()}, {"alpha--docs"})
-        self.assertFalse((self.slots / "p3" / "repos" / "alpha--api").exists())
+        self.assertFalse((self.coordinator("p3") / "repos" / "alpha").is_symlink())
+        self.assertEqual({p.name for p in (self.coordinator("p3") / "repos").iterdir()}, {"alpha--docs"})
+        self.assertFalse((self.coordinator("p3") / "repos" / "alpha--api").exists())
         self.assertEqual(self.cli("path", "p3", "alpha").stdout.strip(), str(docs))
         self.cli("path", "p3", "alpha", "--member", "api", ok=False)
         status = self.status()
@@ -207,13 +208,13 @@ class ProjectRetirementTest(unittest.TestCase):
         self.cleanup_member("api")
         self.assert_retired("api", first, tip)
         self.assertEqual(self.status()["entries"], [])
-        self.assertFalse((self.slots / "p3" / "repos" / "alpha").exists())
+        self.assertFalse((self.coordinator("p3") / "repos" / "alpha").exists())
         self.cli("path", "p3", "alpha", ok=False)
         self.cli("blackboard", "read", "--selector", "example")
         docs = self.add_member("docs")
         self.assertEqual(self.git(docs, "rev-parse", "HEAD"), self.git(self.repos / "alpha", "rev-parse", "main"))
-        self.assertFalse((self.slots / "p3" / "repos" / "alpha").is_symlink())
-        self.assertEqual({p.name for p in (self.slots / "p3" / "repos").iterdir()}, {"alpha--docs"})
+        self.assertFalse((self.coordinator("p3") / "repos" / "alpha").is_symlink())
+        self.assertEqual({p.name for p in (self.coordinator("p3") / "repos").iterdir()}, {"alpha--docs"})
         self.assertEqual([entry["member"] for entry in self.status()["entries"]], ["docs"])
         self.cli("cleanup", "p3")
         self.assertFalse(docs.exists())

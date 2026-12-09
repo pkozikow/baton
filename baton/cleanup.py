@@ -65,6 +65,8 @@ class CleanupMixin(ForceCleanupMixin):
             self.force_cleanup(selector, dry_run)
             return
         project = self.project(selector)
+        if project.get("force_removing_coordinator"):
+            raise ProjectError(f"Force cleanup is already pending; rerun baton cleanup --force --selector {project['uuid']}.")
         if project.get("pending_abandon") and not abandonment_verified:
             if dry_run:
                 raise ProjectError(f"Abandonment is pending; resume with: baton abandon {project['uuid']}")

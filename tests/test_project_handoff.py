@@ -16,6 +16,7 @@ class ProjectHandoffTest(unittest.TestCase):
     make_repo = fixtures.ProjectBranchesTest.make_repo
     checkout = fixtures.ProjectBranchesTest.checkout
     create = fixtures.ProjectBranchesTest.create
+    coordinator = fixtures.ProjectBranchesTest.coordinator
     native = fixtures.ProjectBranchesTest.native
     commit_file = fixtures.ProjectBranchesTest.commit_file
     member = fixtures.ProjectBranchesTest.member
@@ -342,7 +343,7 @@ class ProjectHandoffTest(unittest.TestCase):
         refused = self.cli("artifacts", "commit", "--no-push", "--selector", "example", "-m", "Child planning",
                            str(child_plan), cwd=first, ok=False)
         self.assertIn("another branch's subplan", refused.stderr)
-        self.assertIn(f"Plan commit working directory: {self.slots / 'p3'}", output)
+        self.assertIn(f"Plan commit working directory: {self.coordinator()}", output)
         self.assertIn("not the inspection worktree", output)
         command = next(line.removeprefix("Plan commit command: ") for line in output.splitlines()
                        if line.startswith("Plan commit command: "))

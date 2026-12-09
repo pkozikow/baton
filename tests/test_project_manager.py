@@ -23,13 +23,21 @@ FIXTURES = Path(os.environ.get("BATON_TEST_ROOT", str(
 
 
 def state_file(projects: Path, slot: str = "p3") -> Path:
-    return registry_directory(projects / ".git") / "v2" / "projects" / f"{slot}.json"
+    directory = registry_directory(projects / ".git") / "v2" / "projects"
+    legacy = directory / f"{slot}.json"
+    if legacy.exists():
+        return legacy
+    matches = [path for path in directory.glob("*.json") if json.loads(path.read_text()).get("slot") == slot]
+    if len(matches) > 1:
+        raise AssertionError(f"Ambiguous project records for {slot}: {matches}")
+    return matches[0] if matches else legacy
 
 
 def read_state(projects: Path) -> dict[str, Any]:
-    """Read active and archived registry records for assertions."""
+    """Read active records by assigned slot, or by UUID for unassigned projects."""
     layout = registry_directory(projects / ".git") / "v2"
-    return {"projects": {path.stem: json.loads(path.read_text()) for path in sorted((layout / "projects").glob("*.json"))},
+    records = [json.loads(path.read_text()) for path in sorted((layout / "projects").glob("*.json"))]
+    return {"projects": {record["slot"] or record["uuid"]: record for record in records},
             "archive": [json.loads(path.read_text()) for path in sorted((layout / "archive").glob("*.json"))]}
 
 
@@ -104,6 +112,13 @@ class ProjectManagerTest(unittest.TestCase):
             self.git(self.projects, "worktree", "add", "-b", slot, str(path), "main")
         return path
 
+    def coordinator(self, slot: str = "p3") -> Path:
+        """Resolve the project checkout independently from its terminal slot."""
+        project = json.loads(state_file(self.projects, slot).read_text())
+        if project.get("stable_coordinator"):
+            return self.slots / "coordinators" / project["uuid"]
+        return self.slots / slot
+
     def run_command(self, args: list[str], cwd: Path, ok: bool = True) -> subprocess.CompletedProcess[str]:
         result = subprocess.run(args, cwd=cwd, env=self.env, text=True, capture_output=True)
         if ok:
@@ -170,6 +185,35 @@ class ProjectManagerTest(unittest.TestCase):
     def create(self, *repos: str, slot: str = "p3", name: str = "example") -> None:
         ProjectManagerTest.ensure_slot(self, slot)
         self.cli("create", name, "--repos", *repos, cwd=self.slots / slot)
+
+    def create_legacy(self, *repos: str, slot: str = "p3", name: str = "example") -> None:
+        """Construct the old slot-owned layout after project creation for legacy regressions."""
+        ProjectManagerTest.create(self, *repos, slot=slot, name=name)
+        record_path = state_file(self.projects, slot)
+        project = json.loads(record_path.read_text())
+        if not project.get("stable_coordinator"):
+            return
+        coordinator = ProjectManagerTest.coordinator(self, slot)
+        anchor = self.slots / slot
+        internal = project["branch"]
+        tip = self.git(coordinator, "rev-parse", "HEAD")
+        display = self.git(anchor, "rev-parse", "HEAD")
+        self.git(anchor, "switch", slot)
+        self.git(self.projects, "update-ref", f"refs/heads/{name}", tip, display)
+        self.git(anchor, "switch", name)
+        (coordinator / "repos").rename(anchor / "repos")
+        self.git(self.projects, "worktree", "remove", str(coordinator))
+        self.git(self.projects, "update-ref", "-d", f"refs/heads/{internal}", tip)
+        for key in ("stable_coordinator", "display_base", "display_commit"):
+            project.pop(key, None)
+        project["branch"] = name
+        manifest = json.loads((anchor / "project.json").read_text())
+        manifest.pop("stable_coordinator", None)
+        manifest.update(slot=slot, branch=name)
+        (anchor / "project.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        self.git(anchor, "commit", "--only", "-m", "Restore legacy fixture manifest", "--", "project.json")
+        record_path.with_name(f"{slot}.json").write_text(json.dumps(project))
+        record_path.unlink()
 
     def replace_interactively(self, reply: bytes, name: str = "next", repo: str = "alpha", ok: bool = True, cleanup: bool = False) -> subprocess.CompletedProcess[str]:
         master, slave = pty.openpty()
@@ -279,7 +323,7 @@ class ProjectManagerTest(unittest.TestCase):
     def test_cleanup_confirms_and_stashes_dirty_coordinator(self) -> None:
         self.make_repo("alpha")
         self.create("alpha")
-        coordinator = self.slots / "p3"
+        coordinator = self.coordinator()
         (coordinator / "README.md").write_text("Staged coordinator change\n")
         self.git(coordinator, "add", "README.md")
         notes = coordinator / "trace-compatibility"
@@ -296,19 +340,19 @@ class ProjectManagerTest(unittest.TestCase):
         self.assertIn("Preserved coordinator changes", result.stdout)
         self.assertFalse(notes.exists())
         self.assertFalse(self.checkout("alpha").exists())
-        self.assertEqual(self.git(coordinator, "show", "stash@{0}:README.md"), "Staged coordinator change")
-        self.assertEqual(self.git(coordinator, "show", "stash@{0}^3:trace-compatibility/notes.md"), "Untracked notes")
+        self.assertEqual(self.git(self.projects, "show", "stash@{0}:README.md"), "Staged coordinator change")
+        self.assertEqual(self.git(self.projects, "show", "stash@{0}^3:trace-compatibility/notes.md"), "Untracked notes")
 
     def test_replacement_can_confirm_dirty_coordinator(self) -> None:
         self.make_repo("alpha")
         self.create("alpha")
-        coordinator = self.slots / "p3"
+        coordinator = self.coordinator()
         (coordinator / "notes.txt").write_text("Save before replacement\n")
         self.replace_interactively(b"y\nn\n", ok=False)
         self.assertTrue((coordinator / "notes.txt").exists())
         self.replace_interactively(b"y\ny\n")
         self.assertTrue(self.checkout("alpha", "next").exists())
-        self.assertEqual(self.git(coordinator, "show", "stash@{0}^3:notes.txt"), "Save before replacement")
+        self.assertEqual(self.git(self.projects, "show", "stash@{0}^3:notes.txt"), "Save before replacement")
 
     def test_replacement_can_reuse_same_project_name(self) -> None:
         self.make_repo("alpha")
@@ -369,7 +413,7 @@ class ProjectManagerTest(unittest.TestCase):
         self.make_repo("gamma")
         self.create("alpha")
         self.cli("add", "Beta", "gamma", cwd=self.slots / "p3")
-        manifest = json.loads((self.slots / "p3" / "project.json").read_text())
+        manifest = json.loads((self.coordinator() / "project.json").read_text())
         self.assertEqual([repo["id"] for repo in manifest["repos"]], ["alpha", "Beta", "gamma"])
         for alias, canonical in (("alpha", "alpha"), ("Beta", "Beta"), ("gamma", "gamma")):
             self.assertEqual(self.cli("path", "p3", alias).stdout.strip(), str(self.checkout(canonical)))
@@ -399,7 +443,7 @@ class ProjectManagerTest(unittest.TestCase):
             checkout = self.checkout(name)
             self.assertEqual(self.git(checkout, "branch", "--show-current"), "baton/example")
             self.assertEqual(self.git(checkout, "rev-parse", "HEAD"), self.git(source, "rev-parse", "HEAD"))
-            self.assertEqual((self.slots / "p3" / "repos" / name).resolve(), checkout)
+            self.assertEqual((self.coordinator() / "repos" / name).resolve(), checkout)
             self.assertEqual(self.git(checkout, "config", "--get", "branch.baton/example.merge", ok=False), "")
         self.assertEqual(self.git(first, "branch", "--show-current"), "main")
         self.assertEqual(self.git(second, "branch", "--show-current"), "master")
@@ -433,13 +477,13 @@ class ProjectManagerTest(unittest.TestCase):
             self.assertEqual(self.git(renamed, "branch", "--show-current"), "baton/renamed")
             self.assertEqual(self.git(renamed, "rev-parse", "HEAD"), tips[name])
             self.git(source, "show-ref", "--verify", "refs/heads/baton/example", ok=False)
-            self.assertEqual((self.slots / "p3" / "repos" / name).resolve(), renamed)
+            self.assertEqual((self.coordinator() / "repos" / name).resolve(), renamed)
             self.assertEqual(self.cli("path", "renamed", name).stdout.strip(), str(renamed))
         self.assertEqual(self.git(self.checkout("alpha", "renamed"), "status", "--porcelain"), before_status)
         self.assertEqual((self.checkout("alpha", "renamed") / "notes.txt").read_text(), "Untracked change\n")
         self.assertEqual(self.git(self.slots / "p3", "branch", "--show-current"), "renamed")
         self.git(self.projects, "show-ref", "--verify", "refs/heads/example", ok=False)
-        manifest = json.loads((self.slots / "p3" / "project.json").read_text())
+        manifest = json.loads((self.coordinator() / "project.json").read_text())
         self.assertEqual(manifest["name"], "renamed")
         for repo in manifest["repos"]:
             self.assertEqual(repo["branch"], "baton/renamed")
@@ -521,7 +565,7 @@ class ProjectManagerTest(unittest.TestCase):
         for repo in ("alpha", "Beta"):
             self.assertFalse(self.checkout(repo).exists())
             self.assertEqual(self.git(self.checkout(repo, "renamed"), "branch", "--show-current"), "baton/renamed")
-            self.assertEqual((self.slots / "p3" / "repos" / repo).resolve(), self.checkout(repo, "renamed"))
+            self.assertEqual((self.coordinator() / "repos" / repo).resolve(), self.checkout(repo, "renamed"))
         self.assertEqual((self.checkout("Beta", "renamed") / "notes.txt").read_text(), "Keep local work\n")
         self.assertEqual((artifact_path(self.projects, self.artifacts, "renamed") / "plan.md").read_text(), "Keep plan\n")
         state = read_state(self.projects)
@@ -547,7 +591,7 @@ class ProjectManagerTest(unittest.TestCase):
         self.env["GIT_CONFIG_VALUE_3"] = "/dev/null"
         self.cli("rename", "renamed", "p3")
         self.assertEqual(self.git(self.slots / "p3", "status", "--porcelain"), "")
-        manifest = json.loads((self.slots / "p3" / "project.json").read_text())
+        manifest = json.loads((self.coordinator() / "project.json").read_text())
         self.assertEqual(manifest["name"], "renamed")
         self.assertNotIn("pending_rename", manifest)
         state = read_state(self.projects)
@@ -580,12 +624,12 @@ class ProjectManagerTest(unittest.TestCase):
         self.assertEqual(set(data), {"name", "slot", "coordinator", "branch", "state", "blackboard", "uuid", "owner",
                                  "master_path", "helper_path", "note_directories", "pending_operation", "current_entry", "entries", "retired_entries", "errors",
                                  "worker_model", "resolved_worker_model", "resolved_worker_effort", "worker_model_guidance",
-                                     "provider_guidance", "gdoc_links"})
+                                     "provider_guidance", "gdoc_links", "stable_coordinator"})
         self.assertIsNone(data["owner"])
         self.assertRegex(data["uuid"], r"^[0-9a-f]{32}$")
         self.assertEqual(data["retired_entries"], [])
         self.assertEqual((data["name"], data["slot"], data["state"]), ("example", "p3", "active"))
-        self.assertEqual(data["coordinator"], str(self.slots / "p3"))
+        self.assertEqual(data["coordinator"], str(self.coordinator()))
         self.assertEqual(data["master_path"], str(artifact_path(self.projects, self.artifacts, "example") / "plan.md"))
         self.assertEqual(Path(data["helper_path"]).name, "baton")
         self.assertTrue(os.access(data["helper_path"], os.X_OK))
@@ -791,7 +835,7 @@ class ProjectManagerTest(unittest.TestCase):
 
     def test_selector_command_aborts_when_its_project_changes_while_waiting(self) -> None:
         self.make_repo("alpha")
-        self.create("alpha")
+        self.create_legacy("alpha")
         path = state_file(self.projects)
         original = path.read_bytes()
 
@@ -817,7 +861,7 @@ class ProjectManagerTest(unittest.TestCase):
         self.make_repo("alpha")
         self.create("alpha")
         self.ensure_slot("p4")
-        coordinator, other = self.slots / "p3", self.slots / "p4"
+        coordinator, other = self.coordinator(), self.slots / "p4"
         (coordinator / "notes.md").write_text("Coordinator notes\n")
         (other / "intruder.md").write_text("Other slot notes\n")
         real_git = shutil.which("git", path=self.env["PATH"])
@@ -836,14 +880,14 @@ class ProjectManagerTest(unittest.TestCase):
         )
         wrapper.chmod(0o755)
         self.env["PATH"] = str(bindir) + os.pathsep + self.env["PATH"]
-        uuid = json.loads(state_file(self.projects).read_text())["uuid"]
+        project = json.loads(state_file(self.projects).read_text())
         result = self.replace_interactively(b"y\n", cleanup=True)
         reported = result.stdout.split("stash ", 1)[1].split()[0]
         entries = dict(line.split(" ", 1)[::-1] for line in
-                       self.git(coordinator, "stash", "list", "--format=%H %gs").splitlines())
-        self.assertEqual(reported, entries[f"On example: baton cleanup example {uuid}"])
-        self.assertNotEqual(reported, self.git(coordinator, "rev-parse", "refs/stash"))
-        self.assertEqual(self.git(coordinator, "show", f"{reported}^3:notes.md"), "Coordinator notes")
+                       self.git(self.projects, "stash", "list", "--format=%H %gs").splitlines())
+        self.assertEqual(reported, entries[f"On {project['branch']}: baton cleanup example {project['uuid']}"])
+        self.assertNotEqual(reported, self.git(self.projects, "rev-parse", "refs/stash"))
+        self.assertEqual(self.git(self.projects, "show", f"{reported}^3:notes.md"), "Coordinator notes")
         self.assertFalse((coordinator / "notes.md").exists())
         self.assertFalse((other / "intruder.md").exists())
 
@@ -932,20 +976,20 @@ class ProjectManagerTest(unittest.TestCase):
         self.cli("cleanup", "p3")
         self.assertEqual(self.git(source, "symbolic-ref", "refs/remotes/origin/HEAD"), "refs/remotes/origin/replacement")
 
-    def test_creation_rejects_external_repos_symlink(self) -> None:
+    def test_creation_rejects_external_slot_project_symlink(self) -> None:
         self.make_repo("alpha")
         outside = self.root / "external-links"
         outside.mkdir()
-        (self.slots / "p3" / "repos").symlink_to(outside, target_is_directory=True)
+        (self.slots / "p3" / "project").symlink_to(outside, target_is_directory=True)
         self.cli("create", "example", "--repos", "alpha", cwd=self.slots / "p3", ok=False)
         self.assertEqual(list(outside.iterdir()), [])
         self.assertFalse(self.checkout("alpha").exists())
 
-    def test_creation_preserves_ignored_manifest(self) -> None:
+    def test_creation_preserves_ignored_slot_project_entry(self) -> None:
         self.make_repo("alpha")
         exclude = self.projects / ".git" / "info" / "exclude"
-        exclude.write_text(exclude.read_text() + "\n/project.json\n")
-        manifest = self.slots / "p3" / "project.json"
+        exclude.write_text(exclude.read_text() + "\n/project\n")
+        manifest = self.slots / "p3" / "project"
         manifest.write_text("Unrelated ignored notes\n")
         self.cli("create", "example", "--repos", "alpha", cwd=self.slots / "p3", ok=False)
         self.assertEqual(manifest.read_text(), "Unrelated ignored notes\n")
@@ -1032,7 +1076,7 @@ class ProjectManagerTest(unittest.TestCase):
 
     def test_ignored_coordinator_files_do_not_block_cleanup(self) -> None:
         self.make_repo("alpha")
-        self.create("alpha")
+        self.create_legacy("alpha")
         with (self.projects / ".git" / "info" / "exclude").open("a") as handle:
             handle.write("\nlocal-cache\n")
         cache = self.slots / "p3" / "local-cache"
@@ -1124,7 +1168,7 @@ class ProjectManagerTest(unittest.TestCase):
         registry = state.parents[2]
         before_registry = {str(path.relative_to(registry)): path.read_bytes()
                            for path in registry.rglob("*") if path.is_file()}
-        manifest = self.slots / "p3" / "project.json"
+        manifest = self.coordinator() / "project.json"
         before = (manifest.read_bytes(), self.git(source, "worktree", "list", "--porcelain"),
                   self.git(source, "rev-parse", "main"))
         trace = self.root / "git-trace"
@@ -1169,7 +1213,7 @@ class ProjectManagerTest(unittest.TestCase):
         source, merged = self.make_squash_merged_project()
         self.fake_github_cli([{**merged, "mergeCommit": {"oid": merged["headRefOid"]}}])
         state = state_file(self.projects)
-        manifest = self.slots / "p3" / "project.json"
+        manifest = self.coordinator() / "project.json"
         before = (state.read_bytes(), manifest.read_bytes(),
                   self.git(source, "for-each-ref", "--format=%(refname) %(objectname)"),
                   self.git(source, "worktree", "list", "--porcelain"))
@@ -1198,7 +1242,7 @@ class ProjectManagerTest(unittest.TestCase):
         source, merged = self.make_squash_merged_project()
         self.fake_github_cli([merged], exit_code=1)
         state = state_file(self.projects)
-        manifest = self.slots / "p3" / "project.json"
+        manifest = self.coordinator() / "project.json"
         before = (state.read_bytes(), manifest.read_bytes(),
                   self.git(source, "for-each-ref", "--format=%(refname) %(objectname)"),
                   self.git(source, "worktree", "list", "--porcelain"))
@@ -1313,11 +1357,11 @@ class ProjectManagerTest(unittest.TestCase):
         self.make_repo("alpha")
         self.create("alpha")
         self.update_state(lambda project: project.update(state="creating"))
-        notes = self.slots / "p3" / "notes.txt"
+        notes = self.coordinator() / "notes.txt"
         notes.write_text("unfinished notes")
-        self.git(self.slots / "p3", "add", "notes.txt")
+        self.git(self.coordinator(), "add", "notes.txt")
         self.cli("create", "example", "--repos", "alpha", cwd=self.slots / "p3", ok=False)
-        self.assertEqual(self.git(self.slots / "p3", "diff", "--cached", "--name-only"), "notes.txt")
+        self.assertEqual(self.git(self.coordinator(), "diff", "--cached", "--name-only"), "notes.txt")
         self.assertEqual(notes.read_text(), "unfinished notes")
 
     def test_resumed_creation_rejects_incomplete_checkout(self) -> None:
@@ -1327,7 +1371,7 @@ class ProjectManagerTest(unittest.TestCase):
         def interrupted(project: dict[str, Any]) -> None:
             project["state"] = "creating"
             project["repos"][0]["step"] = "creating"
-            project["pending_manifest"] = (self.slots / "p3" / "project.json").read_text()
+            project["pending_manifest"] = (self.coordinator() / "project.json").read_text()
 
         self.update_state(interrupted)
         (self.checkout("alpha") / "README.md").unlink()

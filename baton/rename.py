@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 from .errors import ProjectError
-from .gitutil import git, common_dir, branch, inside
+from .gitutil import git, common_dir, branch, inside, worktree_on_branch
 from .manifest import entries, member_name, stack_records, entry_claims, project_code_branch
 from .native import registered_stacks
 from .core import ManagerCore
@@ -15,8 +15,7 @@ from .slots import SLOT_NAMES
 class RenameMixin(ManagerCore):
     def rename(self, name: str, selector: str | None) -> None:
         project = self.project(selector)
-        if project.get("stable_coordinator"):
-            raise ProjectError("Renaming a stable-coordinator project is unavailable in the pause pilot.")
+        stable = project.get("stable_coordinator", False)
         if any(entry.get("retirement_state") for repo in project["repos"] for entry in entries(repo, include_retired=True)):
             raise ProjectError("Project rename with retired members is not supported; finish this project before renaming.")
         if any(len(entries(repo)) > 1 or member_name(repo) for repo in project["repos"]):
@@ -29,7 +28,7 @@ class RenameMixin(ManagerCore):
         if (not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", name)
                 or (name in SLOT_NAMES and not (pending and pending["name"] == name))):
             raise ProjectError("Use a simple project slug; slot names p1 through p10 are reserved.")
-        coordinator = self.slots / project["slot"]
+        coordinator = self.coordinator_path(project)
         if pending:
             if pending["name"] != name:
                 raise ProjectError(f"Finish rename to {pending['name']} first from slot {project['slot']}.")
@@ -52,7 +51,8 @@ class RenameMixin(ManagerCore):
             artifact_stat = artifact_path.stat() if artifact_path.exists() else None
             pending = {"name": name, "old_name": project["name"], "branch": name,
                        "repo_branch": repo_branch, "old_repo_branch": project_code_branch(project),
-                       "old_branch": project["branch"], "artifacts": str(artifact_path),
+                       "old_branch": project["name"] if stable else project["branch"],
+                       "artifacts": str(artifact_path),
                        "had_artifacts": artifact_path.exists(),
                        "artifact_identity": [artifact_stat.st_dev, artifact_stat.st_ino] if artifact_stat else None,
                        "repos": [{"id": r["id"], "source": r["source"], "common_dir": r["common_dir"],
@@ -63,9 +63,18 @@ class RenameMixin(ManagerCore):
         old_repo_branch = pending.get("old_repo_branch", old_branch)
         new_repo_branch = pending.get("repo_branch", new_branch)
         # Validate every destination before starting, and revalidate journaled paths on resume.
-        if common_dir(coordinator) != common_dir(self.repo) or branch(coordinator) not in (old_branch, new_branch):
+        branch_path = self.slots / project["slot"] if stable else coordinator
+        coordinator_branch = branch(branch_path)
+        if common_dir(branch_path) != common_dir(self.repo) or coordinator_branch not in (old_branch, new_branch):
             raise ProjectError("Coordinator identity or branch changed during rename.")
-        if branch(coordinator) == old_branch:
+        if stable:
+            self.check_coordinator(project, allow_dirty=True)
+            if not worktree_on_branch(branch_path, common_dir(self.repo), coordinator_branch):
+                raise ProjectError(f"Slot {project['slot']} is not its registered display worktree.")
+            self.verify_display_ref(project, git(branch_path, "rev-parse", "HEAD"))
+            if git(branch_path, "status", "--porcelain", "--untracked-files=all"):
+                raise ProjectError(f"Slot {project['slot']} has uncommitted changes; preserve them before renaming.")
+        if coordinator_branch == old_branch:
             self.check_coordinator_branch_available(new_branch)
         links = coordinator / "repos"
         if not links.is_dir() or links.is_symlink():
@@ -130,10 +139,14 @@ class RenameMixin(ManagerCore):
             project["blackboard"]["directory"] = str(current_artifacts)
             project["blackboard"]["project"] = name
             self.save()
-        if branch(coordinator) == old_branch:
-            git(coordinator, "branch", "-m", new_branch)
+        if branch(branch_path) != coordinator_branch:
+            raise ProjectError("Coordinator branch changed while renaming project worktrees; retry the rename.")
+        if coordinator_branch == old_branch:
+            if stable:
+                self.verify_display_ref(project, git(branch_path, "rev-parse", "HEAD"))
+            git(branch_path, "branch", "-m", new_branch)
         aliases = [*project.get("previous_names", []), pending["old_name"]]
-        project.update(name=name, branch=new_branch,
+        project.update(name=name, branch=project["branch"] if stable else new_branch,
                        previous_names=[alias for i, alias in enumerate(aliases) if alias != name and alias not in aliases[:i]])
         for repo, move in zip(project["repos"], pending["repos"]):
             repo.update(branch=new_repo_branch, path=move["new"])

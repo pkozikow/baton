@@ -87,6 +87,8 @@ class SessionsMixin(ManagerCore):
         if project["state"] not in ("active", "claiming"):
             raise ProjectError("Finish the outstanding project operation before claiming ownership.")
         if owner is None:
+            if project.get("stable_coordinator") and Path.cwd().resolve() != self.coordinator_path(project):
+                raise ProjectError("Claim ownership from the project coordinator; run baton session start from the slot.")
             self.check_coordinator(project)
             project["owner"] = {"provider": provider, "session_id": session_id,
                                 "claimed_at": datetime.now(timezone.utc).isoformat()}
@@ -384,6 +386,25 @@ class SessionsMixin(ManagerCore):
             + f"Frozen manifest: {json.dumps(project, sort_keys=True)}\n"
         )
 
+    def start_owner(self, selector: str, provider_name: str) -> int:
+        project = self.project(selector)
+        self.require_unpaused(project)
+        if project["state"] != "active":
+            raise ProjectError("Finish the outstanding project operation before starting the owner session.")
+        if project.get("owner") is not None:
+            raise ProjectError(f"Project {project['name']} already has an owner; use baton session resume.")
+        coordinator = self.check_coordinator(project)
+        provider = get_provider(provider_name)
+        prompt = (
+            f"You are starting as the owner of Baton project {project['name']} (UUID {project['uuid']}). "
+            "Read the complete installed baton-workflow SKILL.md and its required owner references. "
+            f"Use baton status --selector {project['uuid']} --json to get project metadata and the provider's "
+            "session identity instructions, then claim ownership for this current session. "
+            "Wait for the user's task before starting any project work."
+        )
+        return subprocess.run(provider.start(coordinator, prompt), cwd=coordinator,
+                              env=scrubbed_environment(dict(os.environ, PWD=str(coordinator)))).returncode
+
     def launch_owner(self, selector: str, action: str, *, prompt: str | None = None) -> int:
         project = self.artifact_project(selector) if action == "fork" else self.project(selector)
         if project.get("state") == "archived":
@@ -404,6 +425,11 @@ class SessionsMixin(ManagerCore):
         owner = self.retro_owner(project, context="owner session")
         provider, session_id = get_provider(owner["provider"]), owner["session_id"]
         if action == "resume":
+            if provider.name == "agy" and project.get("previous_owner_coordinator"):
+                raise ProjectError(
+                    "This Antigravity session still uses the original coordinator directory. "
+                    "Resume is unavailable after relocating it."
+                )
             provider.verify_resume(session_id, coordinator)
             command = provider.resume(session_id, coordinator)
         else:

@@ -16,16 +16,19 @@ class PausedCleanupTest(unittest.TestCase):
     cli = fixtures.ProjectManagerTest.cli
     make_repo = fixtures.ProjectManagerTest.make_repo
     checkout = fixtures.ProjectManagerTest.checkout
-    create = fixtures.ProjectManagerTest.create
     interactive = retirement_fixtures.ProjectRetirementTest.interactive
     ensure_slot = fixtures.ProjectManagerTest.ensure_slot
 
+    def create_stable(self, name: str, slot: str) -> None:
+        self.ensure_slot(slot)
+        self.cli("create", name, "--repos", "alpha", "--selector", slot)
+
     def pause_example(self) -> dict[str, Any]:
         self.make_repo("alpha")
-        self.create("alpha")
-        self.cli("session", "claim", "--selector", "p3", "--provider", "claude",
-                 "--session-id", "12345678-1234-1234-1234-123456789012")
-        self.cli("pause", "--selector", "p3", "--migrate", "--confirm-stopped")
+        self.create_stable("example", "p3")
+        active = json.loads(self.cli("status", "--selector", "p3", "--json").stdout)
+        self.assertEqual(Path(active["coordinator"]), self.slots / "coordinators" / active["uuid"])
+        self.cli("pause", "--selector", "p3", "--confirm-stopped")
         return json.loads(self.cli("status", "example", "--json").stdout)
 
     def test_abandon_paused_project_with_every_slot_occupied(self) -> None:
@@ -34,10 +37,12 @@ class PausedCleanupTest(unittest.TestCase):
         self.git(self.checkout("alpha"), "commit", "--allow-empty", "-m", "Unmerged project commit")
         tip = self.git(self.checkout("alpha"), "rev-parse", "HEAD")
         for slot in SLOT_NAMES:
-            self.create("alpha", slot=slot, name=f"other-{slot}")
-        slots = {slot: fixtures.state_file(self.projects, slot).read_bytes() for slot in SLOT_NAMES}
+            self.create_stable(f"other-{slot}", slot)
+        before = fixtures.read_state(self.projects)["projects"]
+        occupants = {key: record for key, record in before.items() if record["uuid"] != paused["uuid"]}
+        self.assertEqual({record["slot"] for record in occupants.values()}, set(SLOT_NAMES))
         self.interactive("abandon", "--selector", paused["uuid"], reply=b"y\ny\n")
-        self.assertEqual(slots, {slot: fixtures.state_file(self.projects, slot).read_bytes() for slot in SLOT_NAMES})
+        self.assertEqual(fixtures.read_state(self.projects)["projects"], occupants)
         self.assertFalse(Path(paused["coordinator"]).exists())
         self.assertFalse(self.checkout("alpha").exists())
         archived, = fixtures.read_state(self.projects)["archive"]

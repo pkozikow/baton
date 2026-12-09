@@ -17,6 +17,7 @@ class ProjectRetroTest(unittest.TestCase):
     make_repo = fixtures.ProjectSessionsTest.make_repo
     checkout = fixtures.ProjectSessionsTest.checkout
     create = fixtures.ProjectSessionsTest.create
+    coordinator = fixtures.ProjectSessionsTest.coordinator
     project = fixtures.ProjectSessionsTest.project
     owner = fixtures.ProjectSessionsTest.owner
     claim = fixtures.ProjectSessionsTest.claim
@@ -30,7 +31,7 @@ class ProjectRetroTest(unittest.TestCase):
     def check_retro_launch(self, provider: str) -> None:
         checkout = self.start_project()
         self.claim(provider=provider)
-        coordinator = self.slots / "p3"
+        coordinator = self.coordinator()
         state_path = manager_fixtures.state_file(self.projects)
         before = state_path.read_bytes(), (coordinator / "project.json").read_bytes()
         tip = self.git(coordinator, "rev-parse", "HEAD")
@@ -62,8 +63,8 @@ class ProjectRetroTest(unittest.TestCase):
         entry = PROVIDERS.get(provider) or provider_fixtures.EXTRA
         checkout = self.start_project()
         self.extra_cli("session", "claim", "--provider", provider, "--session-id", fixtures.SESSION_ID,
-                       "--selector", "example")
-        coordinator = self.slots / "p3"
+                       "--selector", "example", cwd=self.coordinator())
+        coordinator = self.coordinator()
         log = self.fake_agents()
         self.extra_cli("retro", cwd=checkout)
         invocation = json.loads(log.read_text())

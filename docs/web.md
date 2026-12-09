@@ -15,8 +15,8 @@ The server runs in the foreground and stops with Ctrl-C (or SIGTERM). It binds
 is already in use is reported and the command exits with status 1.
 
 Pages show the state at the time they load; reload to refresh. Every request reads
-the registry afresh, so projects created, renamed or archived while the server
-runs appear on the next load.
+the registry afresh, so creations, renames, pauses, slot reassignments and archives
+appear on the next load.
 
 ## Views
 
@@ -27,8 +27,9 @@ runs appear on the next load.
 - **Project** (`/project/UUID`): identity (name, previous names, slot, owner,
   follow-up lineage), the branch table that `baton status` reports, retired
   members, status errors, and links to the architecture brief, plan, subplans,
-  retrospective and follow-up context. Archived projects show their archived record. Projects are
-  addressed by full UUID, so reused names never collide.
+  retrospective and follow-up context. Paused projects have no assigned slot and
+  keep the same page URL when reassigned. Archived projects show their archived
+  record. Projects are addressed by full UUID, so reused names never collide.
 - **Board** (`/project/UUID/board`): for an active or paused project, the overview, tasks
   (state, assignee, blockers, held, settlement), per-agent activity and the most
   recent 50 posts. For an archived project, links to the sealed

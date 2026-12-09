@@ -26,19 +26,12 @@ class PauseMixin(ManagerCore):
                 raise ProjectError(f"An owner session is running for {project['name']}; exit it before retrying.")
             yield
 
-    def pause_project(self, selector: str | None, migrate: bool, confirm_stopped: bool) -> None:
+    def pause_project(self, selector: str | None, confirm_stopped: bool) -> None:
         project = self.project(selector)
         if project["state"] not in ("active", "pausing") or project.get("pending_abandon"):
             raise ProjectError("Only an active project can be paused; finish any pending operation first.")
         if not confirm_stopped:
             raise ProjectError("Exit the owner session and stop its workers, then retry with --confirm-stopped.")
-        if not project.get("stable_coordinator"):
-            if project["state"] != "pausing" and not migrate:
-                raise ProjectError("Use --migrate to opt in to the stable coordinator before pausing this project.")
-            if (project.get("owner") or {}).get("provider") != "claude":
-                raise ProjectError("The coordinator migration pilot only supports Claude-owned projects.")
-        elif migrate:
-            raise ProjectError("This project already has a stable coordinator; omit --migrate.")
         with self.owner_run_lock(project):
             slot = project["slot"]
             project["state"] = "pausing"
@@ -68,9 +61,6 @@ class PauseMixin(ManagerCore):
         old_branch = project["branch"]
         migrated = dict(project, stable_coordinator=True, branch="baton-coordinator/" + project["uuid"])
         coordinator = self.coordinator_path(migrated)
-        internal = migrated["branch"]
-        if coordinator.is_symlink() or coordinator.parent.is_symlink():
-            raise ProjectError(f"Unsafe stable coordinator destination: {coordinator}")
         if branch(legacy) not in (old_branch, slot):
             raise ProjectError(f"Unexpected branch in slot {slot}; restore it before rerunning pause.")
         if branch(legacy) == old_branch:
@@ -80,13 +70,7 @@ class PauseMixin(ManagerCore):
         else:
             self.check_coordinator(project, idle=True)
 
-        if not coordinator.exists():
-            coordinator.parent.mkdir(exist_ok=True)
-            current = git(self.repo, "rev-parse", "--verify", f"refs/heads/{internal}", check=False)
-            if current and current != tip:
-                raise ProjectError("Stable coordinator branch has an unexpected tip.")
-            args = [] if current else ["-b", internal]
-            git(self.repo, "worktree", "add", *args, str(coordinator), internal if current else tip)
+        self.ensure_stable_coordinator(migrated, tip)
         self.check_coordinator(migrated)
         if git(coordinator, "rev-parse", "HEAD") != tip:
             raise ProjectError("Prepared coordinator tip changed before migration.")
@@ -109,7 +93,24 @@ class PauseMixin(ManagerCore):
             git(legacy, "switch", slot)
         if git(self.repo, "rev-parse", "--verify", f"refs/heads/{old_branch}", check=False):
             git(self.repo, "update-ref", "-d", f"refs/heads/{old_branch}", tip)
+        if project.get("owner"):
+            migrated["previous_owner_coordinator"] = str(legacy)
+        print(f"Migrated {project['name']} to stable coordinator {coordinator}.")
         return migrated
+
+    def ensure_stable_coordinator(self, project: dict[str, Any], tip: str) -> None:
+        coordinator = self.coordinator_path(project)
+        if coordinator.is_symlink() or coordinator.parent.is_symlink():
+            raise ProjectError(f"Unsafe stable coordinator destination: {coordinator}")
+        if not coordinator.exists():
+            coordinator.parent.mkdir(exist_ok=True)
+            internal = project["branch"]
+            current = git(self.repo, "rev-parse", "--verify", f"refs/heads/{internal}", check=False)
+            if current and current != tip:
+                raise ProjectError("Stable coordinator branch has an unexpected tip.")
+            args = [] if current else ["-b", internal]
+            git(self.repo, "worktree", "add", *args, str(coordinator), internal if current else tip)
+        self.check_coordinator(project, allow_dirty=True)
 
     def resume_project(self, selector: str, slot: str) -> None:
         candidate = self.project(selector)

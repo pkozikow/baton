@@ -63,7 +63,6 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser("list")
     pause = commands.add_parser("pause", help="Release the slot while preserving the project")
     pause.add_argument("--selector", help=selector_help)
-    pause.add_argument("--migrate", action="store_true", help="Opt in to the Claude coordinator migration pilot")
     pause.add_argument("--confirm-stopped", action="store_true", help="Confirm the owner and workers have exited")
     resume = commands.add_parser("resume", help="Assign a paused project to a free slot")
     resume.add_argument("--selector", required=True, help="Name or UUID of the paused project")
@@ -84,11 +83,12 @@ def build_parser() -> argparse.ArgumentParser:
     retro.add_argument("--json", action="store_true")
     session = commands.add_parser("session", help="Claim immutable project ownership or resume/fork its owner")
     session_commands = session.add_subparsers(dest="session_action", required=True)
-    for action in ("claim", "show", "resume", "fork"):
+    for action in ("start", "claim", "show", "resume", "fork"):
         command = session_commands.add_parser(action)
         command.add_argument("--selector", help="Full UUID, project name, or active slot (default: current project's branch)")
-        if action == "claim":
+        if action in ("start", "claim"):
             command.add_argument("--provider", choices=tuple(PROVIDERS), required=True)
+        if action == "claim":
             command.add_argument("--session-id", help="Current provider session ID (default: the provider's session "
                                                       "variable, when it has one; see provider_guidance)")
     create = commands.add_parser("create")
@@ -343,7 +343,7 @@ def main() -> int:
         with (manager.command_lock(getattr(args, "selector", None), create=args.command == "create")
               if mutation else contextlib.nullcontext()):
             if args.command == "pause":
-                manager.pause_project(args.selector, args.migrate, args.confirm_stopped)
+                manager.pause_project(args.selector, args.confirm_stopped)
             elif args.command == "resume":
                 manager.resume_project(args.selector, args.slot)
             elif args.command == "create":
@@ -357,10 +357,12 @@ def main() -> int:
                     manager.claim_owner(args.selector, args.provider, args.session_id)
                 elif args.session_action == "show":
                     print(json.dumps(manager.artifact_project(args.selector).get("owner"), indent=2))
-                elif args.session_action == "resume":
+                elif args.session_action in ("start", "resume"):
                     project = manager.project(args.selector)
                     with manager.owner_run_lock(project):
                         manager.load()
+                        if args.session_action == "start":
+                            return manager.start_owner(project["uuid"], args.provider)
                         return manager.launch_owner(project["uuid"], "resume")
                 else:
                     return manager.launch_owner(args.selector, args.session_action)

@@ -410,7 +410,7 @@ manager.load()
 project=manager.project('p3')
 board=manager.board_for(project)
 tasks=Tasks(board,project)
-record=manager.layout/'projects/p3.json'
+record=manager.project_record_path(project)
 current=json.loads(record.read_text())
 current['repos'][0]['retirement_state']='retired'
 record.write_text(json.dumps(current))

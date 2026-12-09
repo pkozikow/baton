@@ -411,12 +411,13 @@ class ArchivedRetroIntegrationTest(unittest.TestCase):
     owner = fixtures.ProjectRetroTest.owner
     claim = fixtures.ProjectRetroTest.claim
     start_project = fixtures.ProjectRetroTest.start_project
+    coordinator = fixtures.ProjectRetroTest.coordinator
     extra_cli = fixtures.ProjectRetroTest.extra_cli
 
     def archive(self, provider: str = "codex") -> dict:
         self.start_project()
         self.extra_cli("session", "claim", "--provider", provider, "--session-id", fixtures.fixtures.SESSION_ID,
-                       "--selector", "example")
+                       "--selector", "example", cwd=self.coordinator())
         project = self.project()
         project.update(state="archived", completed_at=datetime.now(timezone.utc).isoformat())
         layout = self.projects / ".git/baton/v2"
@@ -626,7 +627,7 @@ print("BATON_RETRO_DRAFT_BEGIN\\n" + text + "\\nBATON_RETRO_DRAFT_END")
     def test_unsupported_provider_is_blocked_before_evidence_is_exported_or_copied(self) -> None:
         self.start_project()
         self.extra_cli("session", "claim", "--provider", "extra", "--session-id", fixtures.fixtures.SESSION_ID,
-                       "--selector", "example")
+                       "--selector", "example", cwd=self.coordinator())
         project = self.project()
         # Exporting this board would fail, so a blocked result proves no export was attempted.
         export = Path(project["artifacts_path"]) / ".blackboard-export"
