@@ -22,14 +22,17 @@ from .doctor_freshness import require_trusted_runtime
 def live_project_guard(manager: Any, project: dict[str, Any], board: Any, expected_generation: str) -> Iterator[dict[str, Any]]:
     # Acquire the registry lock only after the board lock, never while
     # collecting input or waiting on another board writer.
-    with manager.global_lock() as registry:
-        record = registry / "v2/projects" / f"{project['slot']}.json"
-        if not record.is_file():
+    with manager.global_lock():
+        current = manager.current_project_record(project)
+        if current is None:
+            slot = project["slot"]
+            if slot is not None and slot in manager.registered_projects(manager.layout / "projects"):
+                raise ProjectError("Blackboard generation changed; this agent session is stale.")
             raise NoProject("No active project; the blackboard is closed.")
-        current = json.loads(record.read_text())
         if (current.get("uuid") != project["uuid"] or
                 current.get("blackboard", {}).get("generation") != expected_generation):
             raise ProjectError("Blackboard generation changed; this agent session is stale.")
+        manager.require_unpaused(current)
         if current["state"] == "cleaning":
             raise ProjectError("Project is being cleaned up; the blackboard no longer accepts updates.")
         latest = manager.board_for(current)
@@ -58,9 +61,15 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser("web", help="Serve a local, read-only web UI over project status and saved artifacts")
     commands.add_parser("init")
     commands.add_parser("list")
+    pause = commands.add_parser("pause", help="Release the slot while preserving the project")
+    pause.add_argument("--selector", help=selector_help)
+    pause.add_argument("--confirm-stopped", action="store_true", help="Confirm the owner and workers have exited")
+    resume = commands.add_parser("resume", help="Assign a paused project to a free slot")
+    resume.add_argument("--selector", required=True, help="Name or UUID of the paused project")
+    resume.add_argument("--slot", required=True, choices=SLOT_NAMES)
     search = commands.add_parser("search", help="Find current and past projects from metadata and saved artifacts")
     search.add_argument("query", help='Literal keywords and double-quoted phrases (all must match)')
-    search.add_argument("--state", choices=("all", "active", "archived"), default="all")
+    search.add_argument("--state", choices=("all", "active", "paused", "archived"), default="all")
     search.add_argument("--limit", type=int, default=20, help="Maximum projects to return (default: 20)")
     search.add_argument("--json", action="store_true", help="Machine-readable matches and coverage warnings")
     open_plan = commands.add_parser("open-plan", help="Open the current project's plan or existing branch subplan in $VISUAL, $EDITOR, or vim")
@@ -74,11 +83,12 @@ def build_parser() -> argparse.ArgumentParser:
     retro.add_argument("--json", action="store_true")
     session = commands.add_parser("session", help="Claim immutable project ownership or resume/fork its owner")
     session_commands = session.add_subparsers(dest="session_action", required=True)
-    for action in ("claim", "show", "resume", "fork"):
+    for action in ("start", "claim", "show", "resume", "fork"):
         command = session_commands.add_parser(action)
         command.add_argument("--selector", help="Full UUID, project name, or active slot (default: current project's branch)")
-        if action == "claim":
+        if action in ("start", "claim"):
             command.add_argument("--provider", choices=tuple(PROVIDERS), required=True)
+        if action == "claim":
             command.add_argument("--session-id", help="Current provider session ID (default: the provider's session "
                                                       "variable, when it has one; see provider_guidance)")
     create = commands.add_parser("create")
@@ -319,7 +329,7 @@ def main() -> int:
         if args.command == "init":
             manager.initialize()
             return 0
-        mutation = (args.command in ("create", "add", "rename", "abandon")
+        mutation = (args.command in ("create", "add", "rename", "abandon", "pause")
                     or (args.command == "session" and args.session_action == "claim")
                     or (args.command == "branch" and not getattr(args, "dry_run", False))
                     or (args.command == "cleanup" and not args.dry_run)
@@ -332,7 +342,11 @@ def main() -> int:
                 args.selector = manager.selector_for(project)
         with (manager.command_lock(getattr(args, "selector", None), create=args.command == "create")
               if mutation else contextlib.nullcontext()):
-            if args.command == "create":
+            if args.command == "pause":
+                manager.pause_project(args.selector, args.confirm_stopped)
+            elif args.command == "resume":
+                manager.resume_project(args.selector, args.slot)
+            elif args.command == "create":
                 manager.create(args.name, args.repos, from_uuid=args.from_uuid, selector=args.selector)
             elif args.command == "search":
                 from .search import render_search
@@ -343,6 +357,13 @@ def main() -> int:
                     manager.claim_owner(args.selector, args.provider, args.session_id)
                 elif args.session_action == "show":
                     print(json.dumps(manager.artifact_project(args.selector).get("owner"), indent=2))
+                elif args.session_action in ("start", "resume"):
+                    project = manager.project(args.selector)
+                    with manager.owner_run_lock(project):
+                        manager.load()
+                        if args.session_action == "start":
+                            return manager.start_owner(project["uuid"], args.provider)
+                        return manager.launch_owner(project["uuid"], "resume")
                 else:
                     return manager.launch_owner(args.selector, args.session_action)
             elif args.command == "retro":
@@ -395,6 +416,7 @@ def main() -> int:
                                                     timeout=args.timeout, poll_interval=args.poll_interval), indent=2))
                     else:
                         # Workers must be able to report blockers while add/branch/stack runs or after an interruption.
+                        manager.require_unpaused(project)
                         if project["state"] == "cleaning":
                             raise ProjectError("Project is being cleaned up; the blackboard no longer accepts updates.")
                         # Resolve the generation first, then collect input without holding either mutex.
@@ -456,9 +478,16 @@ def main() -> int:
             elif args.command == "artifacts":
                 manager.commit_artifacts(manager.artifact_project(args.selector), args.message, args.paths, push=not args.no_push)
             elif args.command == "abandon":
-                manager.abandon(args.selector)
+                project = manager.project(args.selector)
+                guard = manager.owner_run_lock(project) if project.get("stable_coordinator") else contextlib.nullcontext()
+                with guard:
+                    manager.abandon(args.selector)
             elif args.command == "cleanup":
-                manager.cleanup(args.selector, args.dry_run, args.allow_unmerged, force=args.force)
+                project = manager.project(args.selector)
+                guard = (manager.owner_run_lock(project) if project.get("stable_coordinator") and not args.dry_run
+                         else contextlib.nullcontext())
+                with guard:
+                    manager.cleanup(args.selector, args.dry_run, args.allow_unmerged, force=args.force)
             elif args.command == "status":
                 manager.status(args.selector, args.json, args.all)
             elif args.command == "handoff":
@@ -468,6 +497,9 @@ def main() -> int:
                 for slot in SLOT_NAMES:
                     project = manager.state["projects"].get(slot)
                     print(f"{slot}: " + (f"{project['name']} [{project['state']}] " + ", ".join(r["id"] for r in project["repos"]) if project else "idle"))
+                for project in manager.state["projects"].values():
+                    if project["slot"] is None:
+                        print(f"{project['name']} [{project['state']}] ({project['uuid']})")
             elif args.command == "path":
                 if args.artifacts:
                     print(manager.artifact_directory(manager.artifact_project(args.selector)))
@@ -482,7 +514,7 @@ def main() -> int:
                 if not repo_id:
                     if args.member:
                         raise ProjectError("Specify a repository with --member.")
-                    print(manager.slots / project["slot"])
+                    print(manager.coordinator_path(project))
                 else:
                     repo_id = manager.resolve_repo(repo_id)
                     matches = [r for r in project["repos"] if r["id"] == repo_id]

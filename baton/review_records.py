@@ -197,8 +197,7 @@ def save(run_dir: Path, selector: str | None) -> int:
         raise ProjectError(f"Unsafe project artifacts directory: {directory}")
     root = manager.artifacts_git(directory)
     target = artifacts_branch_name(project)
-    if target is not None:
-        manager.require_open_artifacts(project)
+    manager.require_open_artifacts(project)
     manager.artifact_checkout(root, [], target)
     saved_root = directory / "reviews"
     if saved_root.is_symlink() or (saved_root.exists() and not saved_root.is_dir()):

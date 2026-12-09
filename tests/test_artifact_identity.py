@@ -20,6 +20,7 @@ class ArtifactIdentityTest(unittest.TestCase):
     make_repo = fixtures.ProjectManagerTest.make_repo
     checkout = fixtures.ProjectManagerTest.checkout
     create = fixtures.ProjectManagerTest.create
+    coordinator = fixtures.ProjectManagerTest.coordinator
     held = fixtures.ProjectManagerTest.held
 
     def project(self) -> dict:
@@ -41,7 +42,7 @@ class ArtifactIdentityTest(unittest.TestCase):
         self.assertEqual(by_uuid["uuid"], original["uuid"])
         board = self.cli("blackboard", "read", "--selector", original["uuid"], "--json")
         self.assertEqual(json.loads(board.stdout)["project"], "example")
-        self.assertEqual(json.loads((self.slots / "p3" / "project.json").read_text())["artifacts_path"], str(directory))
+        self.assertEqual(json.loads((self.coordinator("p3") / "project.json").read_text())["artifacts_path"], str(directory))
         (directory / "plan.md").write_text("Project plan\n")
         self.cli("artifacts", "commit", "--selector", "example", "-m", "Add plan", str(directory / "plan.md"))
         head = self.git(self.artifacts, "rev-parse", "HEAD")

@@ -19,6 +19,7 @@ class AbandonFollowUpTest(unittest.TestCase):
     make_repo = fixtures.ProjectManagerTest.make_repo
     checkout = fixtures.ProjectManagerTest.checkout
     create = fixtures.ProjectManagerTest.create
+    coordinator = fixtures.ProjectManagerTest.coordinator
     interactive = retirement_fixtures.ProjectRetirementTest.interactive
     spawn = fixtures.ProjectManagerTest.spawn
     wait_for = fixtures.ProjectManagerTest.wait_for
@@ -172,7 +173,7 @@ else:
         self.assertIn("unavailable", context.read_text())
         self.assertEqual(fixtures.read_state(self.projects)["archive"], original_archive)
         self.git(self.artifacts, "show", "HEAD:" + str(context.relative_to(self.artifacts)))
-        claim = self.cli("session", "claim", "--selector", second["uuid"], "--provider", "codex", "--session-id", "12345678-1234-1234-1234-123456789012")
+        claim = self.cli("session", "claim", "--selector", second["uuid"], "--provider", "codex", "--session-id", "12345678-1234-1234-1234-123456789012", cwd=self.coordinator())
         self.assertEqual(json.loads(claim.stdout)["provider"], "codex")
         self.assertIn(str(context), claim.stderr)
         self.cli("cleanup", second["uuid"])
@@ -271,7 +272,8 @@ os.execv({real_git!r}, [{real_git!r}, *args])
     def test_retry_after_coordinator_parking(self) -> None:
         self.make_repo("alpha")
         self.create("alpha")
-        marker = self.git_failure(f"args[:2] == ['-C', {str(self.projects)!r}] and args[2:4] == ['update-ref', '-d'] and args[4] == 'refs/heads/example'")
+        ref = f"refs/heads/{self.project()['branch']}"
+        marker = self.git_failure(f"args[:2] == ['-C', {str(self.projects)!r}] and args[2:4] == ['update-ref', '-d'] and args[4] == {ref!r}")
         self.interactive("abandon", reply=b"y\n", ok=False)
         self.assertEqual(self.project()["state"], "cleaning")
         self.assertEqual(self.git(self.slots / "p3", "branch", "--show-current"), "p3")
@@ -298,7 +300,7 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         self.follow_up(predecessor)
         self.assertEqual(self.project()["uuid"], pending["uuid"])
         self.assertEqual(self.project()["state"], "active")
-        self.assertNotIn("pending_follow_up_context", json.loads((self.slots / "p3" / "project.json").read_text()))
+        self.assertNotIn("pending_follow_up_context", json.loads((self.coordinator("p3") / "project.json").read_text()))
 
     def test_follow_up_renamed_lineage_natural_suffix_and_name_collisions(self) -> None:
         self.make_repo("alpha")
@@ -664,7 +666,7 @@ os.execv({real_git!r}, [{real_git!r}, *args])
 
     def test_renamed_project_uses_exact_uuid_and_repository_manifest_history(self) -> None:
         _alpha, _beta, prs = self.renamed_prs()
-        coordinator = self.slots / "p3"
+        coordinator = self.coordinator()
         original = (coordinator / "project.json").read_text()
         foreign = json.loads(original)
         foreign["uuid"] = "f" * 32
@@ -699,12 +701,13 @@ os.execv({real_git!r}, [{real_git!r}, *args])
 
     def test_renamed_inventory_survives_parking_and_deleted_coordinator_ref(self) -> None:
         _alpha, _beta, prs = self.renamed_prs()
-        marker = self.git_failure(f"args[:2] == ['-C', {str(self.projects)!r}] and args[2:4] == ['update-ref', '-d'] and args[4] == 'refs/heads/latest'")
+        ref = f"refs/heads/{self.project()['branch']}"
+        marker = self.git_failure(f"args[:2] == ['-C', {str(self.projects)!r}] and args[2:4] == ['update-ref', '-d'] and args[4] == {ref!r}")
         self.interactive("abandon", reply=b"y\n", ok=False)
         self.assertEqual(self.project()["state"], "cleaning")
         self.assertEqual(self.git(self.slots / "p3", "branch", "--show-current"), "p3")
         marker.unlink()
-        self.git(self.projects, "update-ref", "-d", "refs/heads/latest")
+        self.git(self.projects, "update-ref", "-d", ref)
         records = json.loads(prs.read_text())
         records[0]["state"] = "open"
         prs.write_text(json.dumps(records))
@@ -726,9 +729,10 @@ os.execv({real_git!r}, [{real_git!r}, *args])
 
     def test_truncated_rename_history_cannot_guess_former_branch_names(self) -> None:
         _alpha, _beta, prs = self.renamed_prs()
-        tree = self.git(self.projects, "rev-parse", "refs/heads/latest^{tree}")
+        ref = f"refs/heads/{self.project()['branch']}"
+        tree = self.git(self.projects, "rev-parse", f"{ref}^{{tree}}")
         anchor = self.git(self.projects, "commit-tree", tree, "-m", "Truncated isolated coordinator history")
-        self.git(self.projects, "update-ref", "refs/heads/latest", anchor)
+        self.git(self.projects, "update-ref", ref, anchor)
         result = self.interactive("abandon", reply=b"y\n", ok=False)
         self.assertIn("Required former-name/repository manifests are missing", result.stderr)
         self.assertNotIn("pending_abandon", self.project())
@@ -748,9 +752,10 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         self.create("alpha")
         self.cli("branch", "init", "alpha", "core", cwd=self.slots / "p3")
         prs = self.github(source, [self.pr(1)])
-        tree = self.git(self.projects, "rev-parse", "refs/heads/example^{tree}")
+        ref = f"refs/heads/{self.project()['branch']}"
+        tree = self.git(self.projects, "rev-parse", f"{ref}^{{tree}}")
         anchor = self.git(self.projects, "commit-tree", tree, "-m", "Truncated isolated first-member history")
-        self.git(self.projects, "update-ref", "refs/heads/example", anchor)
+        self.git(self.projects, "update-ref", ref, anchor)
         result = self.interactive("abandon", reply=b"y\n", ok=False)
         self.assertIn("Required original first-member manifests are missing", result.stderr)
         self.assertNotIn("pending_abandon", self.project())
@@ -850,14 +855,15 @@ os.execv({real_git!r}, [{real_git!r}, *args])
 
     def test_inherited_foreign_manifest_deletion_does_not_block_rename_history(self) -> None:
         source = self.make_repo("alpha")
-        coordinator = self.slots / "p3"
+        # A new coordinator branches from the idle slot tip.
+        base = self.slots / "p3"
         foreign = {"uuid": "f" * 32, "name": "foreign", "repos": [
             {"id": "alpha", "source": str(source), "common_dir": str(source / ".git"), "branch": "baton/foreign"}]}
-        (coordinator / "project.json").write_text(json.dumps(foreign) + "\n")
-        self.git(coordinator, "add", "project.json")
-        self.git(coordinator, "commit", "-m", "Record inherited foreign project manifest")
-        self.git(coordinator, "rm", "project.json")
-        self.git(coordinator, "commit", "-m", "Remove inherited foreign project manifest")
+        (base / "project.json").write_text(json.dumps(foreign) + "\n")
+        self.git(base, "add", "project.json")
+        self.git(base, "commit", "-m", "Record inherited foreign project manifest")
+        self.git(base, "rm", "project.json")
+        self.git(base, "commit", "-m", "Remove inherited foreign project manifest")
         self.create("alpha")
         self.cli("rename", "renamed", "example")
         prs = self.github(source, [self.pr(1), self.pr(2, "baton/renamed"), self.pr(3, "baton/foreign")])

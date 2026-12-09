@@ -51,10 +51,16 @@ class StatusMixin(ManagerCore):
     def resume_command(self, project: dict[str, Any]) -> str | None:
         slot, state = project["slot"], project["state"]
         selector = self.selector_for(project)
-        # create and add take no selector and act on the slot of the current directory.
-        here = f"cd {shlex.quote(str(self.slots / slot))} && "
+        if project.get("force_removing_coordinator"):
+            return shlex.join(["baton", "cleanup", "--force", "--selector", project["uuid"]])
         if project.get("pending_abandon") or state == "abandoning":
             return shlex.join(["baton", "abandon", project["uuid"]])
+        if state == "pausing":
+            return shlex.join(["baton", "pause", "--selector", project["uuid"], "--confirm-stopped"])
+        if state == "resuming":
+            return shlex.join(["baton", "resume", "--selector", project["uuid"], "--slot", slot])
+        # Resume creation and addition from the assigned slot.
+        here = f"cd {shlex.quote(str(self.slots / slot))} && " if slot is not None else ""
         if state == "creating":
             if project.get("follow_up_from"):
                 return here + shlex.join(["baton", "create", "follow-up", "--from", project["follow_up_from"]])
@@ -185,7 +191,8 @@ class StatusMixin(ManagerCore):
             if model != "default" and (owner is None or provider == owner["provider"])
         }
         return {
-            "name": project["name"], "slot": project["slot"], "coordinator": str(self.slots / project["slot"]),
+            "name": project["name"], "slot": project["slot"], "coordinator": str(self.coordinator_path(project)),
+            **{key: project[key] for key in ("stable_coordinator", "last_slot", "paused_at") if key in project},
             "branch": project["branch"], "state": project["state"],
             "uuid": project["uuid"], "owner": project.get("owner"),
             **{key: project[key] for key in ("follow_up_from", "follow_up_path", "follow_up_root_name", "follow_up_number") if key in project},
@@ -208,7 +215,9 @@ class StatusMixin(ManagerCore):
         }
 
     def open_plan(self, selector: str | None) -> int:
-        data = self.status_data(self.project(selector))
+        project = self.project(selector)
+        self.require_unpaused(project)
+        data = self.status_data(project)
         plan = Path(data["master_path"])
         entry = data["current_entry"]
         if entry is not None and len(data["entries"]) > 1:
@@ -395,7 +404,14 @@ class StatusMixin(ManagerCore):
         if as_json:
             print(json.dumps(data, indent=2))
             return
-        print(f"{data['slot']}: {data['name']} [{data['state']}]")
+        print(f"{data['slot'] or 'unassigned'}: {data['name']} [{data['state']}]")
+        if data.get("stable_coordinator"):
+            print(f"  Coordinator: {data['coordinator']}")
+            if data.get("last_slot"):
+                print(f"  Previous slot: {data['last_slot']}")
+            if data["state"] == "paused":
+                print(f"  Paused at: {data['paused_at']}")
+                print(f"  Reassign to a free slot with: baton resume --selector {data['uuid']} --slot <free-slot>")
         if data["owner"] is not None:
             print(f"  Owner: {data['owner']['provider']} session {data['owner']['session_id']}")
         else:

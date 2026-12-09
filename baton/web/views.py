@@ -24,6 +24,7 @@ from ..manifest import (artifacts_branch_name, artifacts_final_path, entries, en
                         member_name, subplan_directory)
 from ..native import github_repository
 from ..review_records import RECORD, run_rows, saved_runs_safely, unsaved_runs
+from ..search import SEARCH_STATES
 from ..slots import SLOT_NAMES
 from . import prs
 
@@ -141,12 +142,25 @@ def overview(manager: Any) -> Page:
         rows.append([e(slot), link(project_url(project["uuid"]), project["name"]), e(project.get("state")),
                      e(repositories(project)), e(owner_label(project)),
                      f"<code>{e(command)}</code>" if command else ""])
+    paused = sorted((project for project in manager.state["projects"].values()
+                     if project.get("stable_coordinator") and project.get("slot") is None),
+                    key=lambda project: (project["name"], project["uuid"]))
+    paused_rows = []
+    for project in paused:
+        command = pending_command(manager, project)
+        paused_rows.append([link(project_url(project["uuid"]), project["name"]), e(project["state"]),
+                            e(project.get("last_slot")), e(str(project.get("paused_at") or "")[:10]),
+                            f"<code>{e(command)}</code>" if command else ""])
+    paused_section = (f"<h2>Paused projects ({len(paused)})</h2>"
+                      + table(("Project", "State", "Previous slot", "Paused since", "Pending operation"),
+                              paused_rows)) if paused_rows else ""
     archived = archived_records(manager)
     archived_rows = [[link(project_url(project["uuid"]), project["name"]), e(str(project.get("completed_at") or "")[:10]),
                       e(repositories(project))] for project in archived]
     body = ("<h1>Projects</h1>" + search_form("", "all")
             + "<h2>Coordinator slots</h2>"
             + table(("Slot", "Project", "State", "Repositories", "Owner", "Pending operation"), rows)
+            + paused_section
             + f"<h2>Archived projects ({len(archived)})</h2>"
             + table(("Project", "Completed", "Repositories"), archived_rows, "No archived projects."))
     return Page("Projects", body)
@@ -280,7 +294,12 @@ def project_page(manager: Any, project: dict[str, Any]) -> Page:
     directory = artifact_root(manager, project)
     identity = [("Name", e(project["name"])), ("UUID", f"<code>{e(uuid)}</code>"),
                 ("State", e("archived" if archived else project.get("state"))),
-                ("Slot", e(project.get("slot"))), ("Owner", e(owner_label(project)))]
+                ("Slot", e(project.get("slot") or "Unassigned")), ("Owner", e(owner_label(project)))]
+    if not archived and project.get("stable_coordinator"):
+        if project.get("last_slot"):
+            identity.append(("Previous slot", e(project["last_slot"])))
+        if project["state"] == "paused" and project.get("paused_at"):
+            identity.append(("Paused since", e(project["paused_at"])))
     owner = project.get("owner")
     if isinstance(owner, dict) and owner.get("session_id"):
         identity.append(("Owner session", f"<code>{e(owner.get('session_id'))}</code>"))
@@ -503,14 +522,14 @@ def files_page(manager: Any, project: dict[str, Any], path: str) -> Page:
 
 def search_form(query: str, state: str) -> str:
     options = "".join(f'<option value="{value}"{" selected" if value == state else ""}>{value}</option>'
-                      for value in ("all", "active", "archived"))
+                      for value in SEARCH_STATES)
     return (f'<form class="search" action="/search" method="get"><input type="search" name="q" value="{e(query)}" '
             f'placeholder="Keywords or &quot;exact phrase&quot;" aria-label="Search projects">'
             f'<select name="state" aria-label="Project state">{options}</select><button type="submit">Search</button></form>')
 
 
 def search_page(manager: Any, query: str, state: str) -> Page:
-    form = "<h1>Search</h1>" + search_form(query, state if state in ("all", "active", "archived") else "all")
+    form = "<h1>Search</h1>" + search_form(query, state if state in SEARCH_STATES else "all")
     try:
         result = manager.search_projects(query, state=state, limit=SEARCH_LIMIT)
     except ProjectError as error:

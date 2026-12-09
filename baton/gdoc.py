@@ -681,8 +681,7 @@ class Gdoc:
         return path.read_bytes().decode()
 
     def require_open(self) -> None:
-        if self.branch is not None:
-            self.manager.require_open_artifacts(self.project)
+        self.manager.require_open_artifacts(self.project)
 
     def guarded(self, prepare: Callable[[], None]) -> Callable[[], None]:
         """Recheck the seal under the artifact lock, before prepare can change the Doc."""

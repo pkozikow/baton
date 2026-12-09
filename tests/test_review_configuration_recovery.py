@@ -15,6 +15,7 @@ class ReviewConfigurationRecoveryTest(unittest.TestCase):
     cli = fixtures.ProjectManagerTest.cli
     make_repo = fixtures.ProjectManagerTest.make_repo
     create = fixtures.ProjectManagerTest.create
+    coordinator = fixtures.ProjectManagerTest.coordinator
 
     def fail_next_commit(self) -> None:
         hooks = self.root / "hooks"
@@ -35,17 +36,17 @@ class ReviewConfigurationRecoveryTest(unittest.TestCase):
         self.cli("config", "set", "--selector", "example", "--general-review-rounds", "0")
         record = json.loads(fixtures.state_file(self.projects).read_text())
         self.assertNotIn("pending_manifest", record)
-        manifest = json.loads((self.slots / "p3/project.json").read_text())
+        manifest = json.loads((self.coordinator("p3") / "project.json").read_text())
         self.assertEqual(manifest["review_loop"], record["review_loop"])
         self.assertEqual(manifest["review_loop"], {"focused_reviews": ["security"], "general_rounds": 0})
-        self.assertEqual(self.git(self.slots / "p3", "status", "--porcelain"), "")
+        self.assertEqual(self.git(self.coordinator(), "status", "--porcelain"), "")
 
     def test_pending_retry_preserves_unrelated_edits(self) -> None:
         self.make_repo("alpha")
         self.create("alpha")
         self.fail_next_commit()
         self.cli("config", "set", "--selector", "example", "--no-focused-reviews", ok=False)
-        manifest = self.slots / "p3/project.json"
+        manifest = self.coordinator("p3") / "project.json"
         original = manifest.read_text()
         manifest.write_text(original + "user edit\n")
         state = fixtures.state_file(self.projects).read_bytes()
@@ -53,7 +54,7 @@ class ReviewConfigurationRecoveryTest(unittest.TestCase):
         self.assertEqual(manifest.read_text(), original + "user edit\n")
         self.assertEqual(fixtures.state_file(self.projects).read_bytes(), state)
         manifest.write_text(original)
-        extra = self.slots / "p3/unrelated.txt"
+        extra = self.coordinator() / "unrelated.txt"
         extra.write_text("preserve me\n")
         self.cli("config", "set", "--selector", "example", "--general-review-rounds", "0", ok=False)
         self.assertEqual(extra.read_text(), "preserve me\n")
@@ -65,7 +66,7 @@ class ReviewConfigurationRecoveryTest(unittest.TestCase):
         self.make_repo("alpha")
         self.create("alpha")
         state = fixtures.state_file(self.projects).read_bytes()
-        unexpected = self.slots / "p3/repos/unexpected"
+        unexpected = self.coordinator("p3") / "repos/unexpected"
         unexpected.write_text("preserve me\n")
         self.cli("config", "set", "--selector", "example", "--review-focus", "security", ok=False)
         self.assertEqual(fixtures.state_file(self.projects).read_bytes(), state)
@@ -76,7 +77,7 @@ class ReviewConfigurationRecoveryTest(unittest.TestCase):
     def test_journal_replays_when_projection_was_not_replaced(self) -> None:
         self.make_repo("alpha")
         self.create("alpha")
-        coordinator = self.slots / "p3"
+        coordinator = self.coordinator()
         previous = (coordinator / "project.json").read_text()
         self.fail_next_commit()
         self.cli("config", "set", "--selector", "example", "--review-focus", "complexity", ok=False)

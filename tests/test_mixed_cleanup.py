@@ -19,6 +19,7 @@ class MixedCleanupTest(unittest.TestCase):
     make_repo = fixtures.ProjectManagerTest.make_repo
     checkout = fixtures.ProjectManagerTest.checkout
     create = fixtures.ProjectManagerTest.create
+    coordinator = fixtures.ProjectManagerTest.coordinator
     layer = stack_fixtures.ProjectStacksTest.layer
     manifest = stack_fixtures.ProjectStacksTest.manifest
     commit_file = stack_fixtures.ProjectStacksTest.commit_file
@@ -71,7 +72,7 @@ class MixedCleanupTest(unittest.TestCase):
         output = self.cli("status", "p3").stdout
         self.assertIn("\n    git: ## baton/example--standalone\n", output)
         self.assertNotIn("\n## ", output)
-        log = self.git(self.slots / "p3", "log", "--format=%s").splitlines()
+        log = self.git(self.coordinator("p3"), "log", "--format=%s").splitlines()
         self.assertIn("Record project example: add baton/example--standalone", log)
         self.assertIn("Record project example", log)
         self.assertIn("native stack baton/example--first; PR base: main", output)

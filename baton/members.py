@@ -51,7 +51,7 @@ class MembersMixin(ManagerCore):
         self.check_member_destination(project, repo, member, name, path)
         if Path(repo["path"]).is_symlink() or not inside(path.resolve(), self.worktrees):
             raise ProjectError("Unsafe first-member worktree path.")
-        links = self.slots / project["slot"] / "repos"
+        links = self.coordinator_path(project) / "repos"
         expected = managed_links(project)
         if links.is_symlink() or not links.is_dir() or not set(managed_links(project)) <= {p.name for p in links.iterdir()}:
             raise ProjectError("Unexpected coordinator repos directory or unmanaged entries.")
@@ -91,9 +91,9 @@ class MembersMixin(ManagerCore):
         elif git(path, "rev-parse", "--verify", f"refs/heads/{move['old_branch']}", check=False):
             raise ProjectError("Original project branch was recreated during initialization.")
         if old.exists():
-            os.chdir(self.slots / project["slot"])
+            os.chdir(self.coordinator_path(project))
             git(Path(repo["source"]), "worktree", "move", str(old), str(new))
-        link = self.slots / project["slot"] / "repos" / repo["id"]
+        link = self.coordinator_path(project) / "repos" / repo["id"]
         if not link.is_symlink() and not (not link.exists() and pending.get("link_updating")):
             raise ProjectError(f"Unexpected root link during initialization: {link}")
         if link.is_symlink() and link.readlink() not in (old, new):

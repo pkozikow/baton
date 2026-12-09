@@ -66,9 +66,10 @@ add a branch directly through `gh stack`, restore the initiating worktree's
 registered branch and use `baton branch register <repo> <member> --after <predecessor>` before
 cleanup. Do not use native `sync --prune`: project cleanup owns branch deletion.
 
-Only the project's parent (never a branch worker) runs `baton add|branch|rename|cleanup|abandon` and
-native `gh stack rebase|sync|push|submit`; workers may run `baton stack status`. A worker that needs a topology
-change or a rebase (including a review stopped by `needs_rebase`) posts the
+Only the project's parent (never a branch worker) runs `baton add|branch|rename`
+and native `gh stack rebase|sync|push|submit`, or prepares whole-project cleanup
+and abandonment. Workers may run `baton stack status`. A worker that needs a
+topology change or a rebase (including a review stopped by `needs_rebase`) posts the
 request on the blackboard, sends the parent a direct runtime message when
 supported, then stops and returns it in its final report. The board wakes no
 one, and the parent waits for the worker to return before rewriting history.
@@ -105,7 +106,20 @@ and `gh pr create`. Never run a repo's own PR/ship workflow on a stack child.
 
 ## Whole-project cleanup
 
-Before `baton cleanup`, run `baton retro [--selector <project>]` and await the owner-session fork completely. It reads the complete sibling [baton-retro skill](../../baton-retro/SKILL.md), writes `retro.md`, and archives relevant repository notes. The retro agent owns the final artifact and decides whether to delegate sections; it never claims ownership. For an unowned project or work outside the framework, read that skill completely and invoke it directly rather than inventing an owner session.
+On the user's request to close a project, run `baton retro [--selector <project>]` and await the owner-session fork completely. It reads the complete sibling [baton-retro skill](../../baton-retro/SKILL.md), writes `retro.md`, and archives relevant repository notes. The retro agent owns the final artifact and decides whether to delegate sections; it never claims ownership. For an unowned project or work outside the framework, read that skill completely and invoke it directly rather than inventing an owner session. Collect final handoffs and stop or join all workers, reviews, and services before handing off cleanup. Never return with a launched review pending.
+
+`baton session start` and `baton session resume` keep the owner lease until the
+session exits. For a stable-coordinator project, destructive cleanup (including
+`--force`) and abandonment cannot run while that lease is held. The owner can
+preview ordinary cleanup with `baton cleanup --selector <project> --dry-run`.
+Report any blockers or warnings and give the user the exact command to run,
+using `baton cleanup --selector <full-project-uuid>` or, for authorized
+abandonment, `baton abandon --selector <full-project-uuid>`. Ask the user to exit
+the owner agent, wait for `baton session start` or `baton session resume` to
+return, and run the command from the terminal. Do not try to bypass the lease.
+Abandonment has no dry run and shows its own confirmation summary. If cleanup or
+abandonment is already pending, hand off the exact command printed by `baton status`.
+Member retirement remains a separate, immediate follow-up.
 
 Cleanup seals a verified archive (`board.sqlite`, `overview.md`, `history.md`,
 `manifest.json`) under project `coordination/` before deleting worktrees. Archive
@@ -115,10 +129,10 @@ Sealing does not complete unfinished tasks.
 For a project with an `artifacts_branch` in status, cleanup also opens and merges
 the artifacts PR for that branch, pinned to the sealed commit, then archives the
 project in the shared checkout and removes the artifacts worktree and branch.
-Abandonment and replacing a slot's project do the same. Running cleanup at the
-user's request is the approval; never merge that PR yourself. Cleanup refuses
-before sealing when the branch touches files outside the project directory, the
-artifacts worktree has uncommitted files, a PR for it was closed unmerged, `gh`
+Abandonment and replacing a slot's project do the same. Never merge that PR
+yourself. Cleanup refuses before sealing when the branch touches files outside
+the project directory, the artifacts worktree has uncommitted files, a PR for
+it was closed unmerged, `gh`
 is unavailable, or the shared checkout cannot take the merge; report the blocker
 to the user. A failure after sealing leaves every worktree in place; resume with
 `baton cleanup`, which does not merge again. Report printed leftovers. Force
@@ -135,14 +149,16 @@ closes PRs, including pending abandonment PRs. Use it only within the user's
 explicitly authorized cleanup scope, and preserve needed evidence first when
 possible.
 
-Cleanup deletes ignored files in code worktrees and flags configured note files (default `notes/` and `thoughts/`) not archived under the project. `BATON_NOTE_DIRS` explicitly overrides that list; include every participating repository's note directories. Collect final handoffs and stop/join all workers, reviews, and services before cleanup. Never return with a launched review pending. Resume pending cleanup with the exact status command. Retirement of merged members remains a separate, immediate follow-up.
+Cleanup deletes ignored files in code worktrees and flags configured note files
+(default `notes/` and `thoughts/`) not archived under the project. An explicit
+`BATON_NOTE_DIRS` overrides that list. Include every participating repository's
+note directories.
 
 
-For authorized abandonment, run `baton abandon [<project>]` after the same retro
-and worker/service joining duties. Inspect its state/PR summary and explicitly
-confirm in a terminal. It closes all supported open project PRs (including
-retired branches), then invokes ordinary cleanup; cleanup warnings may need a
-second confirmation. It never deletes remote branches. Lookup or close failures
+For authorized abandonment, follow the same handoff. The user reviews the
+state and PR summary and confirms in a terminal. Baton closes all supported open
+project PRs (including retired branches), then invokes ordinary cleanup.
+Warnings may need a second confirmation. It never deletes remote branches. Lookup or close failures
 leave resumable intent and existing worktrees; cleanup failures can leave partial
 local progress after PRs have closed. Resume with status's exact `baton abandon`
 command, including after coordinator parking. Changed local scope and newly

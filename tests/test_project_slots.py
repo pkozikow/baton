@@ -13,6 +13,8 @@ class ProjectSlotsTest(unittest.TestCase):
     make_repo = fixtures.ProjectManagerTest.make_repo
     ensure_slot = fixtures.ProjectManagerTest.ensure_slot
     create = fixtures.ProjectManagerTest.create
+    coordinator = fixtures.ProjectManagerTest.coordinator
+    create_legacy = fixtures.ProjectManagerTest.create_legacy
     checkout = fixtures.ProjectManagerTest.checkout
 
     def status(self, selector: str | None = None, *, cwd: Path | None = None) -> dict:
@@ -44,7 +46,7 @@ class ProjectSlotsTest(unittest.TestCase):
 
     def test_invalid_active_record_is_rejected_without_mutation(self) -> None:
         self.make_repo("alpha")
-        self.create("alpha")
+        self.create_legacy("alpha")
         path = fixtures.state_file(self.projects)
         original = json.loads(path.read_text())
         records = ((original | {"slot": "b3"}, "does not match"),
@@ -97,7 +99,7 @@ class ProjectSlotsTest(unittest.TestCase):
             with self.subTest(selector=selector):
                 data = self.status(selector)
                 self.assertEqual((data["name"], data["slot"]), (name, slot))
-                self.assertEqual(self.cli("path", selector).stdout.strip(), str(self.slots / slot))
+                self.assertEqual(self.cli("path", selector).stdout.strip(), str(self.coordinator(slot)))
         self.assertEqual(self.status(cwd=self.slots / "p4")["slot"], "p4")
         self.assertEqual(self.status(cwd=self.checkout("beta", "second"))["slot"], "p4")
         lines = self.cli("list").stdout.splitlines()
@@ -118,7 +120,8 @@ class ProjectSlotsTest(unittest.TestCase):
         self.make_repo("alpha")
         self.create("alpha", slot="p10")
         session_id = "2fac417b-93f7-4d24-b236-61b37672c72f"
-        self.cli("session", "claim", "--provider", "codex", "--session-id", session_id, "--selector", "p10")
+        self.cli("session", "claim", "--provider", "codex", "--session-id", session_id, "--selector", "p10",
+                 cwd=self.coordinator("p10"))
         self.assertEqual(json.loads(self.cli("session", "show", cwd=self.slots / "p10").stdout)["session_id"], session_id)
         self.cli("rename", "renamed", "p10")
         data = self.status("p10")

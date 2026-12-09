@@ -12,6 +12,7 @@ class ProjectSelectorsTest(unittest.TestCase):
     make_repo = fixtures.ProjectManagerTest.make_repo
     ensure_slot = fixtures.ProjectManagerTest.ensure_slot
     create = fixtures.ProjectManagerTest.create
+    coordinator = fixtures.ProjectManagerTest.coordinator
     checkout = fixtures.ProjectManagerTest.checkout
 
     def two_projects(self) -> tuple[dict, dict]:
@@ -60,9 +61,9 @@ class ProjectSelectorsTest(unittest.TestCase):
     def test_path_flag_repository_member_and_legacy_forms(self) -> None:
         first, _ = self.two_projects()
         for selector in (first["name"], first["slot"], first["uuid"]):
-            for arguments, expected in ((("path", selector), self.slots / "p3"),
+            for arguments, expected in ((("path", selector), self.coordinator()),
                                         (("path", selector, "alpha"), self.checkout("alpha", "first")),
-                                        (("path", "--selector", selector), self.slots / "p3"),
+                                        (("path", "--selector", selector), self.coordinator()),
                                         (("path", "--selector", selector, "alpha"), self.checkout("alpha", "first"))):
                 with self.subTest(arguments=arguments):
                     self.assertEqual(self.cli(*arguments, cwd=self.slots / "p4").stdout.strip(), str(expected))

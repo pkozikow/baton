@@ -94,6 +94,8 @@ def project_claims(project: dict[str, Any]) -> set[tuple[str, ...]]:
     claims: set[tuple[str, ...]] = {("name", name) for name in (project["name"], rename.get("name"),
                                                                 *project.get("previous_names", [])) if name}
     claims.update(("coordinator", ref.casefold()) for ref in (project["branch"], rename.get("branch")) if ref)
+    if project.get("stable_coordinator"):
+        claims.add(("coordinator", project["name"].casefold()))
     artifact_path = project.get("artifacts_path")
     if artifact_path:
         claims.add(("artifacts", str(artifact_path)))

@@ -19,7 +19,7 @@ class ForceCleanupTest(unittest.TestCase):
     cli = fixtures.ProjectManagerTest.cli
     make_repo = fixtures.ProjectManagerTest.make_repo
     checkout = fixtures.ProjectManagerTest.checkout
-    create = fixtures.ProjectManagerTest.create
+    create = fixtures.ProjectManagerTest.create_legacy
 
     def force(self, reply: bytes = b'y\n', ok: bool = True,
               command: list[str] | None = None) -> subprocess.CompletedProcess[str]:

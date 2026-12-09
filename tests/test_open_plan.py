@@ -54,10 +54,13 @@ class OpenPlanTest(unittest.TestCase):
         self.fixture.make_repo("alpha")
         self.fixture.create("alpha")
         slot = self.fixture.slots / "p3"
+        coordinator = self.fixture.coordinator()
         checkout = self.fixture.checkout("alpha")
         (slot / "subdir").mkdir()
+        (coordinator / "subdir").mkdir()
         (checkout / "subdir").mkdir()
-        for path in (slot, slot / "subdir", checkout, checkout / "subdir", slot / "repos" / "alpha"):
+        for path in (slot, slot / "subdir", slot / "project", coordinator, coordinator / "subdir",
+                     checkout, checkout / "subdir", coordinator / "repos" / "alpha"):
             with self.subTest(path=path):
                 self.open_plan(path, "example")
 
@@ -79,7 +82,8 @@ class OpenPlanTest(unittest.TestCase):
         self.fixture.create("alpha")
         slot = self.fixture.slots / "p3"
         self.fixture.cli("branch", "init", "alpha", "first", cwd=slot)
-        for path in (self.fixture.checkout("alpha", "example--first"), slot / "repos" / "alpha--first"):
+        for path in (self.fixture.checkout("alpha", "example--first"),
+                     slot / "project" / "repos" / "alpha--first"):
             self.open_plan(path, "example")
 
     def test_independent_member_uses_existing_subplan_else_master(self) -> None:
@@ -146,7 +150,7 @@ class OpenPlanTest(unittest.TestCase):
     def test_name_comes_from_project_state_not_the_slot_manifest(self) -> None:
         self.fixture.make_repo("alpha")
         self.fixture.create("alpha")
-        manifest_path = self.fixture.slots / "p3" / "project.json"
+        manifest_path = self.fixture.coordinator() / "project.json"
         manifest = json.loads(manifest_path.read_text())
         manifest["name"] = "../escape"
         manifest_path.write_text(json.dumps(manifest))

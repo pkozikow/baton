@@ -1,7 +1,8 @@
 # Web UI
 
-`baton web` serves a local, read-only web UI for exploring active and archived
-projects: their status, saved artifacts, boards, review runs and pull requests.
+`baton web` serves a local, read-only web UI for exploring active, paused and
+archived projects, including their status, saved artifacts, boards, review runs
+and pull requests.
 
 ```sh
 baton web                 # http://127.0.0.1:8742/ until Ctrl-C
@@ -14,20 +15,22 @@ The server runs in the foreground and stops with Ctrl-C (or SIGTERM). It binds
 is already in use is reported and the command exits with status 1.
 
 Pages show the state at the time they load; reload to refresh. Every request reads
-the registry afresh, so projects created, renamed or archived while the server
-runs appear on the next load.
+the registry afresh, so creations, renames, pauses, slot reassignments and archives
+appear on the next load.
 
 ## Views
 
 - **Projects** (`/`): the ten coordinator slots with their active project, state,
-  repositories, owner provider and any pending operation, then archived projects,
-  newest first. A search box is on every page.
+  repositories, owner provider and any pending operation. Paused projects appear
+  separately, followed by archived projects, newest first. A search box is on
+  every page.
 - **Project** (`/project/UUID`): identity (name, previous names, slot, owner,
   follow-up lineage), the branch table that `baton status` reports, retired
   members, status errors, and links to the architecture brief, plan, subplans,
-  retrospective and follow-up context. Archived projects show their archived record. Projects are
-  addressed by full UUID, so reused names never collide.
-- **Board** (`/project/UUID/board`): for an active project, the overview, tasks
+  retrospective and follow-up context. Paused projects have no assigned slot and
+  keep the same page URL when reassigned. Archived projects show their archived
+  record. Projects are addressed by full UUID, so reused names never collide.
+- **Board** (`/project/UUID/board`): for an active or paused project, the overview, tasks
   (state, assignee, blockers, held, settlement), per-agent activity and the most
   recent 50 posts. For an archived project, links to the sealed
   `coordination/overview.md` and `coordination/history.md`.
@@ -38,7 +41,7 @@ runs appear on the next load.
 - **Files** (`/project/UUID/files/...`): the artifact directory. Markdown is
   rendered, other UTF-8 text is shown as is, and anything else gets a size notice.
   File URLs mirror the directory layout, so relative links between artifacts work.
-- **Search** (`/search?q=...&state=all|active|archived`): the same literal search
+- **Search** (`/search?q=...&state=all|active|paused|archived`): the same literal search
   as `baton search`, with excerpts linking to the matching artifact.
 - **Pull requests**: the project page looks up each recorded branch's pull
   requests with `gh pr list` after it loads. Each call has 5 seconds, the whole

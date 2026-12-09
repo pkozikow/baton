@@ -35,8 +35,9 @@ class ProjectSearchTest(unittest.TestCase):
             return SearchManager().search_projects(query, **kwargs)
 
     def save(self, project: dict, *, archived: bool = False, index: str = "other") -> None:
-        layout = self.projects / ".git" / "baton" / "v2"
-        path = layout / ("archive" if archived else "projects") / f"{index}.json"
+        path = fixtures.state_file(self.projects)
+        if archived:
+            path = path.parent.parent / "archive" / f"{index}.json"
         path.write_text(json.dumps(project))
 
     def test_literals_phrases_and_across_files(self) -> None:
@@ -69,7 +70,7 @@ class ProjectSearchTest(unittest.TestCase):
         project["previous_names"] = ["original"]
         project["repos"][0]["members"] = [{"branch": "old-branch", "member": "retired-label", "retirement_state": "retired"}]
         project["pending_member"] = {"entry": {"branch": "future-branch"}}
-        self.save(project, index="p3")
+        self.save(project)
         self.assertEqual(self.search("original retired-label future-branch")["total_matches"], 1)
 
     def test_archive_overlap_and_state_and_shared_directory(self) -> None:
@@ -123,27 +124,37 @@ class ProjectSearchTest(unittest.TestCase):
         other = self.root / "alias"
         other.symlink_to(self.directory, target_is_directory=True)
         self.project["artifacts_path"] = str(other)
-        self.save(self.project, index="p3")
+        self.save(self.project)
         self.assertTrue(any("unsafe" in item for item in self.search("example")["coverage_warnings"]))
 
     def test_malformed_required_active_metadata_does_not_abort_other_results(self) -> None:
         archived = {**self.project, "uuid": "b" * 32}
         self.save(archived, archived=True)
-        for field, value in (("name", None), ("name", 42), ("name", ""), ("uuid", 42), ("uuid", "")):
-            with self.subTest(field=field, value=value):
-                malformed = {**self.project, field: value}
-                self.save(malformed, index="p3")
-                result = self.search("example")
-                self.assertEqual([item["uuid"] for item in result["results"]], [archived["uuid"]])
-                self.assertTrue(any("malformed" in warning for warning in result["coverage_warnings"]))
+        def assert_skipped(malformed: dict) -> None:
+            self.save(malformed)
+            result = self.search("example")
+            self.assertEqual([item["uuid"] for item in result["results"]], [archived["uuid"]])
+            self.assertTrue(any("malformed" in warning for warning in result["coverage_warnings"]))
+
+        for value in (None, 42, ""):
+            with self.subTest(field="name", value=value):
+                assert_skipped({**self.project, "name": value})
         malformed = dict(self.project)
         del malformed["name"]
-        self.save(malformed, index="p3")
-        self.assertEqual(self.search("example")["total_matches"], 1)
+        assert_skipped(malformed)
+
+        # Stable record filenames validate UUID identity before the search metadata pass.
+        # A legacy slot-keyed record lets us exercise search's handling of unreadable UUID metadata.
+        fixtures.state_file(self.projects).unlink()
+        legacy = dict(self.project, branch=self.project["name"])
+        legacy.pop("stable_coordinator")
+        for value in (42, ""):
+            with self.subTest(field="uuid", value=value):
+                assert_skipped({**legacy, "uuid": value})
 
     def test_malformed_optional_metadata_preserves_search_results(self) -> None:
         self.project.update(owner="invalid", previous_names=[None, 42])
-        self.save(self.project, index="p3")
+        self.save(self.project)
         result = self.search("example")
         self.assertEqual(result["total_matches"], 1)
         self.assertEqual(result["results"][0]["owner"], {"provider": None, "available": False})
@@ -175,7 +186,7 @@ class ProjectSearchTest(unittest.TestCase):
     def test_text_output_escapes_terminal_controls_in_all_fields(self) -> None:
         (self.directory / "plan.md").write_text("evidence \x1b]52;c;payload\x07")
         self.project["previous_names"] = ["former\nname\x1b[31m"]
-        self.save(self.project, index="p3")
+        self.save(self.project)
         result = self.search("evidence")
         result["coverage_warnings"].append("warning\x1b[31m")
         output = render_search(result)
@@ -204,7 +215,7 @@ class ProjectSearchTest(unittest.TestCase):
         self.assertEqual(result["results"][0]["name"], "needle")
         self.assertTrue(all(len(e["excerpt"]) <= 300 for p in self.search("needle")["results"] for e in p["matches"]))
         self.project["artifacts_path"] = str(self.root / "missing")
-        self.save(self.project, index="p3")
+        self.save(self.project)
         self.assertTrue(any("Missing" in item for item in self.search("example")["coverage_warnings"]))
 
 

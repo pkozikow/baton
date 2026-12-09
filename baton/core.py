@@ -18,7 +18,7 @@ from .errors import ProjectError, NoProject
 from .gitutil import git, common_dir, branch, write_json, file_lock, inside
 from .manifest import MEMBER_NAME_PATTERN, project_entries, entry_claims, project_claims, claim_conflict, managed_links, link_name, member_name, branch_suffix, project_code_branch
 from .native import native, native_lock
-from .slots import SLOT_NAMES, read_active_project
+from .slots import PROJECT_UUID, SLOT_NAMES, read_active_project
 from .storage_names import registry_directory
 
 
@@ -67,8 +67,8 @@ class ManagerCore:
             shutil.rmtree(staging)
         for name in ("projects", "archive", "reservations"):
             (staging / name).mkdir(parents=True)
-        for slot, project in state["projects"].items():
-            write_json(staging / "projects" / f"{slot}.json", project)
+        for project in state["projects"].values():
+            write_json(staging / "projects" / f"{self.record_name(project)}.json", project)
         for index, project in enumerate(state.get("archive", []), 1):
             write_json(staging / "archive" / f"{index:06d}-{project['uuid']}.json", project)
 
@@ -87,28 +87,81 @@ class ManagerCore:
             self.build_layout(staging, {"projects": {}})
             staging.rename(layout)
 
+    @staticmethod
+    def project_key(project: dict[str, Any]) -> str:
+        return project["slot"] or project["uuid"]
+
+    @staticmethod
+    def record_name(project: dict[str, Any]) -> str:
+        return project["uuid"] if project.get("stable_coordinator") else project["slot"]
+
+    def project_record_path(self, project: dict[str, Any]) -> Path:
+        return self.layout / "projects" / f"{self.record_name(project)}.json"
+
+    def coordinator_path(self, project: dict[str, Any]) -> Path:
+        if project.get("stable_coordinator"):
+            identifier = project.get("uuid")
+            if not isinstance(identifier, str) or not PROJECT_UUID.fullmatch(identifier):
+                raise ProjectError("Stable coordinator requires a full project UUID.")
+            return self.slots / "coordinators" / identifier
+        return self.slots / project["slot"]
+
+    def current_project_record(self, project: dict[str, Any]) -> dict[str, Any] | None:
+        """Find the same project even if it moved to a UUID-keyed record since selection."""
+        directory = self.layout / "projects"
+        uuid, slot = project.get("uuid"), project.get("slot")
+        names = []
+        if isinstance(uuid, str) and PROJECT_UUID.fullmatch(uuid):
+            names.append(uuid)
+        if slot in SLOT_NAMES:
+            names.append(slot)
+        for name in names:
+            try:
+                current = read_active_project(directory / f"{name}.json")
+            except FileNotFoundError:
+                continue
+            if current.get("uuid") == uuid:
+                return current
+        return None
+
+    def registered_projects(self, directory: Path) -> dict[str, dict[str, Any]]:
+        records = []
+        for path in sorted(directory.glob("*.json")):
+            try:
+                records.append(read_active_project(path))
+            except FileNotFoundError:
+                continue  # Archival or migration removed it after the glob.
+        projects = {}
+        migrated = {project["uuid"] for project in records if project.get("stable_coordinator")}
+        for project in records:
+            if not project.get("stable_coordinator") and project.get("uuid") in migrated:
+                if project.get("state") != "pausing":
+                    raise ProjectError(f"Conflicting registry records for project {project['uuid']}.")
+                # The UUID record was committed before the old journal could be removed.
+                continue
+            key = self.project_key(project)
+            if key in projects:
+                raise ProjectError(f"Conflicting project assignments for {key}.")
+            projects[key] = project
+        return dict(sorted(projects.items()))
+
     def load(self) -> None:
         self.ensure_layout()
-        projects = {}
-        for path in sorted((self.layout / "projects").glob("*.json")):
-            try:
-                projects[path.stem] = read_active_project(path)
-            except FileNotFoundError:
-                continue  # Another slot's cleanup archived it after the glob.
-        self.state["projects"] = projects
+        self.state["projects"] = self.registered_projects(self.layout / "projects")
 
     def save(self) -> None:
-        slot = self.held_slot
-        assert slot is not None and slot in self.state["projects"], "save() writes only the locked slot's project"
+        key = self.held_slot
+        assert key is not None and key in self.state["projects"], "save() writes only the locked project"
+        project = self.state["projects"][key]
         with self.global_lock() as directory:
-            write_json(directory / "v2" / "projects" / f"{slot}.json", self.state["projects"][slot])
+            write_json(directory / "v2" / "projects" / f"{self.record_name(project)}.json", project)
 
     def artifact_directory(self, project: dict[str, Any]) -> Path:
         return Path(project["artifacts_path"])
 
     def archive_project(self, project: dict[str, Any]) -> None:
-        slot = self.held_slot
-        assert slot == project["slot"], "archive_project() requires the project's slot lock"
+        key = self.project_key(project)
+        assert self.held_slot == key, "archive_project() requires the project lock"
         with self.global_lock() as directory:
             layout = directory / "v2"
             archive = layout / "archive"
@@ -119,8 +172,18 @@ class ManagerCore:
             project.setdefault("completed_at", previous.get("completed_at") or datetime.now(timezone.utc).isoformat())
             write_json(same[0] if same else archive / f"{index:06d}-{project['uuid']}.json",
                        {k: v for k, v in project.items() if k != "pending_abandon"})
-            (layout / "projects" / f"{slot}.json").unlink(missing_ok=True)
-            del self.state["projects"][slot]
+            records = layout / "projects"
+            if project.get("stable_coordinator"):
+                for slot in SLOT_NAMES:
+                    path = records / f"{slot}.json"
+                    try:
+                        legacy = read_active_project(path)
+                    except FileNotFoundError:
+                        continue
+                    if legacy.get("uuid") == project["uuid"] and legacy["state"] == "pausing":
+                        path.unlink()
+            (records / f"{self.record_name(project)}.json").unlink(missing_ok=True)
+            del self.state["projects"][key]
 
     def lock_path(self, name: str) -> Path:
         return self.state_dir / "locks" / f"{name}.lock"
@@ -198,12 +261,13 @@ class ManagerCore:
             slot, identity = self.current_slot(selector), None
         else:
             project = self.project(selector)
-            slot, identity = project["slot"], (project.get("uuid"), project["name"])
+            slot, identity = self.project_key(project), (project.get("uuid"), project["name"])
         with self.slot_lock(slot):
             self.load()
             current = self.state["projects"].get(slot)
             if identity is not None and (current is None or (current.get("uuid"), current["name"]) != identity):
-                raise ProjectError(f"Project {identity[1]} in slot {slot} changed while waiting for its lock; rerun the command.")
+                location = f" in slot {slot}" if slot in SLOT_NAMES else ""
+                raise ProjectError(f"Project {identity[1]}{location} changed while waiting for its lock; rerun the command.")
             yield
 
     def reserve(self, claims: set[tuple[str, ...]]) -> None:
@@ -212,11 +276,11 @@ class ManagerCore:
         assert slot is not None, "reservations require the slot lock"
         with self.global_lock() as directory:
             layout = directory / "v2"
-            for path in sorted((layout / "projects").glob("*.json")):
-                if path.stem != slot:
-                    other = json.loads(path.read_text())
+            for key, other in self.registered_projects(layout / "projects").items():
+                if key != slot:
+                    location = f" in slot {key}" if key in SLOT_NAMES else ""
                     for claim in sorted(claims & project_claims(other)):
-                        raise claim_conflict(claim, f"project {other['name']} in slot {path.stem}")
+                        raise claim_conflict(claim, f"project {other['name']}{location}")
             if any(claim[0] == "artifacts" for claim in claims):
                 for archived in self.archived_projects():
                     artifact_claim = ("artifacts", str(self.artifact_directory(archived)))
@@ -287,8 +351,8 @@ class ManagerCore:
                     f"- Coordinator slots: `{self.slots}/p1` through `p10`.\n"
                     f"- Code worktrees: `{self.worktrees}/<repo>/<project>`.\n"
                     "- Idle slots use branches p1 through p10. Active slots use "
-                    "<project>, containing a project.json manifest and ignored "
-                    "repos/ symlinks to participating checkouts.\n"
+                    "<project>, with a project symlink to the stable coordinator. "
+                    "The coordinator contains the manifest and links to participating checkouts.\n"
                     "- Durable operation state and archived manifests live in "
                     "the common Git directory under baton/.\n\n"
                     "Enter a slot and run `baton create <name> --repos <repos...>`. "
@@ -301,12 +365,7 @@ class ManagerCore:
                 )
                 git(self.repo, "add", "README.md")
                 git(self.repo, "commit", "-m", "Initialize local project coordinator")
-            exclude = common_dir(self.repo) / "info" / "exclude"
-            exclude.parent.mkdir(exist_ok=True)
-            content = exclude.read_text() if exclude.exists() else ""
-            if "/repos/" not in content.splitlines():
-                with exclude.open("a") as handle:
-                    handle.write("\n/repos/\n")
+            self.ensure_coordinator_excludes()
             self.initialize_artifacts()
             self.slots.mkdir(parents=True, exist_ok=True)
             self.worktrees.mkdir(parents=True, exist_ok=True)
@@ -321,6 +380,15 @@ class ManagerCore:
                 else:
                     git(self.repo, "worktree", "add", "-b", slot, str(path), "main")
             print(f"Initialized {self.repo} with slots {SLOT_NAMES[0]} through {SLOT_NAMES[-1]} at {self.slots}")
+
+    def ensure_coordinator_excludes(self) -> None:
+        exclude = common_dir(self.repo) / "info" / "exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        rules = exclude.read_text().splitlines() if exclude.exists() else []
+        missing = [rule for rule in ("/repos/", "/project") if rule not in rules]
+        if missing:
+            with exclude.open("a") as handle:
+                handle.write("\n" + "\n".join(missing) + "\n")
 
     def current_slot(self, selector: str | None = None) -> str:
         if selector is not None:
@@ -340,11 +408,12 @@ class ManagerCore:
     def project(self, selector: str | None = None) -> dict[str, Any]:
         cwd = Path.cwd().resolve()
         matches = []
-        for slot, project in self.state["projects"].items():
+        for project in self.state["projects"].values():
+            slot = project["slot"]
             if selector:
                 if selector in (slot, project["name"], project.get("uuid")):
                     matches.append(project)
-            elif inside(cwd, self.slots / slot) or any(
+            elif inside(cwd, self.coordinator_path(project)) or (slot and inside(cwd, self.slots / slot)) or any(
                 inside(cwd, Path(repo["path"])) for repo in project_entries(project)
             ):
                 return project
@@ -490,7 +559,7 @@ class ManagerCore:
 
     def check_coordinator_branch_available(self, name: str) -> None:
         key = name.casefold()
-        if key in ("main", *SLOT_NAMES):
+        if key in ("main", "baton-coordinator", *SLOT_NAMES):
             raise ProjectError(f"Coordinator branch name is reserved: {name}")
         git(self.repo, "check-ref-format", "--branch", name)
         for existing in git(self.repo, "for-each-ref", "--format=%(refname:strip=2)", "refs/heads").splitlines():
@@ -499,15 +568,29 @@ class ManagerCore:
                 raise ProjectError(f"Coordinator branch already exists or conflicts with {name}: {existing}")
 
     def check_coordinator(self, project: dict[str, Any], idle: bool = False, allow_dirty: bool = False) -> Path:
-        path = self.slots / project["slot"]
+        path = self.slots / project["slot"] if idle else self.coordinator_path(project)
+        if project.get("stable_coordinator") and (path.resolve() != path or
+                git(path, "rev-parse", "--show-toplevel", check=False) != str(path)):
+            raise ProjectError(f"Not a registered coordinator worktree: {path}")
         if common_dir(path) != common_dir(self.repo):
             raise ProjectError(f"Coordinator identity changed: {path}")
         expected = project["slot"] if idle else project["branch"]
         if branch(path) != expected:
             raise ProjectError(f"Expected branch {expected} at {path}")
-        if not allow_dirty and git(path, "status", "--porcelain", "--untracked-files=all"):
+        if not allow_dirty and git(path, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all"):
             raise ProjectError(f"Coordinator has uncommitted files: {path}")
         return path
+
+    @staticmethod
+    def owned_coordinator_links(project: dict[str, Any], directory: Path) -> list[Path]:
+        if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
+            raise ProjectError(f"Unexpected coordinator repos directory: {directory}")
+        links = list(directory.iterdir()) if directory.is_dir() else []
+        known = managed_links(project)
+        for link in links:
+            if not link.is_symlink() or link.readlink() != known.get(link.name):
+                raise ProjectError(f"Unmanaged entry in coordinator: {link}")
+        return links
 
     def validate_repo(self, repo: dict[str, Any]) -> None:
         source, path = Path(repo["source"]), Path(repo["path"])

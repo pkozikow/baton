@@ -16,6 +16,7 @@ class DoctorTest(unittest.TestCase):
     git = fixtures.ProjectManagerTest.git
     make_repo = fixtures.ProjectManagerTest.make_repo
     create = fixtures.ProjectManagerTest.create
+    create_legacy = fixtures.ProjectManagerTest.create_legacy
 
     def setUp(self) -> None:
         self.setUpFixture()
@@ -64,7 +65,7 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(unsupported.read_bytes(), before)
 
     def test_invalid_active_record_has_one_failure_diagnostic(self) -> None:
-        self.create("alpha")
+        self.create_legacy("alpha")
         path = fixtures.state_file(self.projects)
         original = json.loads(path.read_text())
         records = ((json.dumps(original | {"slot": "invalid"}), "does not match"),

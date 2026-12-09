@@ -26,6 +26,7 @@ class ProjectStacksTest(unittest.TestCase):
     make_repo = fixtures.ProjectManagerTest.make_repo
     checkout = fixtures.ProjectManagerTest.checkout
     create = fixtures.ProjectManagerTest.create
+    coordinator = fixtures.ProjectManagerTest.coordinator
     replace_interactively = fixtures.ProjectManagerTest.replace_interactively
     update_state = fixtures.ProjectManagerTest.update_state
 
@@ -34,7 +35,7 @@ class ProjectStacksTest(unittest.TestCase):
         return json.loads(result.stdout) if args == ("view", "--json") and ok else result
 
     def manifest(self) -> dict[str, Any]:
-        return json.loads((self.slots / "p3" / "project.json").read_text())
+        return json.loads((self.coordinator("p3") / "project.json").read_text())
 
     def layer(self, name: str, repo: str = "alpha") -> Path:
         return self.checkout(repo, f"example--{name}")
@@ -137,7 +138,7 @@ class ProjectStacksTest(unittest.TestCase):
         self.assertEqual(self.cli("path", "p3", "alpha", "--member", "api").stdout.strip(), str(self.layer("api")))
         self.assertEqual(self.cli("path", "alpha", "--member", "ui", cwd=self.layer("api")).stdout.strip(), str(self.layer("ui")))
         self.assertEqual(self.cli("path", "p3", "Beta").stdout.strip(), str(self.checkout("Beta")))
-        self.assertEqual(self.git(self.slots / "p3", "status", "--porcelain"), "")
+        self.assertEqual(self.git(self.coordinator("p3"), "status", "--porcelain"), "")
 
     def test_native_cascading_rebase_uses_owning_worktrees(self) -> None:
         self.make_repo("alpha")
@@ -228,7 +229,7 @@ class ProjectStacksTest(unittest.TestCase):
         self.add_stack_member( "alpha", "api", cwd=self.slots / "p3")
         self.assertEqual(self.git(self.layer("api"), "rev-parse", "HEAD"), tip)
         self.assertEqual(len(self.manifest()["repos"][0]["members"]), 1)
-        self.assertEqual(self.git(self.slots / "p3", "status", "--porcelain"), "")
+        self.assertEqual(self.git(self.coordinator("p3"), "status", "--porcelain"), "")
 
     def test_stack_add_resumes_after_checkout_before_catalog_save(self) -> None:
         self.make_repo("alpha")
@@ -278,7 +279,7 @@ class ProjectStacksTest(unittest.TestCase):
         branches = ("baton/example", "baton/example--api")
         tips = {branch: self.git(source, "rev-parse", branch) for branch in branches}
         worktrees = self.git(source, "worktree", "list", "--porcelain")
-        coordinator_tip = self.git(self.slots / "p3", "rev-parse", "HEAD")
+        coordinator_tip = self.git(self.coordinator("p3"), "rev-parse", "HEAD")
         result = self.cli("cleanup", "p3", ok=False)
         self.assertIn("Invalid native stack branches", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
@@ -286,7 +287,7 @@ class ProjectStacksTest(unittest.TestCase):
         self.assertEqual(state.read_bytes(), before_state)
         self.assertEqual({branch: self.git(source, "rev-parse", branch) for branch in branches}, tips)
         self.assertEqual(self.git(source, "worktree", "list", "--porcelain"), worktrees)
-        self.assertEqual(self.git(self.slots / "p3", "rev-parse", "HEAD"), coordinator_tip)
+        self.assertEqual(self.git(self.coordinator("p3"), "rev-parse", "HEAD"), coordinator_tip)
         self.assertTrue(self.checkout("alpha").exists())
         self.assertTrue(self.layer("api").exists())
 
@@ -392,10 +393,10 @@ class ProjectStacksTest(unittest.TestCase):
         path = self.layer("path-conflict")
         path.mkdir()
         (path / "keep.txt").write_text("Unrelated data\n")
-        before = (self.slots / "p3" / "project.json").read_bytes()
+        before = (self.coordinator("p3") / "project.json").read_bytes()
         for name in ("branch-conflict", "path-conflict", "../outside", "api/ui"):
             self.add_stack_member( "alpha", name, cwd=self.slots / "p3", ok=False)
-            self.assertEqual((self.slots / "p3" / "project.json").read_bytes(), before)
+            self.assertEqual((self.coordinator("p3") / "project.json").read_bytes(), before)
             self.assertEqual([item["name"] for item in self.native(self.checkout("alpha"), "view", "--json")["branches"]], ["baton/example"])
         self.assertEqual((path / "keep.txt").read_text(), "Unrelated data\n")
 
@@ -482,7 +483,7 @@ class ProjectStacksTest(unittest.TestCase):
         self.fake_pull_requests([{**responses[0], "mergeCommit": {"oid": responses[0]["headRefOid"]}},
                                  responses[1]])
         state = fixtures.state_file(self.projects)
-        manifest = self.slots / "p3" / "project.json"
+        manifest = self.coordinator("p3") / "project.json"
         catalog = source / ".git" / "gh-stack"
         before = (state.read_bytes(), manifest.read_bytes(), catalog.read_bytes(),
                   self.git(source, "for-each-ref", "--format=%(refname) %(objectname)"),

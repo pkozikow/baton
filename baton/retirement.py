@@ -171,7 +171,7 @@ class RetirementMixin(ManagerCore):
         pending = project["pending_retirement"]
         targets = pending["targets"]
         selected = {(target["repo"], target["branch"]) for target in targets}
-        coordinator = self.slots / project["slot"]
+        coordinator = self.coordinator_path(project)
         self.check_coordinator(project, allow_dirty=bool(project.get("pending_manifest")))
         for target in targets:
             entry = next(entry for entry in project_entries(project, include_retired=True)

@@ -19,6 +19,7 @@ class NamedFirstStackTest(unittest.TestCase):
     make_repo = fixtures.ProjectStacksTest.make_repo
     checkout = fixtures.ProjectStacksTest.checkout
     create = fixtures.ProjectStacksTest.create
+    coordinator = fixtures.ProjectStacksTest.coordinator
     native = fixtures.ProjectStacksTest.native
     manifest = fixtures.ProjectStacksTest.manifest
     layer = fixtures.ProjectStacksTest.layer
@@ -38,20 +39,20 @@ class NamedFirstStackTest(unittest.TestCase):
         self.assertEqual(entry["branch"], "baton/example--core")
         self.assertEqual(entry["path"], str(root))
         self.assertEqual(entry.get("members", []), [])
-        self.assertEqual(self.manifest()["branch"], "example")
+        self.assertEqual(self.manifest()["branch"], f"baton-coordinator/{self.state()['uuid']}")
         self.assertEqual(self.manifest()["name"], "example")
         self.assertFalse(self.checkout("alpha").exists())
         self.git(source, "show-ref", "--verify", "refs/heads/baton/example", ok=False)
         self.assertEqual(self.git(root, "branch", "--show-current"), "baton/example--core")
         self.assertEqual(self.git(self.slots / "p3", "branch", "--show-current"), "example")
-        self.assertEqual({p.name for p in (self.slots / "p3" / "repos").iterdir()}, {"alpha--core"})
-        self.assertEqual((self.slots / "p3" / "repos" / "alpha--core").resolve(), root)
+        self.assertEqual({p.name for p in (self.coordinator("p3") / "repos").iterdir()}, {"alpha--core"})
+        self.assertEqual((self.coordinator("p3") / "repos" / "alpha--core").resolve(), root)
         for args, cwd in ((("path", "p3", "alpha"), self.root),
                           (("path", "alpha", "--member", "core"), self.slots / "p3"),
                           (("path", "alpha"), root)):
             self.assertEqual(self.cli(*args, cwd=cwd).stdout.strip(), str(root))
         self.assertFalse((source / ".git" / "gh-stack").exists())
-        self.assertEqual(self.git(self.slots / "p3", "status", "--porcelain"), "")
+        self.assertEqual(self.git(self.coordinator("p3"), "status", "--porcelain"), "")
         self.assertEqual(self.state()["state"], "active")
         self.assertNotIn("pending_member", self.state())
 
@@ -107,12 +108,12 @@ class NamedFirstStackTest(unittest.TestCase):
         (self.layer("path") / "keep").write_text("User data\n")
         self.layer("dangling").symlink_to(self.root / "not-created")
         state = self.state()
-        before = (self.slots / "p3" / "project.json").read_bytes()
+        before = (self.coordinator("p3") / "project.json").read_bytes()
         for name in ("../outside", "core/api", "branch", "path", "dangling", "link"):
             with self.subTest(name=name):
                 self.cli("branch", "init", "alpha", name, cwd=self.slots / "p3", ok=False)
                 self.assertEqual(self.state(), state)
-                self.assertEqual((self.slots / "p3" / "project.json").read_bytes(), before)
+                self.assertEqual((self.coordinator("p3") / "project.json").read_bytes(), before)
                 self.assertEqual(self.git(self.checkout("alpha"), "branch", "--show-current"), "baton/example")
                 self.assertFalse((source / ".git" / "gh-stack").exists())
         self.assertEqual((self.layer("path") / "keep").read_text(), "User data\n")
@@ -267,7 +268,7 @@ class NamedFirstStackTest(unittest.TestCase):
             self.assertEqual(self.state(), before)
             self.assertTrue(self.checkout("alpha").exists())
             self.assertFalse(self.layer("core").exists())
-            self.assertEqual((self.slots / "p3" / "repos" / "alpha").resolve(), self.checkout("alpha"))
+            self.assertEqual((self.coordinator("p3") / "repos" / "alpha").resolve(), self.checkout("alpha"))
         self.initialize()
         self.assert_initialized(source)
 
@@ -299,13 +300,13 @@ class NamedFirstStackTest(unittest.TestCase):
         catalog.write_text(json.dumps(stack))
         before_catalog = catalog.read_bytes()
         before_state = self.state()
-        before_manifest = (self.slots / "p3" / "project.json").read_bytes()
+        before_manifest = (self.coordinator("p3") / "project.json").read_bytes()
         result = self.add_stack_member( "alpha", "ui", cwd=self.slots / "p3", ok=False)
         self.assertIn("merged", result.stderr.lower())
         self.assertRegex(result.stderr.lower(), r"clean ?up")
         self.assertEqual(self.state(), before_state)
         self.assertEqual(catalog.read_bytes(), before_catalog)
-        self.assertEqual((self.slots / "p3" / "project.json").read_bytes(), before_manifest)
+        self.assertEqual((self.coordinator("p3") / "project.json").read_bytes(), before_manifest)
         self.assertFalse(self.layer("ui").exists())
         self.git(source, "show-ref", "--verify", "refs/heads/baton/example--ui", ok=False)
 
@@ -322,7 +323,7 @@ class NamedFirstStackTest(unittest.TestCase):
         fixtures.fixtures.state_file(self.projects).write_text(json.dumps(state))
         self.initialize()
         before_state = self.state()
-        before_manifest = (self.slots / "p3" / "project.json").read_bytes()
+        before_manifest = (self.coordinator("p3") / "project.json").read_bytes()
         actual = shutil.which("gh", path=self.env["PATH"])
         self.assertIsNotNone(actual)
         catalog = source / ".git" / "gh-stack"
@@ -346,7 +347,7 @@ class NamedFirstStackTest(unittest.TestCase):
         result = self.add_stack_member( "alpha", "api", cwd=self.slots / "p3", ok=False)
         self.assertIn("fully merged", result.stderr)
         self.assertEqual(self.state(), before_state)
-        self.assertEqual((self.slots / "p3" / "project.json").read_bytes(), before_manifest)
+        self.assertEqual((self.coordinator("p3") / "project.json").read_bytes(), before_manifest)
         self.assertFalse(self.layer("api").exists())
         self.git(source, "show-ref", "--verify", "refs/heads/baton/example--api", ok=False)
         self.cli("cleanup", "p3", "--allow-unmerged", "alpha")

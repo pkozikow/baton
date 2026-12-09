@@ -3,9 +3,10 @@
 ## Lifecycle
 
 `baton init` creates the coordinator, its ten slots, the code-worktrees root and the
-default artifact repository. A project is created in a free slot with `baton create`, which adds a
-worktree per participating repository; repository names and relative paths resolve
-under the configured [source-repository root](configuration.md#storage-roots).
+default artifact repository. A project is assigned to a slot with `baton create`.
+It receives a stable coordinator and a worktree per participating repository.
+Repository names and relative paths resolve under the configured
+[source-repository root](configuration.md#storage-roots).
 Agents plan, implement and review in those worktrees, coordinating through the
 blackboard. When the work is merged, `baton cleanup` seals the coordination history
 and releases the slot; `baton abandon` closes the project's PRs first. A
@@ -19,9 +20,11 @@ branch names.
 
 See [Find and revisit projects](../README.md#find-and-revisit-projects) for
 examples. Run search from any directory, including outside Git and without an active
-project. It scans the configured active registry and saved archives. `--state`
-is `all` by default; `active` includes current projects with pending operations,
-and `archived` selects closed projects. Results retain their actual lifecycle state.
+project. It scans the configured project registry and saved archives. `--state`
+is `all` by default. `active` selects projects assigned to a slot, including
+pending operations. `paused` selects unassigned projects, including pending
+abandonment. `archived` selects closed projects. Results retain their actual
+lifecycle state.
 
 The query is one string of literal, case-insensitive keywords and double-quoted
 phrases. All terms must occur within the same project, possibly in different
@@ -54,15 +57,15 @@ measurement, see the [developer benchmark](../README.md#development).
 
 An agent can refine queries and read matching artifacts to identify the intended
 project. If several candidates remain plausible, ask the user to clarify. Follow-up
-commands should use the selected UUID: an active name or previous name takes
-precedence over an archived name, slots select current occupants, and ambiguous archived names
-require a full UUID. Finding a project does not reopen it or authorize new work.
+commands should use the selected UUID. A current project name or previous name
+takes precedence over an archived name. Slots select current occupants, and
+ambiguous archived names require a full UUID. Finding a project does not reopen it or authorize new work.
 
 ## Project selectors
 
 Project-scoped commands accept `--selector PROJECT` from any directory. Selectors
 use a project name, full UUID, or current slot (`p1` through `p10`); commands retain
-their active/archived eligibility rules. Without a selector, commands infer the
+their lifecycle eligibility rules. Without a selector, commands infer the
 current project as before. `status`, `path`, `rename`, `cleanup`, and `abandon` also
 retain their positional project forms; do not combine a positional project with
 `--selector`.
@@ -77,8 +80,9 @@ Use `baton path --artifacts` for the current project's artifact directory, or
 `baton path PROJECT --artifacts` is also accepted; in artifacts mode the positional
 argument is strictly a project selector, without repository-name fallback.
 `--artifacts` cannot be combined with a repository argument or `--member`.
-Archived projects are selectable by full UUID or an unambiguous name; an active
-name takes precedence, and slots select only their current occupants. The command
+Paused and archived projects are selectable by full UUID or an unambiguous
+name. A current project name takes precedence over an archived name, and slots
+select only their current occupants. The command
 prints the recorded absolute `artifacts_path`, which stays stable through renames.
 
 Creation instead selects a target slot: `baton create NAME --selector p1 --repos REPO...`
@@ -92,15 +96,59 @@ Existing project-scoped commands retain their `--selector` support. Global
 
 ## Coordinator slots
 
-Coordinator slots and their idle branches are `p1` through `p10`. Active slots
-use the project name as their local coordinator branch. `main` and the slot
-names are reserved. `baton list` always shows those ten slots. Historical
-archives keep their original metadata and remain selectable by project UUID or
-unambiguous project name.
+Coordinator slots and their idle branches are `p1` through `p10`. An occupied
+slot uses the project name as its local branch and has a Git-ignored `project`
+symlink to the assigned project's coordinator. Terminal tabs can stay in their
+slot directories. `main`, `baton-coordinator`, and the slot names are reserved.
+`baton list` shows the ten slots and unassigned projects.
 
-Registered coordinator slots are metadata-only: code changes belong in the
-participating worktrees. `baton handoff` supplies authoritative paths and worker
-rules.
+New projects have a UUID-keyed coordinator worktree at
+`<slots_root>/coordinators/<project-uuid>`. It holds the manifest and managed
+repository links. Its path stays fixed across slot assignments, and
+`baton status --json` reports it as `coordinator`. Code changes belong in
+the participating worktrees. `baton handoff` supplies authoritative paths and
+worker rules. Existing slot-based coordinators stay in place until their
+projects are paused or closed.
+
+## Pause and reassign
+
+Exit the owner session, join its workers and reviews, and finish any pending
+project operation. Then run:
+
+```sh
+baton pause --selector p1 --confirm-stopped
+```
+
+`--confirm-stopped` attests that the owner and workers have exited, including
+processes started outside Baton. A tracked owner session must also release its
+lease. If the project still uses a slot-based coordinator, the first pause
+migrates its clean coordinator checkout to a stable worktree. Move any local
+ignored files out of a legacy coordinator before pausing, since Git cannot carry
+them into the new checkout. A failed preflight leaves the project active.
+Pausing preserves the project UUID, owner session ID, code worktrees,
+uncommitted code, blackboard, artifact paths, and PRs.
+
+The slot returns to its idle branch. A paused project can be inspected by name or
+UUID, and Baton refuses new work until the project is reassigned. The remaining
+worktrees stay on disk, so leave them alone while the project is paused.
+
+To reactivate the project, choose a free slot:
+
+```sh
+baton resume --selector PROJECT --slot p7
+baton session resume --selector p7
+```
+
+`baton resume` assigns the slot. `baton session resume` launches the same owner
+in the stable coordinator and tracks its lifetime. For migrated Antigravity
+projects whose owner started in the original slot directory, owner resume is
+blocked because Antigravity retains the conversation's old workspace. Projects
+whose owner already started in the stable coordinator can resume there.
+
+Use `baton abandon --selector PROJECT` to abandon a paused project directly.
+The usual PR confirmations and archival safeguards apply, with no free slot
+required. Use a Baton version that supports stable coordinators while any
+such project remains in the registry.
 
 ## Artifact directories
 
@@ -187,15 +235,19 @@ group; no PR is closed and no remote branch is deleted by retirement.
 
 ## Sessions and ownership
 
-A project's first top-level agent claims its real runtime session with
-`baton session claim --provider NAME`. Every registered provider can own a project;
-session variables and per-provider claim guidance are described in
+After creating a project, run `baton session start --provider NAME` from its
+slot. Baton starts an agent in the project's coordinator and tracks the session's
+lifetime. The first top-level agent claims its real runtime session with
+`baton session claim --provider NAME`. For stable-coordinator projects, that
+first claim must come from the coordinator. Every registered provider can own a
+project. Session variables and claim guidance are described in
 [Providers](configuration.md#providers). Ownership is permanent. Exploratory and
-retrospective forks inherit history but never ownership.
+retrospective forks inherit history but never ownership. Exit the owner before
+[closing a stable-coordinator project](#notes-and-cleanup).
 
-`baton session show|resume|fork` and `baton retro` infer the active project from a
-registered branch; otherwise pass `--selector`. Resume and fork launch the owner's
-CLI. For providers without a native fork, `session fork` starts a fresh session
+`baton session start|show|resume|fork` and `baton retro` infer the project from
+its assigned slot, coordinator, or registered branch. Otherwise pass
+`--selector`. Resume and fork launch the owner's CLI. For providers without a native fork, `session fork` starts a fresh session
 whose prompt says no owner history is available; Baton never resumes the real owner
 session to emulate a fork. Use `baton open-plan` to open the
 current project's existing branch subplan or master plan in `$VISUAL`, then
@@ -214,6 +266,17 @@ provider/session failures propagate without resuming the owner as a substitute.
 
 
 ## Notes and cleanup
+
+For a stable-coordinator project, `baton cleanup` (including `--force`) and
+`baton abandon` refuse while a Baton-managed owner session is running. The owner
+can run the retrospective, join all workers and reviews, stop services, and
+preview ordinary cleanup with `baton cleanup --selector PROJECT --dry-run`.
+After the owner hands back the command, exit the agent and wait for
+`baton session start` or `baton session resume` to return to the shell. Then run
+`baton cleanup --selector PROJECT` from your terminal and respond to any prompts.
+Use the exact command from `baton status --selector PROJECT` for pending operations.
+Cleanup and abandonment list local files in a stable coordinator, including
+ignored files, and save them in a local Git stash after confirmation.
 
 Cleanup fetches each repository's default branch before checking whether project
 branches are merged, including squash merges verified through GitHub PRs.
@@ -277,6 +340,8 @@ cleanup cannot finish. It reports discovered blockers and the removal scope,
 then always requires interactive confirmation, even when no warnings were found.
 Declining or running without an interactive terminal leaves the project in place.
 `--force --dry-run` reports the plan and warnings without confirmation or cleanup.
+Force cleanup works without assigning a slot, including when abandonment of a
+paused project is interrupted. It does not close pull requests.
 
 Force cleanup attempts tip preservation, coordination archival and resource
 removal independently. Missing source repositories, broken worktree metadata,
@@ -287,10 +352,10 @@ on disk or in Git; warnings identify those leftovers and preservation failures.
 Busy source repositories are skipped instead of waiting for another project's lock.
 Shared artifact directories are retained even if coordination archival fails.
 
-The required outcome is a reusable slot: its coordinator must still belong to the
-framework, be clean on the idle slot branch, and have no project links or manifest
-conflicts; its active registry record must be released. Failure to accomplish
-that safely remains an error. Force cleanup does not delete primary checkouts,
+The required outcome is to release the project's registry record. If it occupies a
+slot, the slot must belong to the framework, be clean on its idle branch, and have
+no project links or manifest conflicts. Failure to accomplish that safely remains
+an error. Force cleanup does not delete primary checkouts,
 other projects' resources or symlink targets. It does not grant permission to
 modify a coordinator belonging to another repository.
 
@@ -308,8 +373,9 @@ resuming `baton abandon`. Ordinary cleanup continues to resume pending abandonme
 
 ## Abandoning a project
 
-Run `baton abandon [PROJECT]` after joining all workers, reviews and services.
-Run the retrospective first to preserve relevant notes, as for regular cleanup.
+After the retrospective and final handoffs, exit the owner session as for
+[regular cleanup](#notes-and-cleanup), then run `baton abandon --selector PROJECT`
+from your terminal. Abandonment has no dry run.
 Baton inspects local work and discovers every open GitHub PR for recorded branches,
 including retired members and exact pre-rename branch names recorded in this
 project UUID's coordinator manifests. Naming the first member can also rename its
@@ -326,9 +392,10 @@ unmerged work and cleanup warnings. `Abandon this project? [y/N]` requires an
 interactive terminal and explicit `y` or `yes`; no, empty input and EOF cancel.
 After approval Baton closes the listed PRs without comments or remote branch deletion,
 then runs ordinary cleanup, which for a project with an artifacts branch publishes
-and merges that branch's pull request (the summary says so). Creating a project in
-an occupied slot runs the same cleanup on the slot's project, and its prompt says
-so too. Dirty files, ignored notes and unmerged work can require
+and merges that branch's pull request (the summary says so). Creating a project
+in an occupied slot also requires exiting its managed owner first and prompts
+before cleaning up the slot's existing project.
+Dirty files, ignored notes and unmerged work can require
 a second cleanup confirmation; archive refs and coordination safeguards still apply.
 
 PR closures can succeed even if later closure or cleanup fails. Resume with the
