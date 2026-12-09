@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import http.client
 import json
@@ -430,6 +431,58 @@ class WebTest(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 5)
         self.assertEqual([(pulls.repo, pulls.unavailable) for pulls in result],
                          [("first", "lookup failed"), ("second", "lookup time budget exhausted")])
+
+    def test_branch_lookups_run_four_at_a_time_and_keep_partial_results_in_order(self) -> None:
+        tools = self.root / "tools"
+        tools.mkdir()
+        started = self.root / "started"
+        started.mkdir()
+        ready = self.root / "release"
+        gh = tools / "gh"
+        gh.write_text('#!/bin/sh\n'
+                      f'touch "{started}/$6"\n'
+                      f'while [ ! -e "{ready}" ]; do sleep 0.02; done\n'
+                      '[ "$6" != first ] || exit 1\n'
+                      'printf "%s\\n" "[]"\n')
+        gh.chmod(0o755)
+        branches = ["first", "second", "third", "fourth", "fifth", "sixth"]
+        repo = {"id": "alpha", "source": str(self.repos / "alpha"), "branch": branches[0],
+                "members": [{"branch": name, "retirement_state": "retired"} for name in branches[1:]]}
+        with patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}):
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                lookup = executor.submit(prs.lookup, {"repos": [repo]}, call_timeout=10, total_budget=15)
+                try:
+                    deadline = time.monotonic() + 8
+                    while len(list(started.iterdir())) < 4 and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertEqual({path.name for path in started.iterdir()}, set(branches[:4]))
+                finally:
+                    ready.touch()
+                pulls, = lookup.result()
+        self.assertEqual(pulls.unavailable, "lookup failed")
+        self.assertEqual(list(pulls.branches), branches[1:])
+        self.assertEqual({path.name for path in started.iterdir()}, set(branches))
+
+    def test_queued_branch_lookups_do_not_start_after_the_total_budget(self) -> None:
+        tools = self.root / "tools"
+        tools.mkdir()
+        started = self.root / "started"
+        started.mkdir()
+        gh = tools / "gh"
+        gh.write_text(f'#!/bin/sh\ntouch "{started}/$6"\nexec sleep 30\n')
+        gh.chmod(0o755)
+        branches = [f"branch-{index}" for index in range(6)]
+        repo = {"id": "alpha", "source": str(self.repos / "alpha"), "branch": branches[0],
+                "members": [{"branch": name} for name in branches[1:]]}
+        with patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}):
+            start = time.monotonic()
+            pulls, = prs.lookup({"repos": [repo]}, call_timeout=5, total_budget=1)
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertEqual(pulls.unavailable, "lookup failed")
+        self.assertEqual(pulls.branches, {})
+        attempted = {path.name for path in started.iterdir()}
+        self.assertTrue(attempted)
+        self.assertLessEqual(attempted, set(branches[:4]))
 
     def test_stopping_reaps_in_flight_lookups(self) -> None:
         self.addCleanup(setattr, prs, "_closing", False)
