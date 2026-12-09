@@ -351,8 +351,8 @@ class ManagerCore:
                     f"- Coordinator slots: `{self.slots}/p1` through `p10`.\n"
                     f"- Code worktrees: `{self.worktrees}/<repo>/<project>`.\n"
                     "- Idle slots use branches p1 through p10. Active slots use "
-                    "<project>, containing a project.json manifest and ignored "
-                    "repos/ symlinks to participating checkouts.\n"
+                    "<project>, with a project symlink to the stable coordinator. "
+                    "The coordinator contains the manifest and links to participating checkouts.\n"
                     "- Durable operation state and archived manifests live in "
                     "the common Git directory under baton/.\n\n"
                     "Enter a slot and run `baton create <name> --repos <repos...>`. "
@@ -365,12 +365,7 @@ class ManagerCore:
                 )
                 git(self.repo, "add", "README.md")
                 git(self.repo, "commit", "-m", "Initialize local project coordinator")
-            exclude = common_dir(self.repo) / "info" / "exclude"
-            exclude.parent.mkdir(exist_ok=True)
-            content = exclude.read_text() if exclude.exists() else ""
-            if "/repos/" not in content.splitlines():
-                with exclude.open("a") as handle:
-                    handle.write("\n/repos/\n")
+            self.ensure_coordinator_excludes()
             self.initialize_artifacts()
             self.slots.mkdir(parents=True, exist_ok=True)
             self.worktrees.mkdir(parents=True, exist_ok=True)
@@ -385,6 +380,15 @@ class ManagerCore:
                 else:
                     git(self.repo, "worktree", "add", "-b", slot, str(path), "main")
             print(f"Initialized {self.repo} with slots {SLOT_NAMES[0]} through {SLOT_NAMES[-1]} at {self.slots}")
+
+    def ensure_coordinator_excludes(self) -> None:
+        exclude = common_dir(self.repo) / "info" / "exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        rules = exclude.read_text().splitlines() if exclude.exists() else []
+        missing = [rule for rule in ("/repos/", "/project") if rule not in rules]
+        if missing:
+            with exclude.open("a") as handle:
+                handle.write("\n" + "\n".join(missing) + "\n")
 
     def current_slot(self, selector: str | None = None) -> str:
         if selector is not None:
@@ -555,7 +559,7 @@ class ManagerCore:
 
     def check_coordinator_branch_available(self, name: str) -> None:
         key = name.casefold()
-        if key in ("main", *SLOT_NAMES):
+        if key in ("main", "baton-coordinator", *SLOT_NAMES):
             raise ProjectError(f"Coordinator branch name is reserved: {name}")
         git(self.repo, "check-ref-format", "--branch", name)
         for existing in git(self.repo, "for-each-ref", "--format=%(refname:strip=2)", "refs/heads").splitlines():
@@ -573,9 +577,20 @@ class ManagerCore:
         expected = project["slot"] if idle else project["branch"]
         if branch(path) != expected:
             raise ProjectError(f"Expected branch {expected} at {path}")
-        if not allow_dirty and git(path, "status", "--porcelain", "--untracked-files=all"):
+        if not allow_dirty and git(path, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all"):
             raise ProjectError(f"Coordinator has uncommitted files: {path}")
         return path
+
+    @staticmethod
+    def owned_coordinator_links(project: dict[str, Any], directory: Path) -> list[Path]:
+        if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
+            raise ProjectError(f"Unexpected coordinator repos directory: {directory}")
+        links = list(directory.iterdir()) if directory.is_dir() else []
+        known = managed_links(project)
+        for link in links:
+            if not link.is_symlink() or link.readlink() != known.get(link.name):
+                raise ProjectError(f"Unmanaged entry in coordinator: {link}")
+        return links
 
     def validate_repo(self, repo: dict[str, Any]) -> None:
         source, path = Path(repo["source"]), Path(repo["path"])

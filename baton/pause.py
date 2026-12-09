@@ -8,7 +8,6 @@ from typing import Any, Iterator
 from .core import ManagerCore
 from .errors import ProjectError
 from .gitutil import branch, common_dir, file_lock, git, worktree_on_branch, write_json
-from .manifest import managed_links
 
 
 class PauseMixin(ManagerCore):
@@ -34,16 +33,24 @@ class PauseMixin(ManagerCore):
             raise ProjectError("Exit the owner session and stop its workers, then retry with --confirm-stopped.")
         with self.owner_run_lock(project):
             slot = project["slot"]
-            project["state"] = "pausing"
-            if not project.get("stable_coordinator") and "pending_pause" not in project:
-                project["pending_pause"] = {"tip": git(self.check_coordinator(project), "rev-parse", "HEAD")}
-            self.save()
-            if project.get("stable_coordinator"):
+            stable = project.get("stable_coordinator")
+            if stable:
                 self.check_coordinator(project)
+                self.validate_display_slot(project)
+            else:
+                legacy, tip, migrated = self.check_legacy_migration(project)
+            if project["state"] == "active":
+                project["state"] = "pausing"
+                if not stable:
+                    project["pending_pause"] = {"tip": tip}
+                self.save()
+            if stable:
                 self.release_display_slot(project)
+                self.remove_display_ref(project)
+                project.pop("display_base", None)
                 paused = project
             else:
-                paused = self.migrate_coordinator(project)
+                paused = self.migrate_coordinator(project, legacy, tip, migrated)
             paused.update(slot=None, state="paused", last_slot=slot, paused_at=datetime.now(timezone.utc).isoformat())
             paused.pop("pending_pause", None)
             with self.global_lock():
@@ -54,54 +61,84 @@ class PauseMixin(ManagerCore):
                 self.state["projects"][paused["uuid"]] = paused
             print(f"Paused {paused['name']}. Slot {slot} is ready for another project.")
 
-    def migrate_coordinator(self, project: dict[str, Any]) -> dict[str, Any]:
-        slot = project["slot"]
+    def check_legacy_migration(self, project: dict[str, Any]) -> tuple[Path, str, dict[str, Any]]:
+        slot, old_branch = project["slot"], project["branch"]
         legacy = self.slots / slot
-        tip = project["pending_pause"]["tip"]
-        old_branch = project["branch"]
+        current = branch(legacy)
+        pending = project.get("pending_pause")
+        if (current != old_branch and not (pending and current == slot)
+                or not worktree_on_branch(legacy, common_dir(self.repo), current)):
+            raise ProjectError(f"Unexpected worktree or branch in slot {slot}; restore it before retrying pause.")
+        self.check_coordinator(project, idle=current == slot)
+        self.check_idle_display_branch(slot)
+        tip = pending["tip"] if pending else git(legacy, "rev-parse", "HEAD")
+        old_ref = f"refs/heads/{old_branch}"
+        recorded = git(self.repo, "rev-parse", "--verify", old_ref, check=False)
+        if recorded != tip and (recorded or current == old_branch):
+            raise ProjectError("Legacy coordinator tip changed; restore the recorded tip before retrying pause.")
+        if current == slot and f"branch {old_ref}" in git(self.repo, "worktree", "list", "--porcelain").splitlines():
+            raise ProjectError(f"Legacy coordinator branch {old_branch} is checked out elsewhere.")
+
+        links = legacy / "repos"
+        self.owned_coordinator_links(project, links)
+        if git(legacy, "ls-files", "--", "repos"):
+            raise ProjectError(f"Tracked files in {links}; preserve them before migrating.")
+        ignored = git(legacy, "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--",
+                      ".", ":(exclude)repos")
+        if ignored:
+            raise ProjectError(f"Preserve ignored files in {legacy} before migrating: "
+                               + ", ".join(repr(path) for path in ignored.rstrip("\0").split("\0")))
+
         migrated = dict(project, stable_coordinator=True, branch="baton-coordinator/" + project["uuid"])
         coordinator = self.coordinator_path(migrated)
-        if branch(legacy) not in (old_branch, slot):
-            raise ProjectError(f"Unexpected branch in slot {slot}; restore it before rerunning pause.")
-        if branch(legacy) == old_branch:
-            self.check_coordinator(project)
-            if git(legacy, "rev-parse", "HEAD") != tip:
-                raise ProjectError("Legacy coordinator tip changed; restore the recorded tip before resuming pause.")
-        else:
-            self.check_coordinator(project, idle=True)
+        self.check_stable_destination(coordinator)
+        internal = migrated["branch"]
+        if any(ref.casefold() == "baton-coordinator"
+               for ref in git(self.repo, "for-each-ref", "--format=%(refname:strip=2)", "refs/heads").splitlines()):
+            raise ProjectError("A local branch named baton-coordinator blocks migration; rename it before pausing.")
+        prepared_tip = git(self.repo, "rev-parse", "--verify", f"refs/heads/{internal}", check=False)
+        if prepared_tip and (not pending or prepared_tip != tip):
+            raise ProjectError(f"Unexpected stable coordinator branch {internal}.")
+        if coordinator.exists():
+            if not pending or not prepared_tip:
+                raise ProjectError(f"Stable coordinator destination already exists: {coordinator}")
+            self.check_coordinator(migrated)
+        return legacy, tip, migrated
 
+    def migrate_coordinator(self, project: dict[str, Any], legacy: Path, tip: str,
+                            migrated: dict[str, Any]) -> dict[str, Any]:
+        coordinator = self.coordinator_path(migrated)
         self.ensure_stable_coordinator(migrated, tip)
         self.check_coordinator(migrated)
         if git(coordinator, "rev-parse", "HEAD") != tip:
             raise ProjectError("Prepared coordinator tip changed before migration.")
-
         self.reconcile_coordinator_links(migrated, coordinator)
 
-        # Only the old slot's known links may be removed. The participating worktrees stay in place.
+        # Leave the code worktrees in place, removing only the old coordinator's links.
         links = legacy / "repos"
-        expected = managed_links(project)
-        if links.is_symlink() or (links.exists() and not links.is_dir()):
-            raise ProjectError(f"Unexpected repos directory in {legacy}")
+        for link in self.owned_coordinator_links(project, links):
+            link.unlink()
         if links.is_dir():
-            actual = list(links.iterdir())
-            if any(not link.is_symlink() or expected.get(link.name) != link.readlink() for link in actual):
-                raise ProjectError(f"Unexpected managed link in {links}")
-            for link in actual:
-                link.unlink()
             links.rmdir()
-        if branch(legacy) != slot:
-            git(legacy, "switch", slot)
-        if git(self.repo, "rev-parse", "--verify", f"refs/heads/{old_branch}", check=False):
-            git(self.repo, "update-ref", "-d", f"refs/heads/{old_branch}", tip)
+        if branch(legacy) != project["slot"]:
+            git(legacy, "switch", "--no-overwrite-ignore", project["slot"])
+        old_ref = f"refs/heads/{project['branch']}"
+        if git(self.repo, "rev-parse", "--verify", old_ref, check=False):
+            git(self.repo, "update-ref", "-d", old_ref, tip)
         if project.get("owner"):
             migrated["previous_owner_coordinator"] = str(legacy)
         print(f"Migrated {project['name']} to stable coordinator {coordinator}.")
         return migrated
 
+    @staticmethod
+    def check_stable_destination(coordinator: Path) -> None:
+        if (coordinator.is_symlink() or coordinator.parent.is_symlink()
+                or (coordinator.parent.exists() and not coordinator.parent.is_dir())):
+            raise ProjectError(f"Unsafe stable coordinator destination: {coordinator}")
+
     def ensure_stable_coordinator(self, project: dict[str, Any], tip: str) -> None:
         coordinator = self.coordinator_path(project)
-        if coordinator.is_symlink() or coordinator.parent.is_symlink():
-            raise ProjectError(f"Unsafe stable coordinator destination: {coordinator}")
+        self.check_stable_destination(coordinator)
         if not coordinator.exists():
             coordinator.parent.mkdir(exist_ok=True)
             internal = project["branch"]
@@ -125,8 +162,7 @@ class PauseMixin(ManagerCore):
             if assigned is not None and not retry:
                 raise ProjectError(f"Slot {slot} is occupied by {assigned['name']}; choose a free slot.")
             if not retry:
-                idle = {"slot": slot, "branch": slot}
-                self.check_coordinator(idle, idle=True)
+                self.check_idle_display_slot(slot)
                 del self.state["projects"][identifier]
                 project.update(slot=slot, state="resuming", display_base=git(self.slots / slot, "rev-parse", "HEAD"))
                 self.state["projects"][slot] = project
@@ -134,83 +170,81 @@ class PauseMixin(ManagerCore):
             self.attach_display_slot(project)
             self.reconcile_coordinator(project)
 
+    def check_idle_display_branch(self, slot: str) -> None:
+        ref = f"refs/heads/{slot}"
+        if git(self.repo, "ls-tree", "--name-only", ref, "--", "project", "project.json", "repos"):
+            raise ProjectError(f"Idle branch for {slot} contains project files; refusing to reuse it.")
+
+    def check_idle_display_slot(self, slot: str) -> None:
+        self.validate_display_slot({"slot": slot, "name": slot})
+
     def attach_display_slot(self, project: dict[str, Any]) -> None:
         slot, display = project["slot"], project["name"]
-        anchor = self.slots / slot
         target = self.check_coordinator(project, allow_dirty=True)
-        checked_out = branch(anchor)
-        if checked_out not in (slot, display):
-            raise ProjectError(f"Slot {slot} changed during reassignment.")
-        if not worktree_on_branch(anchor, common_dir(self.repo), checked_out):
-            raise ProjectError(f"Slot {slot} is not its registered worktree.")
-        display_ref = f"refs/heads/{display}"
-        existing = git(anchor, "rev-parse", "--verify", display_ref, check=False)
+        with self.global_lock():
+            self.ensure_coordinator_excludes()
+        anchor = self.validate_display_slot(project)
+        assert anchor is not None
+        if branch(anchor) == slot:
+            if git(anchor, "rev-parse", "HEAD") != project["display_base"]:
+                raise ProjectError(f"Idle branch for {slot} moved during assignment.")
+            exists = git(self.repo, "rev-parse", "--verify", f"refs/heads/{display}", check=False)
+            args = [] if exists else ["-c"]
+            git(anchor, "switch", "--no-overwrite-ignore", *args, display)
         alias = anchor / "project"
-        if checked_out == slot:
-            self.check_coordinator({"slot": slot, "branch": slot}, idle=True)
-            if alias.exists() or alias.is_symlink():
-                raise ProjectError(f"Unmanaged slot entry: {alias}")
-            if existing:
-                self.verify_display_ref(project, existing)
-                git(anchor, "switch", display)
-            else:
-                git(anchor, "switch", "-c", display)
-        elif existing != project.get("display_base"):
-            self.verify_display_ref(project, existing)
-
-        status = git(anchor, "status", "--porcelain", "--untracked-files=all")
-        if status not in ("", "?? project", "A  project"):
-            raise ProjectError(f"Unexpected local changes in slot {slot}.")
-        if alias.is_symlink():
-            if alias.readlink() != target:
-                raise ProjectError(f"Unmanaged slot alias: {alias}")
-        elif alias.exists():
-            raise ProjectError(f"Unmanaged slot entry: {alias}")
-        else:
+        if not alias.is_symlink():
             alias.symlink_to(target, target_is_directory=True)
-        if git(anchor, "status", "--porcelain", "--untracked-files=all"):
-            git(anchor, "add", "--", "project")
-            git(anchor, "commit", "--only", "-m", f"Display project {display}", "--", "project")
-        tip = git(anchor, "rev-parse", "HEAD")
-        self.verify_display_ref(project, tip)
-        project["display_commit"] = tip
-        self.save()
 
     def verify_display_ref(self, project: dict[str, Any], tip: str) -> None:
-        expected = project.get("display_commit")
-        if expected is not None:
-            if tip != expected:
-                raise ProjectError(f"Display branch for {project['name']} moved; restore its recorded tip.")
-        elif not project.get("display_base") or git(self.repo, "rev-parse", f"{tip}^", check=False) != project["display_base"]:
-            raise ProjectError(f"Display branch for {project['name']} has an unexpected base.")
-        target = str(self.coordinator_path(project))
-        tree = git(self.repo, "ls-tree", tip, "--", "project")
-        if not tree.startswith("120000 blob ") or git(self.repo, "show", f"{tip}:project") != target:
-            raise ProjectError(f"Unexpected display branch for {project['name']}; refusing to change it.")
-        if git(self.repo, "diff-tree", "--no-commit-id", "--name-only", "-r", tip) != "project":
-            raise ProjectError(f"Display branch for {project['name']} contains unexpected changes.")
+        if not project.get("display_base") or tip != project["display_base"]:
+            raise ProjectError(f"Display branch for {project['name']} moved; restore its recorded tip.")
+
+    def validate_display_slot(self, project: dict[str, Any]) -> Path | None:
+        slot, display = project["slot"], project["name"]
+        if slot is None:
+            return None
+        anchor = self.slots / slot
+        current = branch(anchor)
+        if current not in (slot, display) or not worktree_on_branch(anchor, common_dir(self.repo), current):
+            raise ProjectError(f"Slot {slot} is not on its registered display or idle branch.")
+        self.check_idle_display_branch(slot)
+        if display != slot:
+            tip = git(self.repo, "rev-parse", "--verify", f"refs/heads/{display}", check=False)
+            if tip:
+                self.verify_display_ref(project, tip)
+                if current == slot and f"branch refs/heads/{display}" in git(
+                        self.repo, "worktree", "list", "--porcelain").splitlines():
+                    raise ProjectError(f"Display branch {display} is checked out elsewhere.")
+        status = git(anchor, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "--ignored", "-z")
+        records = list(filter(None, status.split("\0")))
+        if any(not record.startswith("!! ") for record in records):
+            raise ProjectError(f"Slot {slot} has uncommitted changes; preserve them before retrying.")
+        alias = anchor / "project"
+        if alias.exists() or alias.is_symlink():
+            if current == slot or not alias.is_symlink() or alias.readlink() != self.coordinator_path(project):
+                raise ProjectError(f"Unmanaged slot entry: {alias}")
+        ignored = [record[3:].rstrip("/") for record in records if record != "!! project"]
+        if current != slot and ignored:
+            incoming = self.changed_paths(anchor, "HEAD", f"refs/heads/{slot}")
+            for local in ignored:
+                if any(local == name or local.startswith(name + "/") or name.startswith(local + "/") for name in incoming):
+                    raise ProjectError(f"Preserve {anchor / local}; it conflicts with files on idle branch {slot}.")
+        return anchor
 
     def release_display_slot(self, project: dict[str, Any]) -> None:
-        slot = project["slot"]
-        if slot is None:
+        anchor = self.validate_display_slot(project)
+        if anchor is None or branch(anchor) == project["slot"]:
             return
-        anchor = self.slots / slot
-        checked_out = branch(anchor)
-        if checked_out == slot:
-            self.check_coordinator({"slot": slot, "branch": slot}, idle=True)
-            return
-        if checked_out != project["name"] or not worktree_on_branch(anchor, common_dir(self.repo), checked_out):
-            raise ProjectError(f"Slot {slot} changed while releasing {project['name']}.")
-        self.verify_display_ref(project, git(anchor, "rev-parse", "HEAD"))
-        if git(anchor, "status", "--porcelain", "--untracked-files=all"):
-            raise ProjectError(f"Slot {slot} has uncommitted changes; preserve them before retrying.")
-        git(anchor, "switch", slot)
+        (anchor / "project").unlink(missing_ok=True)
+        git(anchor, "switch", "--no-overwrite-ignore", project["slot"])
 
     def remove_display_ref(self, project: dict[str, Any]) -> None:
+        if not project.get("display_base"):
+            return
         ref = f"refs/heads/{project['name']}"
         tip = git(self.repo, "rev-parse", "--verify", ref, check=False)
         if tip:
             self.verify_display_ref(project, tip)
-            if any(line == f"branch {ref}" for line in git(self.repo, "worktree", "list", "--porcelain").splitlines()):
+            if f"branch {ref}" in git(self.repo, "worktree", "list", "--porcelain").splitlines():
                 raise ProjectError(f"Display branch {project['name']} is checked out elsewhere.")
             git(self.repo, "update-ref", "-d", ref, tip)

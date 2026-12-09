@@ -51,10 +51,10 @@ class StatusMixin(ManagerCore):
     def resume_command(self, project: dict[str, Any]) -> str | None:
         slot, state = project["slot"], project["state"]
         selector = self.selector_for(project)
-        if project.get("pending_abandon") or state == "abandoning":
-            return shlex.join(["baton", "abandon", project["uuid"]])
         if project.get("force_removing_coordinator"):
             return shlex.join(["baton", "cleanup", "--force", "--selector", project["uuid"]])
+        if project.get("pending_abandon") or state == "abandoning":
+            return shlex.join(["baton", "abandon", project["uuid"]])
         if state == "pausing":
             return shlex.join(["baton", "pause", "--selector", project["uuid"], "--confirm-stopped"])
         if state == "resuming":

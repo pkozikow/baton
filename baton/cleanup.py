@@ -13,7 +13,7 @@ from .errors import ProjectError
 from .artifacts import EVIDENCE_FILES
 from .gitutil import git, common_dir, branch, inside, worktree_on_branch
 from .manifest import (entries, member_name, stack_records, ensure_stack_records, stack_scope,
-                       project_entries, managed_links, stack_worktree, note_directories, artifacts_repository)
+                       project_entries, stack_worktree, note_directories, artifacts_repository)
 from .native import merged_pr, registered_stacks, integrated_stack, native_lock, github_repository
 from .force_cleanup import ForceCleanupMixin
 
@@ -108,17 +108,23 @@ class CleanupMixin(ForceCleanupMixin):
         if not self.stable_coordinator_removed(project, coordinator):
             self.check_coordinator(project, idle=parked, allow_dirty=bool(coordinator_status))
         if coordinator_status:
-            if git(coordinator, "status", "--porcelain", "--untracked-files=all") != coordinator_status:
+            if self.cleanup_coordinator_status(project, coordinator) != coordinator_status:
                 raise ProjectError("Coordinator files changed during cleanup checks; retry to confirm the current changes.")
-            # Slots share refs/stash, so find this cleanup's entry by its unique message.
+            # Coordinators share refs/stash, so find this cleanup's entry by its unique message.
             message = f"baton cleanup {project['name']} {project['uuid']}"
-            git(coordinator, "stash", "push", "--include-untracked", "-m", message)
+            ignored = any(line.startswith("!! ") for line in coordinator_status.splitlines())
+            if ignored:
+                git(coordinator, "stash", "push", "--all", "-m", message, "--", ".", ":(exclude)repos")
+            else:
+                git(coordinator, "stash", "push", "--include-untracked", "-m", message)
             stash = next((line.split(" ", 1)[0] for line in git(coordinator, "stash", "list", "--format=%H %gs").splitlines()
                           if line.endswith(": " + message)), None)
             if stash is None:
                 raise ProjectError(f"Cannot find coordinator stash {message!r}; inspect git stash list in {self.repo}.")
             print(f"Preserved coordinator changes in {self.repo}: stash {stash}")
             self.check_coordinator(project, idle=parked)
+            if self.cleanup_coordinator_status(project, coordinator):
+                raise ProjectError("Coordinator files remain after stashing; preserve them before cleanup.")
         project["state"] = "cleaning"
         self.save()
         self.preserve_blackboard(project)
@@ -158,12 +164,11 @@ class CleanupMixin(ForceCleanupMixin):
         removed = self.stable_coordinator_removed(project, coordinator)
         links = coordinator / "repos"
         coordinator_status = ""
+        if stable:
+            self.validate_display_slot(project)
         if not removed:
             self.check_coordinator(project, idle=parked, allow_dirty=True)
-            coordinator_status = git(coordinator, "status", "--porcelain", "--untracked-files=all")
-            if stable and git(coordinator, "ls-files", "--others", "--ignored", "--exclude-standard", "-z",
-                              "--", ".", ":(exclude)repos"):
-                raise ProjectError(f"Stable coordinator {coordinator} contains ignored files; preserve them before cleanup.")
+            coordinator_status = self.cleanup_coordinator_status(project, coordinator)
         failures: list[str] = self.inspect_artifacts_branch(project) if project.get("artifacts_branch") else []
         if coordinator_status:
             failures.append(f"Coordinator has uncommitted files: {coordinator}\n{coordinator_status}\nThese changes will be saved in a local Git stash before cleanup.")
@@ -189,13 +194,7 @@ class CleanupMixin(ForceCleanupMixin):
             worktree_records[repo["id"]] = git(source, "worktree", "list", "--porcelain").split("\n\n")
             if (records or len(entries(repo)) > 1) and repo["id"] not in allowed_repos:
                 proofs[repo["id"]] = integrated_stack(repo, targets[repo["id"]])
-        if links.exists():
-            known = managed_links(project)
-            if not links.is_dir() or links.is_symlink():
-                raise ProjectError("Unexpected coordinator repos directory.")
-            for link in links.iterdir():
-                if link.name not in known or not link.is_symlink() or link.readlink() != known[link.name]:
-                    raise ProjectError(f"Unmanaged entry in coordinator: {link}")
+        self.owned_coordinator_links(project, links)
         for repo in project_entries(project):
             path, source = Path(repo["path"]), Path(repo["source"])
             if repo["step"] == "removed":
@@ -253,6 +252,16 @@ class CleanupMixin(ForceCleanupMixin):
             repo["cleanup_sha"] = sha
         return coordinator, parked, links, failures, dirty_repos, coordinator_status
 
+    def cleanup_coordinator_status(self, project: dict[str, Any], coordinator: Path) -> str:
+        status = git(coordinator, "status", "--porcelain", "--untracked-files=all")
+        if not project.get("stable_coordinator"):
+            return status
+        self.force_coordinator_contents(project, coordinator, stashable=True)
+        # The managed repo links are removed separately and must not enter the stash.
+        ignored = git(coordinator, "ls-files", "--others", "--ignored", "--exclude-standard",
+                      "--", ".", ":(exclude)repos").splitlines()
+        return "\n".join([*status.splitlines(), *("!! " + name for name in ignored)])
+
     def allowed_unmerged(self, project: dict[str, Any], names: list[str]) -> tuple[set[str], set[tuple[str, str]]]:
         """Split --allow-unmerged values into whole repositories and REPO:MEMBER entries ("root" names an unnamed first checkout)."""
         repos: set[str] = set()
@@ -306,9 +315,9 @@ class CleanupMixin(ForceCleanupMixin):
                 git(source, "update-ref", "-d", ref, repo["cleanup_sha"])
             repo["step"] = "removed"
             self.save()
-        if links.exists():
-            for link in links.iterdir():
-                link.unlink()
+        for link in self.owned_coordinator_links(project, links):
+            link.unlink()
+        if links.is_dir():
             links.rmdir()
         if not project.get("removing_coordinator"):
             project["coordinator_sha"] = git(self.repo, "rev-parse", "--verify",
@@ -357,6 +366,8 @@ class CleanupMixin(ForceCleanupMixin):
         self.verify_coordinator_archive(project)
         if not self.stable_coordinator_removed(project, coordinator):
             self.check_coordinator(project)
+            if self.cleanup_coordinator_status(project, coordinator):
+                raise ProjectError(f"Local files appeared in {coordinator}; rerun cleanup to preserve them.")
             if git(coordinator, "rev-parse", "HEAD") != project["coordinator_sha"]:
                 raise ProjectError("Stable coordinator moved after its tip was archived.")
         os.chdir(self.repo)

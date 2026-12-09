@@ -38,8 +38,6 @@ class ForceCleanupMixin(ManagerCore):
 
         project = self.project(selector)
         stable = project.get("stable_coordinator", False)
-        if stable and project["slot"] is None:
-            raise ProjectError("A paused project must be resumed or abandoned.")
         original = copy.deepcopy(project)
         warnings: list[str] = []
 
@@ -48,9 +46,12 @@ class ForceCleanupMixin(ManagerCore):
             print(f"Warning: {message}", file=sys.stderr)
 
         coordinator, current_branch, coordinator_tip = self.force_coordinator(project)
-        print(f"{'Would force clean' if dry_run else 'Force cleanup'} {project['name']} ({project['slot']}):")
+        slot = project["slot"]
+        location = slot or "no slot"
+        print(f"{'Would force clean' if dry_run else 'Force cleanup'} {project['name']} ({location}):")
         if stable:
-            print(f"  Remove stable coordinator {coordinator} and return slot {project['slot']} to its idle branch.")
+            release = f" and return slot {slot} to its idle branch" if slot else ""
+            print(f"  Remove stable coordinator {coordinator}{release}.")
         else:
             print(f"  Reset coordinator {coordinator} to {project['slot']} and release its active registry record.")
         print(f"  Retain shared artifacts and the live board at {self.artifact_directory(project)}.")
@@ -58,7 +59,7 @@ class ForceCleanupMixin(ManagerCore):
         if artifacts_record:
             print(f"  Retain artifacts worktree {artifacts_record['path']} and branch {artifacts_record['branch']}; "
                   "force cleanup opens and merges no pull request.")
-        if project['state'] not in ('active', 'cleaning'):
+        if project['state'] not in ('active', 'paused', 'cleaning'):
             warn(f"Project is {project['state']}; unfinished operations will not be resumed.")
         if any(key.startswith('pending_') and value for key, value in project.items()):
             warn("Pending lifecycle operations will be abandoned locally; PR closures are not completed. No PRs will be closed.")
@@ -192,8 +193,11 @@ class ForceCleanupMixin(ManagerCore):
                 except FORCE_FAILURES as preservation_error:
                     warn(f"Could not preserve the registry record: {preservation_error}")
                 active.unlink(missing_ok=True)
-                self.state['projects'].pop(project['slot'], None)
-        print(f"Slot {project['slot']} is ready for another project.")
+                self.state['projects'].pop(self.project_key(project), None)
+        if slot:
+            print(f"Slot {slot} is ready for another project.")
+        else:
+            print(f"Archived {project['name']}.")
 
     def force_artifacts_merged(self, project: dict[str, Any]) -> bool:
         """Whether everything in the artifacts worktree is in the default branch, as far as the last fetch knows.
@@ -266,71 +270,30 @@ class ForceCleanupMixin(ManagerCore):
         return coordinator, current, git(coordinator, 'rev-parse', 'HEAD')
 
     def force_display_project(self, project: dict[str, Any]) -> dict[str, Any]:
-        """Verify the permanent slot before deleting any project resources."""
-        slot = project['slot']
-        anchor = self.slots / slot
-        current = branch(anchor)
-        if anchor.resolve() != anchor or not worktree_on_branch(anchor, common_dir(self.repo), current):
-            raise ProjectError(f"Slot {slot} is not its registered display worktree.")
-        if git(anchor, 'ls-tree', '--name-only', f"refs/heads/{slot}", '--', 'project', 'project.json', 'repos'):
-            raise ProjectError(f"Idle branch for {slot} contains project files; refusing to reuse it.")
-        alias = anchor / 'project'
-        status = git(anchor, 'status', '--porcelain', '--untracked-files=all')
-        if current == slot and (alias.exists() or alias.is_symlink()):
-            raise ProjectError(f"Unexpected project pointer in idle slot {slot}.")
+        """Resolve the owned display label, including interruptions during rename."""
+        if project['slot'] is None and not project.get('display_base'):
+            return project
         pending = project.get('pending_rename') or {}
         labels = {project['name'], pending.get('old_branch'), pending.get('branch')} - {None}
-        if current != slot and current not in labels:
-            raise ProjectError(f"Unexpected branch {current} at slot {slot}.")
-        display = project
+        displays = []
         for label in sorted(labels):
             tip = git(self.repo, 'rev-parse', '--verify', f"refs/heads/{label}", check=False)
-            if not tip:
-                continue
-            if current not in (slot, label) or display is not project:
-                raise ProjectError(f"Ambiguous project display branches for slot {slot}.")
-            display = dict(project, name=label)
-            if (tip == project.get('display_base') and not project.get('display_commit')
-                    and (project['state'] in ('creating', 'resuming') or project.get('force_removing_coordinator'))):
-                target = self.coordinator_path(project)
-                if alias.is_symlink():
-                    if alias.readlink() != target:
-                        raise ProjectError(f"Unexpected project pointer in slot {slot}.")
-                elif alias.exists():
-                    raise ProjectError(f"Unexpected project entry in slot {slot}.")
-                if status == 'A  project' and (not git(anchor, 'ls-files', '--stage', '--', 'project').startswith('120000 ')
-                                                 or git(anchor, 'show', ':project') != str(target)):
-                    raise ProjectError(f"Unexpected staged project pointer in slot {slot}.")
-                if status in ('', '?? project', 'A  project'):
-                    display['_force_partial_display'] = True
-                    return display
-            self.verify_display_ref(display, tip)
-        if status:
-            raise ProjectError(f"Slot {slot} has uncommitted files; preserve them before force cleanup.")
+            if tip:
+                display = dict(project, name=label)
+                self.verify_display_ref(display, tip)
+                displays.append(display)
+        if len(displays) > 1:
+            raise ProjectError(f"Ambiguous project display branches for {project['name']}.")
+        display = displays[0] if displays else project
+        self.validate_display_slot(display)
         return display
 
-    def force_release_display(self, display: dict[str, Any], warn: Callable[[str], None]) -> None:
-        if display.pop('_force_partial_display', False):
-            anchor = self.slots / display['slot']
-            if branch(anchor) == display['name']:
-                git(anchor, 'reset', 'HEAD', '--', 'project')
-                alias = anchor / 'project'
-                if alias.is_symlink() and alias.readlink() == self.coordinator_path(display):
-                    alias.unlink()
-                if git(anchor, 'status', '--porcelain', '--untracked-files=all'):
-                    raise ProjectError(f"Slot {display['slot']} changed while releasing its project pointer.")
-                git(anchor, 'switch', display['slot'])
-            ref = f"refs/heads/{display['name']}"
-            if any(line == f"branch {ref}" for line in git(self.repo, 'worktree', 'list', '--porcelain').splitlines()):
-                warn(f"Retained display branch {display['name']}: it is checked out elsewhere.")
-                return
-            git(self.repo, 'update-ref', '-d', ref, display['display_base'])
-            return
-        self.release_display_slot(display)
+    def force_release_display(self, project: dict[str, Any], warn: Callable[[str], None]) -> None:
+        self.release_display_slot(project)
         try:
-            self.remove_display_ref(display)
+            self.remove_display_ref(project)
         except FORCE_FAILURES as error:
-            warn(f"Retained display branch {display['name']}: {error}")
+            warn(f"Retained display branch {project['name']}: {error}")
 
     def force_missing_coordinator_tip(self, project: dict[str, Any]) -> str:
         """Recognize a coordinator not yet created, or removed after its tip was recorded."""
@@ -400,7 +363,7 @@ class ForceCleanupMixin(ManagerCore):
                     protected.append(self.coordinator_path(record))
         return protected
 
-    def force_coordinator_contents(self, project: dict[str, Any], coordinator: Path) -> None:
+    def force_coordinator_contents(self, project: dict[str, Any], coordinator: Path, *, stashable: bool = False) -> None:
         def unreadable(error: OSError) -> None:
             raise ProjectError(f"Cannot inspect coordinator contents for safe reuse: {error}")
 
@@ -410,6 +373,11 @@ class ForceCleanupMixin(ManagerCore):
         for directory, dirs, files in os.walk(coordinator, followlinks=False, onerror=unreadable):
             if Path(directory) != coordinator and nested_repository(Path(directory), dirs, files):
                 raise ProjectError(f"Cannot safely reuse coordinator containing a foreign repository: {directory}")
+            if stashable:
+                for name in files:
+                    path = Path(directory) / name
+                    if not path.is_symlink() and not path.is_file():
+                        raise ProjectError(f"Git cannot preserve this coordinator file in a stash: {path}")
             dirs[:] = [name for name in dirs if name != '.git' and not (Path(directory) / name).is_symlink()]
 
     def force_worktree_identity(self, project: dict[str, Any], entry: dict[str, Any]) -> None:

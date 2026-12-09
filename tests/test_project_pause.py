@@ -89,6 +89,82 @@ class ProjectPauseTest(unittest.TestCase):
     def snapshot_from(self, cwd: Path) -> dict:
         return json.loads(self.cli("status", "--json", cwd=cwd).stdout)
 
+    def assert_pause_preflight_left_project_untouched(self) -> str:
+        registry = fixtures.state_file(self.projects)
+        original = registry.read_bytes()
+        worktrees = self.git(self.projects, "worktree", "list", "--porcelain")
+        branches = self.git(self.projects, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads")
+        coordinator = self.coordinator("p3")
+        manifest = (coordinator / "project.json").read_bytes()
+        result = self.cli("pause", "--selector", "p3", "--confirm-stopped", ok=False)
+        self.assertEqual(registry.read_bytes(), original)
+        self.assertEqual(self.git(self.projects, "worktree", "list", "--porcelain"), worktrees)
+        self.assertEqual(self.git(self.projects, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"), branches)
+        self.assertEqual((coordinator / "project.json").read_bytes(), manifest)
+        self.assertEqual(self.snapshot("p3")["state"], "active")
+        return result.stderr
+
+    def test_pause_preflight_leaves_dirty_stable_coordinator_active(self) -> None:
+        self.make_owned_project()
+        coordinator = self.coordinator("p3")
+        manifest = coordinator / "project.json"
+        dirty_manifest = manifest.read_bytes() + b"\n"
+        manifest.write_bytes(dirty_manifest)
+        error = self.assert_pause_preflight_left_project_untouched()
+        self.assertIn("uncommitted", error)
+        self.assertEqual(manifest.read_bytes(), dirty_manifest)
+        self.assertEqual((self.slots / "p3" / "project").readlink(), coordinator)
+
+    def test_pause_preflight_preserves_stray_file_in_occupied_display_slot(self) -> None:
+        self.make_owned_project()
+        coordinator = self.coordinator("p3")
+        slot = self.slots / "p3"
+        stray = slot / "slot-local-note.txt"
+        stray.write_text("Keep this note.\n")
+        self.assert_pause_preflight_left_project_untouched()
+        self.assertEqual(stray.read_text(), "Keep this note.\n")
+        self.assertEqual((slot / "project").readlink(), coordinator)
+
+    def test_pause_preflight_preserves_ignored_file_that_collides_with_idle_branch(self) -> None:
+        self.make_owned_project()
+        idle = self.root / "idle-checkout"
+        self.git(self.projects, "worktree", "add", str(idle), "p3")
+        (idle / "slot-cache.txt").write_text("Idle branch contents\n")
+        self.git(idle, "add", "slot-cache.txt")
+        self.git(idle, "commit", "-m", "Record idle fixture")
+        self.git(self.projects, "worktree", "remove", str(idle))
+        with (self.projects / ".git" / "info" / "exclude").open("a") as exclude:
+            exclude.write("\n/slot-cache.txt\n")
+        local = self.slots / "p3" / "slot-cache.txt"
+        local.write_text("Keep local contents\n")
+
+        self.assertIn("slot-cache.txt", self.assert_pause_preflight_left_project_untouched())
+        self.assertEqual(local.read_text(), "Keep local contents\n")
+
+    def test_pause_preflight_refuses_legacy_repos_entries_before_migration(self) -> None:
+        identifier, _session = self.make_owned_project(legacy=True)
+        coordinator = self.coordinator("p3")
+        stray = coordinator / "repos" / "unexpected.txt"
+        stray.write_text("Unmanaged coordinator data.\n")
+        self.assertEqual(self.git(coordinator, "status", "--porcelain"), "")
+        self.assert_pause_preflight_left_project_untouched()
+        self.assertFalse((self.slots / "coordinators" / identifier).exists())
+        self.assertEqual(stray.read_text(), "Unmanaged coordinator data.\n")
+        self.assertTrue((coordinator / "repos" / "alpha").is_symlink())
+
+    def test_pause_preflight_refuses_ignored_legacy_files_before_migration(self) -> None:
+        identifier, _session = self.make_owned_project(legacy=True)
+        coordinator = self.coordinator("p3")
+        ignored = coordinator / "operator-note.txt"
+        with (self.projects / ".git" / "info" / "exclude").open("a") as exclude:
+            exclude.write("\n/operator-note.txt\n")
+        ignored.write_text("Keep this ignored note with its project.\n")
+        self.assertEqual(self.git(coordinator, "status", "--porcelain"), "")
+        error = self.assert_pause_preflight_left_project_untouched()
+        self.assertIn("ignored", error)
+        self.assertFalse((self.slots / "coordinators" / identifier).exists())
+        self.assertEqual(ignored.read_text(), "Keep this ignored note with its project.\n")
+
     def test_interrupted_resume_keeps_slot_reserved_and_can_retry(self) -> None:
         identifier, _session = self.make_owned_project(legacy=True)
         self.cli("pause", "--selector", "p3", "--confirm-stopped")

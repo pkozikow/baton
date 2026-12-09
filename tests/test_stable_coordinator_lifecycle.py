@@ -62,16 +62,13 @@ class StableCoordinatorLifecycleTest(unittest.TestCase):
         recovery = Path(archive["force_coordinator_recovery"])
         self.assertEqual((recovery / "private-note.txt").read_text(), "Recover this note.\n")
 
-    def test_force_cleanup_removes_a_staged_display_pointer_from_interrupted_creation(self) -> None:
+    def test_force_cleanup_releases_a_display_branch_from_interrupted_creation(self) -> None:
         anchor, coordinator, status = self.start_project()
         registry = fixtures.state_file(self.projects)
         project = json.loads(registry.read_text())
-        project.update(state="creating", display_base=self.git(anchor, "rev-parse", "HEAD^"))
-        project.pop("display_commit")
+        project["state"] = "creating"
         registry.write_text(json.dumps(project))
-        self.git(anchor, "reset", "--hard", project["display_base"])
-        (anchor / "project").symlink_to(coordinator)
-        self.git(anchor, "add", "project")
+        (anchor / "project").unlink()
 
         self.force()
         self.assertEqual(self.git(anchor, "branch", "--show-current"), "p3")
@@ -79,3 +76,27 @@ class StableCoordinatorLifecycleTest(unittest.TestCase):
         self.assertFalse((anchor / "project").is_symlink())
         self.assertFalse(coordinator.exists())
         self.assertEqual(fixtures.read_state(self.projects)["archive"][-1]["uuid"], status["uuid"])
+
+    def test_display_branch_uses_idle_tip_and_ignores_project_link(self) -> None:
+        anchor, coordinator, status = self.start_project()
+        self.assertEqual(self.git(anchor, "rev-parse", "HEAD"), self.git(anchor, "rev-parse", "p3"))
+        self.assertEqual(self.git(anchor, "ls-files", "--", "project"), "")
+        self.assertEqual(self.git(anchor, "check-ignore", "project"), "project")
+
+        self.cli("pause", "--selector", "p3", "--confirm-stopped")
+        self.assertNotIn("example", self.git(self.projects, "branch", "--list"))
+        self.ensure_slot("p4")
+        other = self.slots / "p4"
+        self.git(other, "commit", "--allow-empty", "-m", "Different idle tip")
+        self.cli("resume", "--selector", status["uuid"], "--slot", "p4")
+        self.assertEqual(self.git(other, "rev-parse", "HEAD"), self.git(other, "rev-parse", "p4"))
+        self.assertEqual((other / "project").readlink(), coordinator)
+
+    def test_create_reserves_internal_coordinator_branch_namespace(self) -> None:
+        self.make_repo("alpha")
+        self.ensure_slot("p3")
+        result = self.cli("create", "baton-coordinator", "--repos", "alpha", "--selector", "p3", ok=False)
+        self.assertIn("Coordinator branch name is reserved: baton-coordinator", result.stderr)
+        self.assertEqual(fixtures.read_state(self.projects)["projects"], {})
+        self.assertEqual(self.git(self.slots / "p3", "branch", "--show-current"), "p3")
+        self.assertFalse((self.slots / "coordinators").exists())

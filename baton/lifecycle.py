@@ -98,7 +98,10 @@ class LifecycleMixin(ManagerCore):
             print(f"Clean up {existing['name']} and create {name} instead? [y/N] ", end="", file=sys.stderr, flush=True)
             if sys.stdin.readline().strip().lower() not in ("y", "yes"):
                 raise ProjectError("Replacement cancelled; existing project unchanged.")
-        self.check_coordinator(existing or project, idle=existing is None, allow_dirty=existing is not None)
+        if existing is None:
+            self.check_idle_display_slot(slot)
+        else:
+            self.check_coordinator(existing, allow_dirty=True)
         project["repos"] = self.prepare(repos, project, replacing=existing)
         if record:
             with self.repo_lock(artifacts_repository(record)):
@@ -112,7 +115,7 @@ class LifecycleMixin(ManagerCore):
             os.chdir(self.slots / slot)
             with self.owner_run_lock(existing):
                 self.cleanup(slot, dry_run=False, allow_unmerged=[])
-            self.check_coordinator(project, idle=True)
+            self.check_idle_display_slot(slot)
         project["coordinator_base"] = project["display_base"] = git(self.slots / slot, "rev-parse", "HEAD")
         self.state["projects"][slot] = project
         self.save()
@@ -248,7 +251,7 @@ class LifecycleMixin(ManagerCore):
         self.reconcile_coordinator_links(project, coordinator, previous_links)
         manifest = {k: v for k, v in project.items() if k not in ("state", "requested", "pending_add", "pending_manifest", "pending_rename", "pending_member", "pending_retirement", "pending_abandon", "pending_follow_up_context")}
         if project.get("stable_coordinator"):
-            for key in ("slot", "last_slot", "paused_at", "display_base", "display_commit", "coordinator_base"):
+            for key in ("slot", "last_slot", "paused_at", "display_base", "coordinator_base"):
                 manifest.pop(key, None)
         project["pending_manifest"] = json.dumps(manifest, indent=2) + "\n"
         self.save()
@@ -259,7 +262,6 @@ class LifecycleMixin(ManagerCore):
             git(coordinator, "commit", "--only", "project.json", "-m", message)
         project["state"] = ("renaming" if project.get("pending_rename") else "branching" if project.get("pending_member")
                             else "retiring" if project.get("pending_retirement") else "active")
-        project.pop("display_base", None)
         project.pop("coordinator_base", None)
         project.pop("pending_add", None)
         project.pop("pending_manifest", None)

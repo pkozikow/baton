@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 from .errors import ProjectError
-from .gitutil import git, common_dir, branch, inside, worktree_on_branch
+from .gitutil import git, common_dir, branch, inside
 from .manifest import entries, member_name, stack_records, entry_claims, project_code_branch
 from .native import registered_stacks
 from .core import ManagerCore
@@ -69,11 +69,7 @@ class RenameMixin(ManagerCore):
             raise ProjectError("Coordinator identity or branch changed during rename.")
         if stable:
             self.check_coordinator(project, allow_dirty=True)
-            if not worktree_on_branch(branch_path, common_dir(self.repo), coordinator_branch):
-                raise ProjectError(f"Slot {project['slot']} is not its registered display worktree.")
-            self.verify_display_ref(project, git(branch_path, "rev-parse", "HEAD"))
-            if git(branch_path, "status", "--porcelain", "--untracked-files=all"):
-                raise ProjectError(f"Slot {project['slot']} has uncommitted changes; preserve them before renaming.")
+            self.validate_display_slot(dict(project, name=coordinator_branch))
         if coordinator_branch == old_branch:
             self.check_coordinator_branch_available(new_branch)
         links = coordinator / "repos"

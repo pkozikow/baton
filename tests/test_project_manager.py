@@ -198,13 +198,14 @@ class ProjectManagerTest(unittest.TestCase):
         internal = project["branch"]
         tip = self.git(coordinator, "rev-parse", "HEAD")
         display = self.git(anchor, "rev-parse", "HEAD")
+        (anchor / "project").unlink()
         self.git(anchor, "switch", slot)
         self.git(self.projects, "update-ref", f"refs/heads/{name}", tip, display)
         self.git(anchor, "switch", name)
         (coordinator / "repos").rename(anchor / "repos")
         self.git(self.projects, "worktree", "remove", str(coordinator))
         self.git(self.projects, "update-ref", "-d", f"refs/heads/{internal}", tip)
-        for key in ("stable_coordinator", "display_base", "display_commit"):
+        for key in ("stable_coordinator", "display_base"):
             project.pop(key, None)
         project["branch"] = name
         manifest = json.loads((anchor / "project.json").read_text())

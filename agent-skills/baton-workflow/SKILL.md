@@ -15,8 +15,9 @@ merge action. Implementing or approving a plan that calls for a merge does not
 grant merge approval. The one exception: when the user has turned on
 `dedicated_artifacts_branch`, Baton itself merges the artifacts-repository PRs it
 opens (the project artifacts PR during cleanup or abandonment, and shared-checkout
-publication PRs) after checking their content. Agents still run cleanup only on
-user request and never run `gh pr merge` themselves, for those PRs or any other.
+publication PRs) after checking their content. Whole-project cleanup still requires
+a user request and follows the [lifecycle handoff](references/branches-lifecycle.md#whole-project-cleanup).
+Agents never run `gh pr merge` themselves, for those PRs or any other.
 
 Terms used throughout:
 
