@@ -1,5 +1,6 @@
 """Pull request state for the web UI, looked up with `gh` under per-call and total time budgets."""
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import json
 import os
@@ -13,6 +14,7 @@ from typing import Any
 from ..manifest import entries
 from ..native import github_repository_for_remote
 
+LOOKUP_WORKERS = 8
 CALL_TIMEOUT = 5.0
 TOTAL_BUDGET = 15.0
 REAP_TIMEOUT = 5.0
@@ -84,46 +86,61 @@ def _pull_requests(output: str) -> list[dict[str, Any]]:
     return data
 
 
+def _lookup_branch(source: Path, repository: str, branch: str, call_timeout: float,
+                   deadline: float) -> list[dict[str, Any]] | str:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return "lookup time budget exhausted"
+    try:
+        code, output = _run(["gh", "pr", "list", "--repo", repository, "--head", branch, "--state", "all",
+                             "--limit", "20", "--json", "number,title,state,url"],
+                            source, min(call_timeout, remaining))
+        if code:
+            return "lookup failed"
+        return _pull_requests(output)
+    except FileNotFoundError:
+        return "gh is not installed"
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return "lookup failed"
+
+
 def lookup(project: dict[str, Any], *, call_timeout: float = CALL_TIMEOUT,
            total_budget: float = TOTAL_BUDGET) -> list[RepositoryPulls]:
-    """Each recorded branch's pull requests; a repository stops at its first failure or when the budget runs out."""
+    """Look up branches concurrently within one request deadline, keeping manifest order and partial results."""
     deadline = time.monotonic() + total_budget
     result = []
-    for repo in project.get("repos", []):
-        pulls = RepositoryPulls(str(repo.get("id")))
-        result.append(pulls)
-        branches = [entry["branch"] for entry in entries(repo, include_retired=True) if isinstance(entry.get("branch"), str)]
-        source = Path(str(repo.get("source", "")))
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            pulls.unavailable = "lookup time budget exhausted"
-            continue
-        if not source.is_absolute() or not source.is_dir():
-            pulls.unavailable = "source checkout is missing"
-            continue
-        try:
-            code, remote = _run(["git", "-C", str(source), "config", "--get", "remote.origin.url"], source,
-                                min(call_timeout, remaining))
-        except (OSError, subprocess.TimeoutExpired):
-            pulls.unavailable = "lookup failed"
-            continue
-        repository = github_repository_for_remote(remote.strip()) if code == 0 else None
-        if repository is None:
-            pulls.unavailable = "not a GitHub repository"
-            continue
-        for branch in branches:
+    pending = []
+    with ThreadPoolExecutor(max_workers=LOOKUP_WORKERS) as executor:
+        for repo in project.get("repos", []):
+            pulls = RepositoryPulls(str(repo.get("id")))
+            result.append(pulls)
+            branches = dict.fromkeys(entry["branch"] for entry in entries(repo, include_retired=True)
+                                     if isinstance(entry.get("branch"), str))
+            source = Path(str(repo.get("source", "")))
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 pulls.unavailable = "lookup time budget exhausted"
-                break
+                continue
+            if not source.is_absolute() or not source.is_dir():
+                pulls.unavailable = "source checkout is missing"
+                continue
             try:
-                code, output = _run(["gh", "pr", "list", "--repo", repository, "--head", branch, "--state", "all",
-                                     "--limit", "20", "--json", "number,title,state,url"],
-                                    source, min(call_timeout, remaining))
-                if code:
-                    raise ValueError(f"gh exited with status {code}")
-                pulls.branches[branch] = _pull_requests(output)
-            except (OSError, ValueError, subprocess.TimeoutExpired) as error:
-                pulls.unavailable = "lookup failed" if not isinstance(error, FileNotFoundError) else "gh is not installed"
-                break
+                code, remote = _run(["git", "-C", str(source), "config", "--get", "remote.origin.url"], source,
+                                    min(call_timeout, remaining))
+            except (OSError, subprocess.TimeoutExpired):
+                pulls.unavailable = "lookup failed"
+                continue
+            repository = github_repository_for_remote(remote.strip()) if code == 0 else None
+            if repository is None:
+                pulls.unavailable = "not a GitHub repository"
+                continue
+            for branch in branches:
+                pending.append((pulls, branch, executor.submit(_lookup_branch, source, repository, branch,
+                                                              call_timeout, deadline)))
+        for pulls, branch, future in pending:
+            found = future.result()
+            if isinstance(found, str):
+                pulls.unavailable = pulls.unavailable or found
+            else:
+                pulls.branches[branch] = found
     return result
