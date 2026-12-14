@@ -39,6 +39,7 @@ STATIC_ROOT = Path(__file__).resolve().parent / "static"
 STATIC_TYPES = {
     "app.css": "text/css; charset=utf-8",
     "app.js": "text/javascript; charset=utf-8",
+    "favicon.png": "image/png",
     "vendor/markdown-it.umd.min.js": "text/javascript; charset=utf-8",
     "vendor/mermaid.min.js": "text/javascript; charset=utf-8",
     "vendor/markdown-it.LICENSE.txt": "text/plain; charset=utf-8",
@@ -63,6 +64,7 @@ def layout(page: views.Page) -> str:
     return ("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
             f"<title>{views.e(page.title)} · Baton</title><link rel=\"stylesheet\" href=\"/static/app.css\">"
+            '<link rel="icon" href="/static/favicon.png" type="image/png">'
             "<script src=\"/static/vendor/markdown-it.umd.min.js\" defer></script>"
             "<script src=\"/static/app.js\" defer></script></head>"
             f"<body{mermaid}><header class=\"top\"><a class=\"brand\" href=\"/\">Baton</a>"
@@ -197,21 +199,17 @@ class Handler(BaseHTTPRequestHandler):
             self.send_page(views.error_page(400, "Bad request", "The request path is malformed."), head)
             return
         try:
-            if path == "/favicon.ico":
-                # Browsers request it on every first load; a 404 would log a console error per page.
-                self.send(204, b"", "image/x-icon", [("Cache-Control", "max-age=86400")], head=True)
-                return
-            if path.startswith("/static/"):
-                found = static_file(path.removeprefix("/static/"))
+            if path == "/favicon.ico" or path.startswith("/static/"):
+                name = "favicon.png" if path == "/favicon.ico" else path.removeprefix("/static/")
+                found = static_file(name)
                 if found is None:
                     self.send_page(views.not_found(), head)
                     return
                 data, etag = found
                 if self.headers.get("If-None-Match") == etag:
-                    self.send(304, b"", STATIC_TYPES[path.removeprefix("/static/")], [("ETag", etag)], head=True)
+                    self.send(304, b"", STATIC_TYPES[name], [("ETag", etag)], head=True)
                     return
-                self.send(200, data, STATIC_TYPES[path.removeprefix("/static/")],
-                          [("ETag", etag), ("Cache-Control", "no-cache")], head=head)
+                self.send(200, data, STATIC_TYPES[name], [("ETag", etag), ("Cache-Control", "no-cache")], head=head)
                 return
             try:
                 page = route(path, parse_qs(query))
