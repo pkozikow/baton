@@ -31,12 +31,29 @@ All other skills require explicit invocation, with both
 not been installed separately. Installing and updating skills is covered in
 [Installation](installation.md#skills-only).
 
+## Evidence during implementation
+
+In `baton-plan`, plan how to demonstrate the change and capture the relevant
+starting behavior before editing. For example, reproduce a bug with a failing
+case, exercise a new feature through a caller, pin existing behavior before a
+refactor, or measure a representative workload before optimizing. Check each
+step and pass the observations and limitations to independent QA. When two
+failed fixes share an assumption, test it before trying again. See the
+[implementation guidance](../agent-skills/baton-plan/references/implementation.md).
+
+For consequential or ambiguous decisions, planning can compare independently
+proposed designs with a separate evaluator. During review, a
+[targeted reproduction](../agent-skills/baton-review-loop/SKILL.md#reproduce-a-disputed-finding)
+can settle a material disagreement without adding another review round.
+
 ## Independent implementation validation
 
 Skill-invocation syntax depends on the agent; these examples use the slash form.
 `/baton-plan validate` always assesses plan readiness, even after implementation;
 `/baton-plan validate implementation` selects Phase 4 execution QA.
 Phase 4 uses independent workers to exercise acceptance and recheck fixes.
+After a rebase, validators [justify reuse per criterion](../agent-skills/baton-plan/references/validation.md#reuse-after-a-rebase-or-unrelated-change)
+and rerun checks where the impact is uncertain.
 Custom project harnesses and reports live under `validation/` beside the plan.
 See the [validation procedure](../agent-skills/baton-plan/references/validation.md).
 

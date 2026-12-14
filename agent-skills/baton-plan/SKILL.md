@@ -61,6 +61,10 @@ Ask focused questions only when missing information affects scope or acceptance.
 
 Include an issue link when supplied by the user or required by repository guidance. Use the repository's issue-tracking tools only when available and authorized; planning does not require a particular tracker. Preserve any repository-owned plan frontmatter and template.
 
+For engineering changes, use [implementation guidance](references/implementation.md#choose-evidence-before-editing)
+to classify the work and plan pre-change evidence. Read the applicable task
+sections. Distinguish observations already made from checks due before editing.
+
 When drafting or refining the plan:
 
 - Write or update the durable plan path and, for the project-level plan, its architecture brief.
@@ -69,6 +73,24 @@ When drafting or refining the plan:
 - Apply its triaged findings as described below.
 - Commit after every meaningful plan update. Include any corresponding architecture brief changes in the same commit.
 - After the initial version and every meaningful update, give an update proportional to the scope and decisions that need attention.
+
+### Optional design comparison
+
+Use a single design for routine work. When a consequential or ambiguous choice
+has credible alternatives and comparison could change the decision, you may
+ask two fresh read-only specialists to propose designs independently. Give each
+the same constraints, examples, and decision criteria without sharing the other
+proposal. Have someone who proposed neither design compare both against those
+criteria, including simplicity, failure modes and verification cost. The planner
+can evaluate if independent. Otherwise dispatch a fresh evaluator.
+
+Follow [worker dispatch](../baton-workflow/references/coordination.md#worker-dispatch)
+and [read-only boundaries](../baton-workflow/references/coordination.md#review-only-specialists).
+Supply this complete skill to each worker and limit them to their assigned
+analysis. No implementations or recursive planning. Await their reports. If an
+independent comparison is unavailable, say so and use ordinary planning. Record
+the choice and decisive trade-off in the plan, asking the user about unresolved
+requirements. The normal plan review still applies.
 
 ### Architecture brief
 
@@ -138,15 +160,21 @@ Output format:
 
 - Confirm the plan is ready enough to implement.
 - Sync with the branch's expected PR base (`status --json`; the default branch outside the framework) before starting and after any major milestone. For native stack children, follow the multi-branch reference instead of pulling or merging the default branch.
-- Make the required code changes and add focused tests for new behavior.
-- Run individual tests relevant to changed code while iterating.
+- Before editing, follow [implementation guidance](references/implementation.md)
+  for the applicable tasks, including when working from an older plan. Capture
+  the starting evidence, add focused tests and verify each unit as you go.
+  After repeated failures, [challenge the shared assumption](references/implementation.md#challenge-a-shared-assumption)
+  before trying another fix.
 - Run all repo-required checks for changed files, including linting, typing, and tests, and fix failures.
-- After the first full implementation, read
+- Commit the first complete implementation before review. The runner compares
+  committed changes against the base. Read
   [baton-review-loop](../baton-review-loop/SKILL.md) completely and follow it to run
   the review loop.
 - Run a final format/lint check and fix failures.
-- Commit the candidate and hand it to Phase 4 with exact SHAs,
-  prerequisite/artifact versions, checks run and known issues. Branch implementers
+- Commit any remaining changes and hand the reviewed candidate to Phase 4
+  with exact SHAs, review dispositions and unresolved disputes,
+  prerequisite/artifact versions, baseline steps and observations, candidate
+  checks and results, failed attempts and known issues or gaps. Branch implementers
   hand candidates to the parent rather than starting QA.
 - Publish a draft PR following the repository's conventions: a subagent creates it for an independent branch (or outside the framework); in projects follow [Publishing PRs](../baton-workflow/references/branches-lifecycle.md#publishing-prs). Include the issue link when available.
 

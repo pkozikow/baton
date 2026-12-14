@@ -23,7 +23,8 @@ Supply a self-contained handoff with:
   repository instructions and master/subplans.
 - Project/agent/task identity and generation, exact registered repository/member,
   worktree/base and committed candidate SHA(s), prerequisite/artifact versions,
-  criteria/gaps, environment/tool versions, allowed commands/resources, scoped
+  criteria/gaps, pre-change evidence and failed attempts, environment/tool
+  versions, allowed commands/resources, scoped
   artifact directory and implementer/parent runtime recipients.
 
 Use the registered member worktree and matching task handoff, frozen at the
@@ -47,8 +48,10 @@ Run or minimally compose existing tools first. Create a small project-local harn
 only for an uncovered criterion, explaining which native tools were insufficient
 and why.
 
-Use planned acceptance criteria and regression budgets. Lifecycle, startup,
-repeated work, concurrency and resource changes need operational checks. Expand
+Check the implementer's starting observations against the actual baseline and
+replay the relevant cases independently on the candidate. Explain missing or
+non-comparable evidence. Use planned acceptance criteria and regression budgets.
+Lifecycle, startup, repeated work, concurrency and resource changes need operational checks. Expand
 coverage for unanticipated risks revealed by anomalies. Compare candidate and
 relevant baseline under matched workload size/concurrency, CPU/memory limits,
 cache/startup conditions and lifecycle. Record correctness alongside elapsed time,
@@ -61,7 +64,10 @@ Investigate materially slow successful, failed, cancelled and timed-out runs.
 Explain suspected mechanisms, what reproductions exercise and rule out. Errors
 before useful work isolate the earlier path, including possible queueing, retries
 and cleanup; unrelated functional explanations do not dismiss time cost. Keep
-unresolved anomalies visible.
+unresolved anomalies visible. When two fixes based on the same assumption fail
+the same check, [challenge that assumption](implementation.md#challenge-a-shared-assumption).
+Report the probe and its limits to the implementer and parent. Validators stay
+within their execution scope and leave fixes to implementers.
 
 ## Report, fix and revalidate
 
@@ -73,16 +79,35 @@ parent alongside the durable report. Never infer passes from missing evidence.
 
 The parent records accept/reject/defer with reasons, creates a fix task or
 reassigns an eligible task, and explicitly dispatches implementers; passive messages
-do not restart settled workers. Implementers fix accepted findings and rerun
-affected checks/reviews. Revalidation depends on successful fix-task completion and
+do not restart settled workers. Include prior failed checks, shared assumptions
+and probe results in each fix handoff, including reassignments. Implementers
+fix accepted findings and rerun affected checks/reviews. Revalidation depends
+on successful fix-task completion and
 new committed SHA(s); recheck affected behavior and justified adjacent regressions.
-Label prior results accurately after revision/configuration changes and rerun
-affected checks.
 
 Report delivery/settlement is separate from acceptance. Material failures or missing
 required coverage prevent readiness; deferred optional work stays explicit. Never
 silently weaken criteria or indefinitely repeat identical blocked runs. Draft PRs
 may label pending validation; merge readiness requires applicable execution evidence.
+
+## Reuse after a rebase or unrelated change
+
+For each criterion, the independent validator compares the previously tested
+revisions with the new candidate, including changes brought in through the base
+and other branches. An unchanged branch patch alone cannot establish equivalence.
+
+Carry forward a passing independent result only if the original report is
+available and the validator can show why the exercised path, dependencies,
+built inputs, configuration, fixtures, tools, environment, workload and acceptance
+criteria remain equivalent for that check. For example, a spelling fix outside
+a parser's inputs can leave its functional result intact. A change to a shared
+decoder requires rerunning affected parser checks even if the parser diff is empty.
+
+In the report, link the original run, name both sets of revisions, identify the
+changes inspected and explain non-impact per reused criterion. Label reused
+evidence separately from fresh runs. Rerun affected, failed, missing or uncertain
+checks, including combined coverage where relevant. If blocked, record the gap.
+Always honor required fresh checks, candidate verification and independent QA.
 
 ## Artifacts
 
