@@ -134,6 +134,8 @@ default branch: pulling, merging or rebasing onto `main`/`master`/`origin/HEAD`,
    no accepted P0/P1/P2 findings remain, with a maximum of three passes. Report
    unresolved findings, missing coverage or failed reviewers; separate branch
    passes do not establish project readiness.
+   Branch owners follow the [post-loop materiality rule](../../baton-review-loop/SKILL.md#handle-changes-after-the-loop)
+   when deciding whether integration fixes warrant branch re-review.
 
 6. Run [Phase 4 validation](validation.md) on the committed candidates; the parent
    owns combined criteria, participating revisions and fix routing.

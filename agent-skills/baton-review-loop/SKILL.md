@@ -54,9 +54,8 @@ Before using a pass's findings or crediting it as clean, compare current HEAD
 and the merge base recomputed from HEAD and the expected reliable base with
 the run's `head_sha` and `merge_base`. Advance of the base tip alone preserves
 freshness when the merge base stays the same. Keep the checkout free of
-interfering changes and use available evidence to resolve concrete doubts about
-saved inputs. If the snapshot differs or inputs remain unreliable, recheck
-findings against the current candidate and withhold clean credit for the pass.
+interfering changes. If the snapshot differs, recheck findings against the
+current candidate and withhold clean credit for the pass.
 Make this determination before applying the pass's own fixes.
 
 1. Resolve the repository and base ref. Unless the task specifies another base,
@@ -90,9 +89,8 @@ Make this determination before applying the pass's own fixes.
    not modify files. From the second round on, add the findings earlier rounds
    rejected or deferred to that round's `Extra review focus`, each with its
    one-line rationale, marked "already triaged; re-raise only with new evidence".
-   Use the same [dispute rules](#reproduce-a-disputed-finding) before applying
-   the general triage or crediting the round as clean.
-   Read its final triaged report, apply accepted fixes as the
+   Read its final triaged report. Use the same [dispute rules](#reproduce-a-disputed-finding)
+   before applying fixes or crediting the round as clean. Apply accepted fixes as the
    parent under the same rules as step 3, and validate and commit changes before
    another round.
 5. Stop the general phase early on a clean round: a completed report with no
@@ -148,6 +146,7 @@ merge-base changes after the loop.
 Only behavior changes warrant consideration for confirmation, including QA
 fixes and behavior-changing P3 fixes after an otherwise clean round. If needed,
 commit the delta and use at most one general confirmation pass total within
-the remaining configured budget. Follow the general-pass rules without restarting
-focused review or recursing. If no pass remains, record the material delta and
-any review gap.
+the remaining configured budget. Follow the general-pass rules, apply accepted
+fixes, and validate and commit changes as usual. Then stop even if budget
+remains, without restarting focused review or recursing. If no pass remains,
+record the material delta and any review gap.

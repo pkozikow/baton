@@ -25,6 +25,7 @@ Supply a self-contained handoff with:
   worktree/base and committed candidate SHA(s), prerequisite/artifact versions,
   criteria/gaps, environment/tool versions, allowed commands/resources, scoped
   artifact directory and implementer/parent runtime recipients.
+- Recorded pre-change evidence and relevant gaps.
 
 Use the registered member worktree and matching task handoff, frozen at the
 specified candidate. Before QA, record actual HEAD and initial modified/untracked
