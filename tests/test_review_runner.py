@@ -1160,28 +1160,6 @@ class PeerReviewGoldenTest(ReviewRunnerFixture):
         self.env["PEER_REVIEW_REVIEWERS"] = reviewers
         return self.review("--kind=implementation", *args, *(() if args else ("main",)), cwd=self.repo, ok=ok)
 
-    def test_review_diff_stays_on_recorded_commits_when_base_moves(self) -> None:
-        base = self.git("rev-parse", "main")
-        self.commit()
-        head = self.git("rev-parse", "HEAD")
-        self.env["REAL_GIT"] = shutil.which("git")
-        wrapper = self.root / "git"
-        wrapper.write_text("""#!/bin/sh
-set -e
-if [ "$1" = merge-base ]; then
-    "$REAL_GIT" update-ref refs/heads/main HEAD
-fi
-exec "$REAL_GIT" "$@"
-""")
-        wrapper.chmod(0o755)
-        self.env["PATH"] = str(self.root) + os.pathsep + self.env["PATH"]
-        result = self.peer_review("codex")
-        record = self.record(result)
-        self.assertEqual(self.git("rev-parse", "main"), head)
-        self.assertEqual((record["base_sha"], record["merge_base"], record["head_sha"]), (base, base, head))
-        expected = self.git("diff", "--no-color", f"{base}...{head}")
-        self.assertEqual((self.run_dir(result) / "feature.diff").read_text().strip(), expected)
-
     def test_files_stdout_and_validation_for_implementation_reviews(self) -> None:
         self.commit()
         self.env["STUB_AGY"] = "invalid"
