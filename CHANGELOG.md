@@ -6,6 +6,9 @@
   after a verified clean exit of the Baton-launched owner. A held owner lease
   still blocks pause, regardless of the flag.
 
+- The review runner uses the recorded merge base and head for the diff so
+  concurrent branch updates cannot change the patch under review.
+
 - `baton config set --dedicated-artifacts-branch` (`dedicated_artifacts_branch`,
   default off) supports artifacts repositories whose default branch accepts
   changes only through pull requests. Each new project keeps its artifacts on its
