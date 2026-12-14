@@ -7,7 +7,6 @@ failure handling.
 """
 
 import base64
-import contextlib
 from dataclasses import replace
 import http.server
 import io
@@ -24,7 +23,7 @@ import unittest
 import uuid
 from urllib.parse import parse_qs, urlsplit
 
-from baton.review_runner import FileDiff, diff_file_names, file_diffs
+from baton.review_runner import FileDiff, diff_file_names
 from baton.providers import (AGY_REVIEW_NOTE, PROMPT_STDIN, PROVIDERS, ProcessGroups, ReviewRequest, classify_failure,
                              session_variables)
 import provider_fixtures
@@ -1161,15 +1160,27 @@ class PeerReviewGoldenTest(ReviewRunnerFixture):
         self.env["PEER_REVIEW_REVIEWERS"] = reviewers
         return self.review("--kind=implementation", *args, *(() if args else ("main",)), cwd=self.repo, ok=ok)
 
-    def test_diff_stays_on_recorded_commits_when_head_moves(self) -> None:
+    def test_review_diff_stays_on_recorded_commits_when_base_moves(self) -> None:
         base = self.git("rev-parse", "main")
-        self.commit({"change.txt": "reviewed\n"})
+        self.commit()
         head = self.git("rev-parse", "HEAD")
-        self.commit({"change.txt": "later\n", "extra.txt": "later\n"})
-        with contextlib.chdir(self.repo):
-            diffs = file_diffs(f"{base}..{head}")
-        self.assertEqual([diff.path for diff in diffs], ["change.txt"])
-        self.assertIn(b"+reviewed\n", diffs[0].patch)
+        self.env["REAL_GIT"] = shutil.which("git")
+        wrapper = self.root / "git"
+        wrapper.write_text("""#!/bin/sh
+set -e
+if [ "$1" = merge-base ]; then
+    "$REAL_GIT" update-ref refs/heads/main HEAD
+fi
+exec "$REAL_GIT" "$@"
+""")
+        wrapper.chmod(0o755)
+        self.env["PATH"] = str(self.root) + os.pathsep + self.env["PATH"]
+        result = self.peer_review("codex")
+        record = self.record(result)
+        self.assertEqual(self.git("rev-parse", "main"), head)
+        self.assertEqual((record["base_sha"], record["merge_base"], record["head_sha"]), (base, base, head))
+        expected = self.git("diff", "--no-color", f"{base}...{head}")
+        self.assertEqual((self.run_dir(result) / "feature.diff").read_text().strip(), expected)
 
     def test_files_stdout_and_validation_for_implementation_reviews(self) -> None:
         self.commit()

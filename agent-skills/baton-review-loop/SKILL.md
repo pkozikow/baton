@@ -86,7 +86,11 @@ failed approval or unresolved scope decision, and stop when the user asks.
    Read its final triaged report, [resolve disputes](#reproduce-a-disputed-finding),
    and apply accepted fixes as the parent under the same rules as step 3. Validate
    and commit changes before another round.
-5. Stop the general phase early on a clean round: a completed report with no
+5. Before crediting a clean round, verify the run's recorded head and base
+   still match the candidate and resolved review base. A stale report cannot
+   clear changed revisions. Recheck base reliability and use a fresh round
+   within the remaining budget or report the gap.
+   Stop the general phase early on a clean round: a completed report with no
    accepted P0/P1/P2 findings, no unresolved material disputes across passes,
    and at least two reviewers that produced a review
    (the report's coverage, N of M), or one when only one reviewer is configured.
