@@ -215,12 +215,11 @@ class SkillsInstallTest(unittest.TestCase):
         target = self.root / "skills"
         install_skills([target])
         plan = target / "baton-plan"
-        reference = plan / "references/implementation.md"
-        self.assertTrue(reference.is_file())
-        phases = (plan / "SKILL.md").read_text().split("## Phase ")
-        for phase in (1, 3):
-            with self.subTest(phase=phase):
-                self.assertIn("](references/implementation.md", phases[phase])
+        guidance = (plan / "SKILL.md").read_text()
+        creation = guidance.split("## Phase 1: Create", 1)[1].split("\n## ", 1)[0]
+        implementation = guidance.split("## Phase 3: Implement", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("](references/implementation.md#choose-evidence-before-editing)", creation)
+        self.assertIn("](references/implementation.md)", implementation)
         validation = (plan / "references/validation.md").read_text()
         self.assertIn("](implementation.md#challenge-a-shared-assumption)", validation)
 

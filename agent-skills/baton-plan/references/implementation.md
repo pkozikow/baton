@@ -13,7 +13,8 @@ fixtures and tools first. Capture available observations within planning scope.
 Leave checks needing edits or additional execution authority explicitly pending.
 
 Before changing the affected code, run the applicable check below against the
-actual starting state. Verify that earlier observations still apply after sync.
+actual starting state. Reuse planning observations when you verify after sync
+that the revision, local state, check, inputs and environment still match.
 Record the revision, relevant local differences, command or steps, inputs and
 observed result alongside the expected result. A short note in the existing plan
 or handoff usually suffices. Keep sensitive data and raw logs out.

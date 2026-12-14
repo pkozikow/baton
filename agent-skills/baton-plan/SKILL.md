@@ -87,8 +87,9 @@ can evaluate if independent. Otherwise dispatch a fresh evaluator.
 Follow [worker dispatch](../baton-workflow/references/coordination.md#worker-dispatch)
 and [read-only boundaries](../baton-workflow/references/coordination.md#review-only-specialists).
 Supply this complete skill to each worker and limit them to their assigned
-analysis. No implementations or recursive planning. Await their reports. If an
-independent comparison is unavailable, say so and use ordinary planning. Record
+analysis. No implementations or recursive planning. Set a deadline. On timeout,
+cancel outstanding work and await all workers and processes. If the comparison
+cannot finish, report the limitation and use ordinary planning. Record
 the choice and decisive trade-off in the plan, asking the user about unresolved
 requirements. The normal plan review still applies.
 
@@ -163,19 +164,16 @@ Output format:
 - Before editing, follow [implementation guidance](references/implementation.md)
   for the applicable tasks, including when working from an older plan. Capture
   the starting evidence, add focused tests and verify each unit as you go.
-  After repeated failures, [challenge the shared assumption](references/implementation.md#challenge-a-shared-assumption)
-  before trying another fix.
+  Use the [shared assumption check](references/implementation.md#challenge-a-shared-assumption)
+  to decide when to pause retries.
 - Run all repo-required checks for changed files, including linting, typing, and tests, and fix failures.
 - Commit the first complete implementation before review. The runner compares
   committed changes against the base. Read
   [baton-review-loop](../baton-review-loop/SKILL.md) completely and follow it to run
   the review loop.
 - Run a final format/lint check and fix failures.
-- Commit any remaining changes and hand the reviewed candidate to Phase 4
-  with exact SHAs, review dispositions and unresolved disputes,
-  prerequisite/artifact versions, baseline steps and observations, candidate
-  checks and results, failed attempts and known issues or gaps. Branch implementers
-  hand candidates to the parent rather than starting QA.
+- Commit remaining changes. Provide the [candidate evidence](references/validation.md#prepare-and-dispatch)
+  for Phase 4. Branch implementers hand it to the parent rather than starting QA.
 - Publish a draft PR following the repository's conventions: a subagent creates it for an independent branch (or outside the framework); in projects follow [Publishing PRs](../baton-workflow/references/branches-lifecycle.md#publishing-prs). Include the issue link when available.
 
 ## Phase 4: Validate implementation

@@ -22,10 +22,12 @@ Supply a self-contained handoff with:
 - Resolved `baton-plan/SKILL.md` and this reference to read completely;
   repository instructions and master/subplans.
 - Project/agent/task identity and generation, exact registered repository/member,
-  worktree/base and committed candidate SHA(s), prerequisite/artifact versions,
-  criteria/gaps, pre-change evidence and failed attempts, environment/tool
-  versions, allowed commands/resources, scoped
-  artifact directory and implementer/parent runtime recipients.
+  worktree/base, acceptance criteria, environment/tool versions, allowed commands
+  and resources, scoped artifact directory and implementer/parent recipients.
+- Candidate evidence from the implementer, including committed SHA(s),
+  prerequisite/artifact versions, baseline steps and observations, checks and
+  results, failed attempts, review dispositions, reproduction evidence,
+  unresolved material disputes and other gaps.
 
 Use the registered member worktree and matching task handoff, frozen at the
 specified candidate. Before QA, record actual HEAD and initial modified/untracked
@@ -82,8 +84,8 @@ reassigns an eligible task, and explicitly dispatches implementers; passive mess
 do not restart settled workers. Include prior failed checks, shared assumptions
 and probe results in each fix handoff, including reassignments. Implementers
 fix accepted findings and rerun affected checks/reviews. Revalidation depends
-on successful fix-task completion and
-new committed SHA(s); recheck affected behavior and justified adjacent regressions.
+on successful fix-task completion and new committed SHA(s). Recheck affected
+behavior and justified adjacent regressions.
 
 Report delivery/settlement is separate from acceptance. Material failures or missing
 required coverage prevent readiness; deferred optional work stays explicit. Never
@@ -92,6 +94,7 @@ may label pending validation; merge readiness requires applicable execution evid
 
 ## Reuse after a rebase or unrelated change
 
+Apply this rule to all revision or configuration changes, including fixes.
 For each criterion, the independent validator compares the previously tested
 revisions with the new candidate, including changes brought in through the base
 and other branches. An unchanged branch patch alone cannot establish equivalence.

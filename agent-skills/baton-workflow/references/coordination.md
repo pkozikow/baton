@@ -34,8 +34,9 @@ read. Keep each assignment within the user's authorized scope.
 Read-only design proposers and evaluators, plan reviewers, dry-run peer
 reviewers, isolated review reproduction workers and read-only cross-branch
 integration reviewers may use a lightweight handoff instead of a project task
-or full branch-worker startup. `apply-accepted-findings` and other source-editing
-assignments must use the project worker protocol below when inside a project.
+or full branch-worker startup. Reproduction is limited to the [isolated check](../../baton-review-loop/SKILL.md#reproduce-a-disputed-finding)
+with temporary writes only. Phase 4 execution QA, `apply-accepted-findings` and
+source-editing assignments require the full project worker protocol in projects.
 
 The dispatcher supplies the exact repository, base, plan or design brief,
 authorized read scope, model, mode, focus and report requirements. Integration reviewers also receive all
@@ -50,8 +51,8 @@ The dispatcher owns durable outcomes in the project's board and relevant
 assignment, when applicable, and saves each `baton review run` to the project's
 artifacts with `baton review save`. It awaits the specialist and every
 launched process before applying fixes or returning; a yielded process is not
-completion. Specialists return triaged findings, artifact paths and coverage or
-failure details. They never claim or settle project tasks.
+completion. Specialists return the assigned analysis or triaged findings,
+applicable artifact paths and coverage or failure details. They never claim or settle project tasks.
 
 ## Project worker handoff
 
