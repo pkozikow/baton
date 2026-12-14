@@ -166,13 +166,16 @@ Output format:
   the starting evidence, add focused tests and verify each unit as you go.
   Use the [shared assumption check](references/implementation.md#challenge-a-shared-assumption)
   to decide when to pause retries.
-- Run all repo-required checks for changed files, including linting, typing, and tests, and fix failures.
+- Run formatting, linting, typing, tests and other repository-required checks
+  for changed files before review. Fix failures and repeat affected checks.
 - Commit the first complete implementation before review. The runner compares
   committed changes against the base. Read
   [baton-review-loop](../baton-review-loop/SKILL.md) completely and follow it to run
   the review loop.
-- Run a final format/lint check and fix failures.
-- Commit remaining changes. Provide the [candidate evidence](references/validation.md#prepare-and-dispatch)
+- If any later edit changes the candidate, repeat affected checks, commit it and
+  use the remaining review budget. Report any resulting coverage gap. Never
+  transfer a clean verdict to a different commit.
+- Provide the [candidate evidence](references/validation.md#prepare-and-dispatch)
   for Phase 4. Branch implementers hand it to the parent rather than starting QA.
 - Publish a draft PR following the repository's conventions: a subagent creates it for an independent branch (or outside the framework); in projects follow [Publishing PRs](../baton-workflow/references/branches-lifecycle.md#publishing-prs). Include the issue link when available.
 

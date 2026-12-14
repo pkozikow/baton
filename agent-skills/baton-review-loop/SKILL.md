@@ -50,6 +50,15 @@ schedule counts dispatcher passes, not individual provider calls.
 At any point, stop and report the blocker for a required external dependency,
 failed approval or unresolved scope decision, and stop when the user asks.
 
+For every pass, keep the checkout free of interfering local changes throughout
+review. Reviewers may consult live files alongside the pinned diff. Before acting
+on findings or crediting a clean round, resolve the expected base again as in
+step 1. Compare the current candidate and base commits with the recorded
+`head_sha` and `base_sha`. If either changed or live context was unreliable,
+revalidate individual findings against the current state before using them.
+The stale pass cannot establish a clean round. Use only remaining scheduled
+passes and report any gap if the base keeps moving or the budget runs out.
+
 1. Resolve the repository and base ref. Unless the task specifies another base,
    use `Base ref: default`. The runner resolves the current project entry's PR base
    from `baton status --json`, or the repository default outside a project. If it
@@ -86,11 +95,7 @@ failed approval or unresolved scope decision, and stop when the user asks.
    Read its final triaged report, [resolve disputes](#reproduce-a-disputed-finding),
    and apply accepted fixes as the parent under the same rules as step 3. Validate
    and commit changes before another round.
-5. Before crediting a clean round, verify the run's recorded head and base
-   still match the candidate and resolved review base. A stale report cannot
-   clear changed revisions. Recheck base reliability and use a fresh round
-   within the remaining budget or report the gap.
-   Stop the general phase early on a clean round: a completed report with no
+5. Stop the general phase early on a clean round: a current, completed report with no
    accepted P0/P1/P2 findings, no unresolved material disputes across passes,
    and at least two reviewers that produced a review
    (the report's coverage, N of M), or one when only one reviewer is configured.
