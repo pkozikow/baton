@@ -129,12 +129,11 @@ default branch: pulling, merging or rebasing onto `main`/`master`/`origin/HEAD`,
    relevant contracts and repo instructions. This is not a single-branch runner
    invocation; inspect participating diffs/interactions without switching branches
    or creating a synthetic merge. Require coverage, severity and accept/reject/defer
-   triage. The dispatcher records durable outcomes. Route fixes to branch owners
-   and run affected checks. Use the [post-loop rules](../../baton-review-loop/SKILL.md#handle-changes-after-the-loop)
-   for branch code review, including fixes from integration or QA. Repeat the
-   separate integration review only for behavior changes that warrant it, within
-   its three-pass cap. Report unresolved findings and coverage. Branch reviews
-   cannot establish combined readiness.
+   triage. The dispatcher records durable outcomes; send fixes to branch owners
+   and rerun affected checks/reviews. Repeat integration review after fixes until
+   no accepted P0/P1/P2 findings remain, with a maximum of three passes. Report
+   unresolved findings, missing coverage or failed reviewers; separate branch
+   passes do not establish project readiness.
 
 6. Run [Phase 4 validation](validation.md) on the committed candidates; the parent
    owns combined criteria, participating revisions and fix routing.

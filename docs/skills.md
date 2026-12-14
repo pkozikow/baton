@@ -33,18 +33,16 @@ not been installed separately. Installing and updating skills is covered in
 
 ## Evidence during implementation
 
-In `baton-plan`, plan how to demonstrate the change and capture the relevant
-starting behavior before editing. For example, reproduce a bug with a failing
-case, exercise a new feature through a caller, pin existing behavior before a
-refactor, or measure a representative workload before optimizing. Check each
-step and pass the observations and limitations to independent QA. When two
-failed fixes share an assumption, test it before trying again. See the
-[implementation guidance](../agent-skills/baton-plan/references/implementation.md).
+Use [task-specific evidence](../agent-skills/baton-plan/references/implementation.md)
+for bugs, features, refactors and performance changes. Capture the relevant
+baseline before editing, verify changes in small units and test a shared
+assumption after two fixes based on it fail the same check. Compare
+independently drafted designs only on request, at most once per plan.
 
-On request, planning can compare independently proposed designs once per plan
-with a separate evaluator. During review, the parent checks material factual
-disputes directly and can ask one specialist per loop for a
-[bounded reproduction](../agent-skills/baton-review-loop/SKILL.md#reproduce-a-disputed-finding).
+The review parent [checks material factual disputes](../agent-skills/baton-review-loop/SKILL.md#reproduce-a-disputed-finding)
+directly first. [Further review](../agent-skills/baton-review-loop/SKILL.md#handle-changes-after-the-loop)
+is limited to one general confirmation for behavior changes within the
+remaining review budget.
 
 ## Independent implementation validation
 
@@ -52,10 +50,11 @@ Skill-invocation syntax depends on the agent; these examples use the slash form.
 `/baton-plan validate` always assesses plan readiness, even after implementation;
 `/baton-plan validate implementation` selects Phase 4 execution QA.
 Phase 4 uses independent workers to exercise acceptance and recheck fixes.
-After initial QA, [reuse passing evidence for unaffected behavior](../agent-skills/baton-plan/references/validation.md#reuse-after-a-rebase-or-unrelated-change)
-and independently recheck failures, material impact and meaningful uncertainty.
 Custom project harnesses and reports live under `validation/` beside the plan.
 See the [validation procedure](../agent-skills/baton-plan/references/validation.md).
+
+After initial QA, [reuse passing evidence for unaffected behavior](../agent-skills/baton-plan/references/validation.md#reuse-after-a-rebase-or-unrelated-change)
+and independently recheck material effects and meaningful uncertainty.
 
 ## Review runs
 
@@ -236,12 +235,12 @@ PROJECT`, which resolves the catalog text (`baton review focus NAME` prints it) 
 injects it once. Ad-hoc `--extra-prompt` text is additive. General passes omit
 focused context; plan reviews reject a focus area.
 
-A clean general round requires a current head and merge base, no accepted
-P0–P2 findings and reports from at least two reviewers (one if only one is
-configured). The loop stops if another round would repeat a coverage failure.
-Later rounds receive earlier rejections and deferrals with their reasons.
-[Post-loop confirmation](../agent-skills/baton-review-loop/SKILL.md#handle-changes-after-the-loop)
-is limited to one general pass for behavior changes within the remaining budget.
+A general round is clean only with no accepted P0/P1/P2 findings and at least two
+reviewers that produced a review (one when only one reviewer is configured). A
+round that cannot be clean for a reason the next round would repeat, such as a
+reviewer that keeps failing, ends the general phase after its fixes as a coverage
+blocker. From the second round on, earlier rounds' rejected and deferred findings
+are passed as extra focus, so reviewers re-raise them only with new evidence.
 
 The dispatcher awaits every reviewer and owns durable outcome reporting, including
 saving each run inside a project. Review-only
