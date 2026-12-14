@@ -31,16 +31,14 @@ read. Keep each assignment within the user's authorized scope.
 
 ## Review-only specialists
 
-Read-only design proposers and evaluators, plan reviewers, dry-run peer
-reviewers, isolated review reproduction workers and read-only cross-branch
-integration reviewers may use a lightweight handoff instead of a project task
-or full branch-worker startup. Reproduction is limited to the [isolated check](../../baton-review-loop/SKILL.md#reproduce-a-disputed-finding)
-with temporary writes only. Phase 4 execution QA, `apply-accepted-findings` and
-source-editing assignments require the full project worker protocol in projects.
+Plan reviewers, dry-run peer reviewers, read-only integration reviewers, design
+specialists and a bounded [dispute specialist](../../baton-review-loop/SKILL.md#reproduce-a-disputed-finding)
+may use a lightweight handoff. Phase 4 execution QA, `apply-accepted-findings`
+and source-editing assignments use the full worker protocol in projects.
 
-The dispatcher supplies the exact repository, base, plan or design brief,
-authorized read scope, model, mode, focus and report requirements. Integration reviewers also receive all
-worktrees, explicit branch/base pairs, master/subplans and relevant contracts.
+The dispatcher supplies the exact repository, base, task material, authorized
+scope, model, focus and report requirements. Integration reviewers also receive
+all worktrees, branch/base pairs, master/subplans and relevant contracts.
 Include these boundaries in the fresh handoff: no ownership claims, shared
 board/task mutations, topology/history changes, publication, or source/plan edits.
 Specialists may write disposable review artifacts and send findings to the
@@ -51,8 +49,8 @@ The dispatcher owns durable outcomes in the project's board and relevant
 assignment, when applicable, and saves each `baton review run` to the project's
 artifacts with `baton review save`. It awaits the specialist and every
 launched process before applying fixes or returning; a yielded process is not
-completion. Specialists return the assigned analysis or triaged findings,
-applicable artifact paths and coverage or failure details. They never claim or settle project tasks.
+completion. Specialists return their analysis, applicable artifacts and
+coverage or failure details. They never claim or settle project tasks.
 
 ## Project worker handoff
 

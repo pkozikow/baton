@@ -41,10 +41,10 @@ step and pass the observations and limitations to independent QA. When two
 failed fixes share an assumption, test it before trying again. See the
 [implementation guidance](../agent-skills/baton-plan/references/implementation.md).
 
-For consequential or ambiguous decisions, planning can compare independently
-proposed designs with a separate evaluator. During review, a
-[targeted reproduction](../agent-skills/baton-review-loop/SKILL.md#reproduce-a-disputed-finding)
-can settle a material disagreement without adding another review round.
+On request, planning can compare independently proposed designs once per plan
+with a separate evaluator. During review, the parent checks material factual
+disputes directly and can ask one specialist per loop for a
+[bounded reproduction](../agent-skills/baton-review-loop/SKILL.md#reproduce-a-disputed-finding).
 
 ## Independent implementation validation
 
@@ -52,8 +52,8 @@ Skill-invocation syntax depends on the agent; these examples use the slash form.
 `/baton-plan validate` always assesses plan readiness, even after implementation;
 `/baton-plan validate implementation` selects Phase 4 execution QA.
 Phase 4 uses independent workers to exercise acceptance and recheck fixes.
-After a rebase, validators [justify reuse per criterion](../agent-skills/baton-plan/references/validation.md#reuse-after-a-rebase-or-unrelated-change)
-and rerun checks where the impact is uncertain.
+After initial QA, [reuse passing evidence for unaffected behavior](../agent-skills/baton-plan/references/validation.md#reuse-after-a-rebase-or-unrelated-change)
+and independently recheck failures, material impact and meaningful uncertainty.
 Custom project harnesses and reports live under `validation/` beside the plan.
 See the [validation procedure](../agent-skills/baton-plan/references/validation.md).
 
@@ -236,12 +236,12 @@ PROJECT`, which resolves the catalog text (`baton review focus NAME` prints it) 
 injects it once. Ad-hoc `--extra-prompt` text is additive. General passes omit
 focused context; plan reviews reject a focus area.
 
-A clean general round requires no accepted P0/P1/P2 findings, no outstanding
-material disputes and reports from at least two reviewers (one if only one is
-configured). A reproduction never counts toward reviewer coverage. The loop
-stops if another round cannot supply missing evidence or would repeat a
-coverage failure. Later rounds receive earlier rejections and deferrals with
-their reasons so reviewers revisit them only with new evidence.
+A clean general round requires a current head and merge base, no accepted
+P0–P2 findings and reports from at least two reviewers (one if only one is
+configured). The loop stops if another round would repeat a coverage failure.
+Later rounds receive earlier rejections and deferrals with their reasons.
+[Post-loop confirmation](../agent-skills/baton-review-loop/SKILL.md#handle-changes-after-the-loop)
+is limited to one general pass for behavior changes within the remaining budget.
 
 The dispatcher awaits every reviewer and owns durable outcome reporting, including
 saving each run inside a project. Review-only

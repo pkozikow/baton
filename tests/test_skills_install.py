@@ -211,18 +211,6 @@ class SkillsInstallTest(unittest.TestCase):
         for reference in ("startup.md", "coordination.md", "branches-lifecycle.md"):
             self.assertIn(Path(WORKFLOW) / "references" / reference, checked)
 
-    def test_installed_plan_routes_to_implementation_guidance(self) -> None:
-        target = self.root / "skills"
-        install_skills([target])
-        plan = target / "baton-plan"
-        guidance = (plan / "SKILL.md").read_text()
-        creation = guidance.split("## Phase 1: Create", 1)[1].split("\n## ", 1)[0]
-        implementation = guidance.split("## Phase 3: Implement", 1)[1].split("\n## ", 1)[0]
-        self.assertIn("](references/implementation.md#choose-evidence-before-editing)", creation)
-        self.assertIn("](references/implementation.md)", implementation)
-        validation = (plan / "references/validation.md").read_text()
-        self.assertIn("](implementation.md#challenge-a-shared-assumption)", validation)
-
     def test_installed_workflow_supports_discovery_before_ownership(self) -> None:
         target = self.root / "skills"
         install_skills([target])

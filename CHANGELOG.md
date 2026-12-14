@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- `baton-plan` now guides agents through task-specific baseline checks,
-  incremental verification, optional design comparison and evidence reuse
-  after rebases. `baton-review-loop` uses targeted reproduction for disputed
-  findings. See [Evidence during implementation](docs/skills.md#evidence-during-implementation).
+- `baton-plan` adds task-specific baselines, incremental checks and reuse of
+  unaffected QA evidence. Design comparison runs on request. `baton-review-loop`
+  adds bounded checks for material disputes and limits post-loop confirmation.
+  See [Evidence during implementation](docs/skills.md#evidence-during-implementation).
 
 - `baton pause` no longer requires `--confirm-stopped` for unowned projects or
   after a verified clean exit of the Baton-launched owner. A held owner lease

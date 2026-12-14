@@ -151,9 +151,8 @@ Return one final Markdown report with:
 - accepted, rejected and deferred findings with rationale and reviewer severity or
   priority; for plans, whether accepted simplifications were `code-verified` or
   `plan-only`, and scope decisions needing user approval;
-- for implementation, the run's `head_sha`, `base_sha` and `merge_base` plus
-  any competing material factual claims and supporting evidence, even for
-  rejected or deferred findings,
+- for implementation, the run's `head_sha`, `base_sha` and `merge_base`, plus
+  evidence for any material factual disagreement that could change triage.
 - fixes made and validation results, if any.
 
 The delegating agent owns user decisions, plan edits, commits and durable outcomes,
