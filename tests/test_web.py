@@ -309,8 +309,6 @@ class WebTest(unittest.TestCase):
         self.assertEqual((code, headers["Location"]), (301, f"{base}/branches/"))
         code, headers, _body = self.request(f"{base}/plan.md/")
         self.assertEqual((code, headers["Location"]), (301, f"{base}/plan.md"))
-        code, _headers, body = self.request("/favicon.ico")
-        self.assertEqual((code, body), (204, ""))
         self.assertIn('href="alpha/"', self.page(f"{base}/branches/"))
         self.assertIn("Subplan", self.page(f"{base}/branches/alpha/plan.md"))
         self.assertIn("binary or non-UTF-8", self.page(f"{base}/image.bin"))
@@ -383,6 +381,27 @@ class WebTest(unittest.TestCase):
         etag = headers["ETag"]
         self.assertEqual(self.request("/static/vendor/mermaid.min.js", headers={"If-None-Match": etag})[0], 304)
         self.assertEqual(self.request("/static/vendor/../app.js")[0], 404)
+
+    def test_pages_link_to_the_packaged_baton_favicon(self) -> None:
+        self.serve()
+        icon = "/static/favicon.png"
+        for path in ("/", f"/project/{self.uuid}"):
+            self.assertIn(f'<link rel="icon" href="{icon}" type="image/png">', self.page(path))
+
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            connection.request("GET", icon)
+            response = connection.getresponse()
+            data = response.read()
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.headers["Content-Type"], "image/png")
+            self.assertTrue(data.startswith(b"\x89PNG\r\n\x1a\n"))
+            self.assertEqual(data, (server.STATIC_ROOT / "favicon.png").read_bytes())
+        finally:
+            connection.close()
+        code, headers, _body = self.request("/favicon.ico", method="HEAD")
+        self.assertEqual((code, headers["Content-Type"], headers["ETag"]),
+                         (200, "image/png", response.headers["ETag"]))
 
     def test_mermaid_is_loaded_only_for_pages_with_diagrams(self) -> None:
         (self.directory / "plan.md").write_text("# Plan\n\n```mermaid\ngraph TD; A-->B\n```\n")
