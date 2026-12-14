@@ -7,6 +7,7 @@ failure handling.
 """
 
 import base64
+import contextlib
 from dataclasses import replace
 import http.server
 import io
@@ -23,7 +24,7 @@ import unittest
 import uuid
 from urllib.parse import parse_qs, urlsplit
 
-from baton.review_runner import FileDiff, diff_file_names
+from baton.review_runner import FileDiff, diff_file_names, file_diffs
 from baton.providers import (AGY_REVIEW_NOTE, PROMPT_STDIN, PROVIDERS, ProcessGroups, ReviewRequest, classify_failure,
                              session_variables)
 import provider_fixtures
@@ -1159,6 +1160,16 @@ class PeerReviewGoldenTest(ReviewRunnerFixture):
     def peer_review(self, reviewers: str, *args: str, ok: bool = True) -> subprocess.CompletedProcess[str]:
         self.env["PEER_REVIEW_REVIEWERS"] = reviewers
         return self.review("--kind=implementation", *args, *(() if args else ("main",)), cwd=self.repo, ok=ok)
+
+    def test_diff_stays_on_recorded_commits_when_head_moves(self) -> None:
+        base = self.git("rev-parse", "main")
+        self.commit({"change.txt": "reviewed\n"})
+        head = self.git("rev-parse", "HEAD")
+        self.commit({"change.txt": "later\n", "extra.txt": "later\n"})
+        with contextlib.chdir(self.repo):
+            diffs = file_diffs(f"{base}..{head}")
+        self.assertEqual([diff.path for diff in diffs], ["change.txt"])
+        self.assertIn(b"+reviewed\n", diffs[0].patch)
 
     def test_files_stdout_and_validation_for_implementation_reviews(self) -> None:
         self.commit()

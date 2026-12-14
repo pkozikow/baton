@@ -50,9 +50,12 @@ Run or minimally compose existing tools first. Create a small project-local harn
 only for an uncovered criterion, explaining which native tools were insufficient
 and why.
 
-Check the implementer's starting observations against the actual baseline and
-replay the relevant cases independently on the candidate. Explain missing or
-non-comparable evidence. Use planned acceptance criteria and regression budgets.
+Inspect the baseline evidence for the recorded revision, inputs and conditions.
+If it supports the planned comparison, replay the relevant cases independently
+on the candidate. If a fresh baseline is required, use a separate authorized
+environment bound to that revision. Never change the frozen candidate to obtain
+a baseline. If unavailable, record the comparison gap and still exercise the
+candidate where possible. Use planned acceptance criteria and regression budgets.
 Lifecycle, startup, repeated work, concurrency and resource changes need operational checks. Expand
 coverage for unanticipated risks revealed by anomalies. Compare candidate and
 relevant baseline under matched workload size/concurrency, CPU/memory limits,
@@ -84,7 +87,9 @@ reassigns an eligible task, and explicitly dispatches implementers; passive mess
 do not restart settled workers. Include prior failed checks, shared assumptions
 and probe results in each fix handoff, including reassignments. Implementers
 fix accepted findings and rerun affected checks/reviews. Revalidation depends
-on successful fix-task completion and new committed SHA(s). Recheck affected
+on successful fix-task completion and new committed SHA(s) for source changes.
+For external configuration or environment changes alone, verify and record the
+changed inputs and rerun on the same committed candidate. Recheck affected
 behavior and justified adjacent regressions.
 
 Report delivery/settlement is separate from acceptance. Material failures or missing

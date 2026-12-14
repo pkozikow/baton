@@ -413,11 +413,11 @@ def directory_summary(diffs: list["FileDiff"], limit: int = 60) -> list[str]:
     return ["The list is too long for this input; changed files by directory:", *lines]
 
 
-def file_diffs(base_ref: str) -> list[FileDiff]:
-    """The diff of ``base_ref...HEAD`` below the working directory, one entry per changed file in Git's order."""
-    names = subprocess.run(["git", "diff", *DIFF_OPTIONS, "-z", "--name-status", f"{base_ref}...HEAD", "--", "."],
+def file_diffs(revision_range: str) -> list[FileDiff]:
+    """Diff the recorded merge base and head below the working directory in Git's order."""
+    names = subprocess.run(["git", "diff", *DIFF_OPTIONS, "-z", "--name-status", revision_range, "--", "."],
                            capture_output=True)
-    patch = subprocess.run(["git", "diff", *DIFF_OPTIONS, f"{base_ref}...HEAD", "--", "."], capture_output=True)
+    patch = subprocess.run(["git", "diff", *DIFF_OPTIONS, revision_range, "--", "."], capture_output=True)
     for result in (names, patch):
         if result.returncode:
             raise ReviewError(result.stderr.decode(errors="replace").strip() or "git diff failed")
@@ -540,8 +540,8 @@ def implementation_input(target: str | None, extra: str, focus: tuple[str, str] 
             record["base_sha"] = _git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{base_ref}^{{commit}}")
         except ReviewError:
             raise ReviewError(f"base ref {base_ref!r} does not name a commit in this repository.") from None
-        record["merge_base"] = _git("merge-base", base_ref, "HEAD")
-        diffs = file_diffs(base_ref)
+        record["merge_base"] = _git("merge-base", record["base_sha"], record["head_sha"])
+        diffs = file_diffs(f"{record['merge_base']}..{record['head_sha']}")
         full = run_dir / f"{branch_slug}.diff"
         full.write_bytes(b"".join(diff.patch for diff in diffs))
         print(f"Branch: {branch}")
