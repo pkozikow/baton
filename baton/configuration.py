@@ -14,7 +14,8 @@ from typing import Any
 from .doctor_freshness import require_trusted_runtime
 from .errors import ProjectError
 from .gitutil import write_json
-from .review_loop import effective_review_loop, review_focus_catalog, resolved_focused_review_models, review_project
+from .review_loop import (REVIEW_LOOP_MODES, effective_review_loop, review_focus_catalog,
+                          resolved_focused_review_models, review_project)
 from .providers import (MODEL_OPTIONS, MODEL_TIERS, REVIEW_MODEL_OPTIONS, default_review_models, effective_models,
                         provider_settings, resolved_models, resolved_worker_efforts, validate_model_tier_effort,
                         validate_model_tiers, validate_review_models, validate_tier_names)
@@ -193,6 +194,8 @@ def main(argv: list[str] | None = None) -> int:
                            const=False, help="Commit new projects' artifacts on the shared checkout (default)")
     setter.add_argument("--artifacts-merge-method", choices=("merge", "squash"),
                         help="Merge method for artifact pull requests (default: merge)")
+    setter.add_argument("--review-loop-mode", choices=REVIEW_LOOP_MODES,
+                        help="Run the fixed schedule (default) or adapt it to the PR within configured limits")
     focused_reviews = setter.add_mutually_exclusive_group()
     focused_reviews.add_argument("--review-focus", action="append", metavar="NAME",
                                  help="Replace focused review catalog names (repeatable; order is preserved)")
@@ -251,7 +254,8 @@ def main(argv: list[str] | None = None) -> int:
             if json.dumps(config, sort_keys=True) != original:
                 save_config(config)
         if args.action == "set":
-            loop_mutation = (args.review_focus is not None or args.no_focused_reviews
+            loop_mutation = (args.review_loop_mode is not None
+                             or args.review_focus is not None or args.no_focused_reviews
                              or args.general_review_rounds is not None or args.focused_review_model
                              or args.remove_focused_review_model or args.clear_focused_review_models)
             if args.inherit_review_loop and (not args.selector or loop_mutation):
@@ -340,6 +344,8 @@ def main(argv: list[str] | None = None) -> int:
                 if not isinstance(old, dict):
                     raise ValueError("review_loop must be an object; project overrides can be repaired with --inherit-review-loop")
                 loop = copy.deepcopy(old)
+                if args.review_loop_mode is not None:
+                    loop["mode"] = args.review_loop_mode
                 if args.review_focus is not None:
                     loop["focused_reviews"] = args.review_focus
                 elif args.no_focused_reviews:

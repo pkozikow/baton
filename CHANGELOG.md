@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `baton config set --review-loop-mode adaptive` lets the review-loop skill
+  skip irrelevant focused reviews and scale general rounds to each PR's risk.
+  The default mode stays fixed. The default general round limit drops from
+  10 to 3 in both modes. Saved limits are unchanged.
+  See [Review loop](docs/configuration.md#review-loop).
+
 - `baton-plan` adds task-specific baselines, incremental checks and reuse of
   unaffected QA evidence. Design comparison runs on request. `baton-review-loop`
   adds bounded checks for material disputes and limits post-loop confirmation.

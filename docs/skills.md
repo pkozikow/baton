@@ -229,6 +229,19 @@ and reads project configuration; only status exit 3 permits global fallback.
 Other status errors stop dispatch. See [Review-loop configuration](configuration.md#review-loop)
 for schedules, inheritance, model precedence, validation and repair.
 
+With the default `fixed` mode every listed focus runs. In `adaptive` mode the
+parent inspects the PR diff and explains which focuses it can safely skip.
+It starts with one general round for localized low-risk changes, two for
+moderate risk, or the full budget for high risk or uncertainty, always within
+the configured maximum. A display change might need only a general round.
+A one-line permission change still calls for a configured security pass.
+
+If findings or fixes reveal new risks, the parent runs relevant skipped passes.
+An accepted P0/P1/P2 at each budget limit can unlock one more general round
+up to the ceiling. Neither mode changes providers, models or clean-review criteria.
+See [adaptive selection](../agent-skills/baton-review-loop/SKILL.md#select-an-adaptive-schedule)
+for the rubric.
+
 A named pass carries its `Focus area: NAME` and `Project selector: PROJECT` through
 the dispatcher and executor to `baton review run --focus-area NAME --selector
 PROJECT`, which resolves the catalog text (`baton review focus NAME` prints it) and
