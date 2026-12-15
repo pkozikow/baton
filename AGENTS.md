@@ -1,11 +1,36 @@
-# Project management framework
+# Developing Baton
 
-Make every change to this repository on a separate branch and always open a pull request. Do not push changes directly to `main`. Before merging, follow the [Baton workflow approval rule](agent-skills/baton-workflow/SKILL.md).
+Work on a separate branch and open a PR. Never push directly to `main`.
+Follow the [merge approval rule](agent-skills/baton-workflow/SKILL.md) before merging.
 
-Keep this framework generic: no company, repository, username, checkout, or personal workflow assumptions. Resolve configured paths and metadata from `baton status --json` rather than reconstructing them. Support only the current Baton names, registry layout, project manifest format, and SQLite schema. Keep ad-hoc repairs and migrations outside this repository. The stable coordinator rollout is the exception: keep existing slot-based coordinators usable and convert them on their first pause, without moving running projects or requiring a separate command. Keep unrelated integrations outside the core. The Python runtime has no dependencies beyond the standard library; keep it that way. The only deliberate exception is the browser assets of `baton web`, vendored under `baton/web/static/vendor/` with their licenses (see `THIRD_PARTY_NOTICES.md`); any new or updated vendored asset must be permissively licensed, including everything it bundles.
+Use the trusted installed CLI for live operations. Before any development
+command that writes, read [Runtime write protection](docs/installation.md#runtime-write-protection).
+Isolate WIP configuration, storage, skill targets and external commands.
+The write override provides no isolation. Never switch primary checkouts or
+rewrite their history. Follow [worktree and artifact safety](agent-skills/baton-workflow/references/startup.md#worktree-and-artifact-safety).
 
-Search existing helpers before adding one. Run tests targeted to the changed modules or behavior locally, expanding to adjacent modules when shared helpers change. Leave routine full-suite runs to CI. Run the full suite locally for major or cross-cutting changes, test harness or broad shared-fixture changes, explicit user requests, or diagnosis that requires it. A commit or task completion alone does not require a local full run. Report which checks ran and any CI results still pending. Put generated output in ignored `experiments/` directories. Preserve managed-worktree and shared-artifact safety rules; never switch primary checkouts or rewrite their history.
+Keep Baton independent of specific users, organizations, repositories and
+workflows. Use `baton status --json` for configured paths and metadata.
+Support only current Baton names, registry layout, manifest and SQLite schema.
+Keep repairs and migrations external, except for slot-based coordinators.
+Convert those on first pause without moving running projects or adding a command.
+Keep unrelated integrations outside the core.
 
-When developing Baton itself, use the installed trusted CLI for live project operations. Test WIP runtimes only with isolated configuration, storage roots, and skill targets; the explicit development override disables write protection but does not isolate anything. Read [Runtime write protection and isolated WIP testing](docs/installation.md#runtime-write-protection) before invoking development commands that write.
+The Python runtime has no dependencies beyond the standard library; keep it that way.
+The only deliberate exception is the browser assets of `baton web`, vendored under
+`baton/web/static/vendor/` with their licenses (see `THIRD_PARTY_NOTICES.md`); any
+new or updated vendored asset must be permissively licensed, including everything it
+bundles.
 
-Skills under `agent-skills/` use the `baton-` prefix. `baton-workflow` supports implicit invocation with a configured slot-root description generated at installation; keep the other skills explicitly invoked with `disable-model-invocation: true` and `policy.allow_implicit_invocation: false`. When one skill delegates to another, direct its agent to read the complete installed `SKILL.md`. Keep references generic and self-contained. The wheel bundles skills alongside the runtime; review helper relative paths must work both from source and installed skill symlinks.
+Search for existing helpers first. Run tests targeted to the changed modules or
+behavior locally, expanding to adjacent modules when shared helpers change. Leave
+routine full-suite runs to CI. Run the full suite locally for major or cross-cutting
+changes, test harness or broad shared-fixture changes, explicit user requests, or
+diagnosis that requires it.
+A commit or task completion alone does not require a local full run.
+Report which checks ran and any CI results still pending.
+Put generated output in ignored `experiments/` directories.
+
+Keep skills self-contained. When delegating to another skill, require a complete
+read of its installed `SKILL.md`. Resolve helper paths from the skill's real
+location so source and installed symlinks both work.

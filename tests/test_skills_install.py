@@ -349,16 +349,27 @@ class SkillsInstallTest(unittest.TestCase):
 
     def test_bundled_policies_and_names(self) -> None:
         self.assertIn("baton-gdoc", SKILLS)
+        bundle = bundled_skills()
+        discovered = {path.parent.name for path in bundle.glob("*/SKILL.md")}
+        self.assertEqual(discovered, set(SKILLS), "Keep SKILLS in sync with agent-skills/*/SKILL.md")
         for name in SKILLS:
-            skill = bundled_skills() / name
+            skill = bundle / name
             with self.subTest(name=name):
-                self.assertIn(f"name: {name}\n", (skill / "SKILL.md").read_text())
+                self.assertTrue(name.startswith("baton-"), "Prefix bundled skill names with baton-")
+                header, separator, _ = (skill / "SKILL.md").read_text().partition("\n---\n")
+                self.assertTrue(header.startswith("---\n") and separator, "Missing SKILL.md frontmatter")
+                lines = header.splitlines()
+                self.assertEqual([line for line in lines if line.startswith("name:")], [f"name: {name}"])
+                disabled = [line for line in lines if line.startswith("disable-model-invocation:")]
                 if name == WORKFLOW:
-                    self.assertNotIn("disable-model-invocation: true", (skill / "SKILL.md").read_text())
-                    self.assertIn("allow_implicit_invocation: true", (skill / "agents/openai.yaml").read_text())
+                    self.assertIn(disabled, ([], ["disable-model-invocation: false"]))
                 else:
-                    self.assertIn("disable-model-invocation: true", (skill / "SKILL.md").read_text())
-                    self.assertIn("allow_implicit_invocation: false", (skill / "agents/openai.yaml").read_text())
+                    self.assertEqual(disabled, ["disable-model-invocation: true"])
+                metadata = (skill / "agents/openai.yaml").read_text()
+                expected = "true" if name == WORKFLOW else "false"
+                self.assertEqual(metadata.splitlines().count("policy:"), 1)
+                self.assertRegex(metadata, rf"(?m)^policy:\n  allow_implicit_invocation: {expected}$")
+                self.assertEqual(len(re.findall(r"(?m)^ +allow_implicit_invocation:", metadata)), 1)
 
 
 if __name__ == "__main__":
