@@ -24,18 +24,13 @@ Run `baton status --json` first. Inside a project, take its project name and rea
 project), read global `baton config show`. Propagate every other status or
 configuration error before launching any worker. Take the effective `review_loop`:
 
-- `focused_reviews`: an ordered list of exact, case-sensitive built-in catalog
-  names. The defaults are `performance`, `complexity`, `security`. Each entry
-  requests one dispatcher pass; duplicates request duplicate passes in order.
-  An empty list skips the focused phase.
-- `general_rounds`: the maximum number of general rounds, default ten. Zero skips
-  that phase. Stop early on a completed report with no accepted P0/P1/P2 findings.
+- `focused_reviews` requests one pass per catalog name in order, including
+  duplicates. An empty list skips focused review.
+- `general_rounds` caps general rounds. Zero skips general review.
 
-Project settings inherit omitted fields and replace the global focused list,
-including `[]`. Explicit task instructions override the schedule for this invocation
-without changing saved configuration; validate each focus they name against
-`review_focus_catalog` before launching workers. Preserve empty lists and zero, and
-never silently repair configuration.
+Apply explicit task overrides only to this invocation. Validate each focus name
+against `review_focus_catalog` with exact case before dispatch. Never silently
+repair configuration.
 
 Report the selected focuses and general-round limit. If both phases are disabled,
 report that zero reviews were requested and finish without launching workers or

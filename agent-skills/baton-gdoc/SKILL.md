@@ -60,8 +60,6 @@ From then on the Doc is the source of truth for its text.
   leaves the Doc alone. To start over on a Doc nobody has commented on, unlink and
   create again.
 
-Multi-tab Docs and files outside the project's artifact directory are refused.
-
 ## Pull
 
 `baton gdoc pull [PATH...] [--dry-run] [--no-push]` exports each linked Doc,
@@ -134,5 +132,3 @@ the text just before it. Take IDs from that list.
 
 Shared artifacts belong to the parent. Workers do not pull, push, link or unlink
 them; ask the parent through the blackboard, naming the file and what changed.
-From a branch checkout, the commands refuse other branches' subplans, and a pull
-of all links skips them.

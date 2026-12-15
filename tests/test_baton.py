@@ -1,7 +1,9 @@
+import ast
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -43,6 +45,24 @@ class BatonConfigurationTest(unittest.TestCase):
                              {key: root / "overrides" / key for key in variables})
             self.assertEqual(effective_paths({"paths": saved}, {"HOME": str(root)}),
                              {key: Path(value) for key, value in saved.items()})
+
+    def test_runtime_uses_only_the_standard_library(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
+        self.assertEqual(project["dependencies"], [], "Keep build and test tools out of runtime dependencies")
+        allowed = sys.stdlib_module_names | {"baton", "blackboard"}
+        for path in [root / "blackboard.py", *(root / "baton").rglob("*.py")]:
+            for node in ast.walk(ast.parse(path.read_bytes(), filename=str(path))):
+                if isinstance(node, ast.Import):
+                    modules = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+                    modules = [node.module]
+                else:
+                    continue
+                for module in modules:
+                    if module.partition(".")[0] not in allowed:
+                        self.fail(f"{path.relative_to(root)}:{node.lineno}: replace {module} "
+                                  "with a standard library import")
 
     def test_console_entrypoints_and_source_command(self) -> None:
         root = Path(__file__).resolve().parents[1]

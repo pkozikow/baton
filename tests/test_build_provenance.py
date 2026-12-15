@@ -37,27 +37,23 @@ class BuildProvenanceTest(unittest.TestCase):
 
     def test_wheel_contains_runtime_and_working_entrypoints(self) -> None:
         from hatchling.builders.wheel import WheelBuilder
+        from baton.skills_install import SKILLS
         source = Path(__file__).resolve().parents[1]
         wheel = Path(next(WheelBuilder(str(source)).build(directory=str(self.root))))
         with zipfile.ZipFile(wheel) as archive:
             names = archive.namelist()
             self.assertIn('baton/cli.py', names)
-            self.assertIn('baton/skills/baton-plan/SKILL.md', names)
-            for resource in ('SKILL.md', 'agents/openai.yaml'):
-                self.assertEqual(archive.read(f'baton/skills/baton-gdoc/{resource}'),
-                                 (source / 'agent-skills/baton-gdoc' / resource).read_bytes())
-            reference = 'baton-plan/references/validation.md'
-            self.assertEqual(archive.read(f'baton/skills/{reference}'),
-                             (source / 'agent-skills' / reference).read_bytes())
+            for skill in SKILLS:
+                directory = source / 'agent-skills' / skill
+                for resource in directory.rglob('*'):
+                    if resource.is_file():
+                        relative = resource.relative_to(directory).as_posix()
+                        packaged = f'baton/skills/{skill}/{relative}'
+                        self.assertIn(packaged, names, f'Include {skill} in the wheel in pyproject.toml')
+                        self.assertEqual(archive.read(packaged), resource.read_bytes())
             for name in ('performance', 'complexity', 'security'):
                 resource = f'baton/review_focuses/{name}.md'
                 self.assertEqual(archive.read(resource), (source / resource).read_bytes())
-            workflow = source / 'agent-skills/baton-workflow'
-            for resource in workflow.rglob('*'):
-                if resource.is_file():
-                    relative = resource.relative_to(workflow).as_posix()
-                    packaged = f'baton/skills/baton-workflow/{relative}'
-                    self.assertEqual(archive.read(packaged), resource.read_bytes())
             self.assertIn('baton/_build_info.json', names)
             self.assertIn('blackboard.py', names)
             web = source / 'baton/web/static'

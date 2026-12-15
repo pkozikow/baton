@@ -559,11 +559,18 @@ class WebTest(unittest.TestCase):
     def test_vendored_files_match_their_record(self) -> None:
         record = json.loads((VENDOR / "VENDORED.json").read_text())
         self.assertEqual(set(record), {"markdown-it", "mermaid"})
-        for library in record.values():
+        files = {"VENDORED.json"}
+        reviewed = {"MIT", "MIT (license file)", "ISC", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0",
+                    "MPL-2.0 OR Apache-2.0; used under Apache-2.0"}
+        for name, library in record.items():
+            files.update((library["file"], library["license_file"]))
+            for package, license_id in [(name, library["license"]), *library["bundled"].items()]:
+                self.assertIn(license_id, reviewed, f"Review {package}'s license and update THIRD_PARTY_NOTICES.md")
             data = (VENDOR / library["file"]).read_bytes()
             self.assertEqual(hashlib.sha256(data).hexdigest(), library["sha256"])
             self.assertEqual(len(data), library["bytes"])
             self.assertIn(library["version"], (VENDOR / library["license_file"]).read_text())
+        self.assertEqual({path.name for path in VENDOR.iterdir()}, files, "Record all vendor assets in VENDORED.json")
         self.assertIn("Apache License", (VENDOR / "mermaid.LICENSE.txt").read_text())
 
 
