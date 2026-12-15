@@ -172,7 +172,10 @@ Output format:
   Apply the [post-loop materiality rule](../baton-review-loop/SKILL.md#handle-changes-after-the-loop)
   to changes since the reviewed snapshot. Include baseline observations and
   unresolved material questions in the Phase 4 handoff.
-- Publish a draft PR following the repository's conventions: a subagent creates it for an independent branch (or outside the framework); in projects follow [Publishing PRs](../baton-workflow/references/branches-lifecycle.md#publishing-prs). Include the issue link when available.
+- Publish a draft PR following repository conventions. For independent branches
+  or work outside the framework, have a subagent create it. In projects, follow
+  [Publishing PRs](../baton-workflow/references/branches-lifecycle.md#publishing-prs).
+  Include the issue link when available. Leave draft status out of the description.
 
 ## Phase 4: Validate implementation
 
