@@ -158,6 +158,9 @@ Output format:
   [implementation guidance](references/implementation.md) to reuse or collect
   pre-change evidence and verify changes in small units.
 - Make the required code changes and add focused tests for new behavior.
+- Use code comments very rarely. Comment only to explain an important,
+  lasting reason that a reader cannot infer from the code itself. Never refer
+  to the plan or its details, such as gates or step numbers, in code comments.
 - Run individual tests relevant to changed code while iterating.
 - Run all repo-required checks for changed files, including linting, typing, and tests, and fix failures.
 - Commit the first full implementation before review so the runner sees the
@@ -175,7 +178,10 @@ Output format:
 - Publish a draft PR following repository conventions. For independent branches
   or work outside the framework, have a subagent create it. In projects, follow
   [Publishing PRs](../baton-workflow/references/branches-lifecycle.md#publishing-prs).
-  Include the issue link when available. Leave draft status out of the description.
+  Require a self-contained PR description, including when delegating. Assume
+  the reader has never seen the plan or any Baton project artifact. Explain
+  the problem, the change and how it was checked. Include the issue link when
+  available. Leave draft status out of the description.
 
 ## Phase 4: Validate implementation
 

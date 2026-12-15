@@ -96,6 +96,11 @@ is marked ready for review. If execution validation is pending, label it clearly
 Merge readiness requires applicable independent validation evidence, with
 material failures and required coverage gaps resolved.
 
+Make each PR description stand on its own, including each PR in a stack.
+Explain what changes relative to its base and why. Replace plan shorthand
+such as “passed Gate 2” with the behavior checked and the result. Readers
+must be able to understand the PR without the plan or any Baton project artifact.
+
 Independent branches use a PR subagent following repository conventions against
 the entry's `pr_base`.
 For native stacks, the parent publishes the group: run `gh stack submit --auto`
