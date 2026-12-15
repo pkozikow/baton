@@ -9,7 +9,7 @@ disable-model-invocation: true
 
 # Review Loop
 
-Resolve sibling skills and scripts relative to this skill after resolving its symlink. When delegating, supply the resolved absolute `SKILL.md` path and require a complete read. Explicit invocation includes routing or delegation by another skill.
+Resolve sibling skills and scripts relative to this skill after resolving its symlink. When delegating, supply the resolved absolute `SKILL.md` path and require a complete read.
 
 Before dispatching, read the complete [Worker dispatch](../baton-workflow/references/coordination.md#worker-dispatch) section, and follow the complete [Review-only specialists](../baton-workflow/references/coordination.md#review-only-specialists) section for every review worker. These standalone sections require no project startup or ownership claim. The parent owns durable outcomes and code changes, even when the broader task is implementation work.
 
@@ -66,8 +66,7 @@ failed approval or unresolved scope decision, and stop when the user asks.
    general phase, staying within the task's scope. Fix accepted P3 findings when
    the benefit warrants the scope; leave rejected or deferred findings unchanged
    and explain why. Run validation and commits required by the repository for
-   those changes. If there are no focused reviews, proceed directly to the general
-   phase.
+   those changes.
 4. Run general rounds sequentially, up to `general_rounds`. Each round is a fresh
    dry-run dispatcher pass with `Focus area: none` and no catalog guidance or
    focused model override; review workers must
@@ -91,12 +90,7 @@ failed approval or unresolved scope decision, and stop when the user asks.
    rounds on identical runs.
 7. If the general budget is exhausted without a clean pass, finish with the limit
    reached, findings fixed or unresolved, and validation status. Do not launch an
-   extra confirmation round. If `general_rounds` is zero, finish after the focused
-   phase and report that general review was skipped.
-
-Every pass is recorded by its dispatcher: inside a project, each run is saved with
-`baton review save` (a branch worker running this loop saves its own runs), so
-`baton review list` finds them later.
+   extra confirmation round.
 
 Finish with the configured and completed focused-pass counts, general rounds used
 and limit, each pass's coverage (N of M reviewers, with failed reviewers and their
