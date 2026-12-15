@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `baton-plan` adds task-specific baselines, incremental checks and reuse of
+  unaffected QA evidence. Design comparison runs on request. `baton-review-loop`
+  adds bounded checks for material disputes and limits post-loop confirmation.
+  See [Evidence during implementation](docs/skills.md#evidence-during-implementation).
+
 - `baton pause` no longer requires `--confirm-stopped` for unowned projects or
   after a verified clean exit of the Baton-launched owner. A held owner lease
   still blocks pause, regardless of the flag.

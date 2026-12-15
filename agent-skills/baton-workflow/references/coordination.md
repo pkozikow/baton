@@ -36,6 +36,9 @@ may use a lightweight handoff instead of a project task or full branch-worker
 startup. `apply-accepted-findings` and other source-editing assignments must use
 the project worker protocol below when inside a project.
 
+Read-only design proposers and evaluators and a bounded review-dispute
+specialist may use the same handoff within the invoking skill's limits.
+
 The dispatcher supplies exact repository/plan/base, authorized read scope, model,
 review mode/focus and report requirements. Integration reviewers also receive all
 worktrees, explicit branch/base pairs, master/subplans and relevant contracts.

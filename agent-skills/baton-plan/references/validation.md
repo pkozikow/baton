@@ -25,6 +25,7 @@ Supply a self-contained handoff with:
   worktree/base and committed candidate SHA(s), prerequisite/artifact versions,
   criteria/gaps, environment/tool versions, allowed commands/resources, scoped
   artifact directory and implementer/parent runtime recipients.
+- Recorded pre-change evidence and relevant gaps.
 
 Use the registered member worktree and matching task handoff, frozen at the
 specified candidate. Before QA, record actual HEAD and initial modified/untracked
@@ -47,6 +48,11 @@ Run or minimally compose existing tools first. Create a small project-local harn
 only for an uncovered criterion, explaining which native tools were insufficient
 and why.
 
+Exercise the candidate independently using the recorded pre-change evidence
+when comparison conditions still hold. Take a fresh baseline only when required
+or materially incomparable, in a separate authorized environment that leaves
+the candidate frozen. Report an unavailable comparison as a gap.
+
 Use planned acceptance criteria and regression budgets. Lifecycle, startup,
 repeated work, concurrency and resource changes need operational checks. Expand
 coverage for unanticipated risks revealed by anomalies. Compare candidate and
@@ -62,6 +68,10 @@ Explain suspected mechanisms, what reproductions exercise and rule out. Errors
 before useful work isolate the earlier path, including possible queueing, retries
 and cleanup; unrelated functional explanations do not dismiss time cost. Keep
 unresolved anomalies visible.
+
+When two fixes based on the same assumption fail the same check,
+[challenge the assumption](implementation.md#challenge-a-shared-assumption).
+Pass previous attempts, observations and limits to the implementer and parent.
 
 ## Report, fix and revalidate
 
@@ -79,10 +89,22 @@ new committed SHA(s); recheck affected behavior and justified adjacent regressio
 Label prior results accurately after revision/configuration changes and rerun
 affected checks.
 
+Apply the [post-loop materiality rule](../../baton-review-loop/SKILL.md#handle-changes-after-the-loop)
+to further code review after QA fixes.
+
 Report delivery/settlement is separate from acceptance. Material failures or missing
 required coverage prevent readiness; deferred optional work stays explicit. Never
 silently weaken criteria or indefinitely repeat identical blocked runs. Draft PRs
 may label pending validation; merge readiness requires applicable execution evidence.
+
+## Reuse after a rebase or unrelated change
+
+After initial independent QA, carry forward passing results for unaffected
+behavior by default. Link the prior run and label reused evidence. Revision
+churn alone needs no validator redispatch or full comparison against a new
+base. Independently rerun failed, missing, materially affected or meaningfully
+uncertain checks and any required fresh checks. Rerun affected parser checks
+when a shared decoder changes, even if the parser diff is empty.
 
 ## Artifacts
 

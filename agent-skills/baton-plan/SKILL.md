@@ -61,6 +61,11 @@ Ask focused questions only when missing information affects scope or acceptance.
 
 Include an issue link when supplied by the user or required by repository guidance. Use the repository's issue-tracking tools only when available and authorized; planning does not require a particular tracker. Preserve any repository-owned plan frontmatter and template.
 
+For engineering work, use the applicable parts of
+[implementation guidance](references/implementation.md#choose-evidence-before-editing)
+to plan the pre-change evidence. Distinguish observations already made from
+checks still due.
+
 When drafting or refining the plan:
 
 - Write or update the durable plan path and, for the project-level plan, its architecture brief.
@@ -69,6 +74,17 @@ When drafting or refining the plan:
 - Apply its triaged findings as described below.
 - Commit after every meaningful plan update. Include any corresponding architecture brief changes in the same commit.
 - After the initial version and every meaningful update, give an update proportional to the scope and decisions that need attention.
+
+### Design comparison on request
+
+Only on user request, compare two independently drafted designs at most once
+per plan. Give the proposers the same constraints and criteria. Have someone
+who proposed neither design evaluate both, using the planner if independent.
+Follow the [read-only specialist rules](../baton-workflow/references/coordination.md#review-only-specialists).
+Limit the work to analysis without recursive planning. Set a deadline and
+await all workers and processes. If incomplete, report the limitation and
+continue ordinary planning. Record the decisive trade-off and carry the chosen
+design through normal plan review.
 
 ### Architecture brief
 
@@ -138,9 +154,14 @@ Output format:
 
 - Confirm the plan is ready enough to implement.
 - Sync with the branch's expected PR base (`status --json`; the default branch outside the framework) before starting and after any major milestone. For native stack children, follow the multi-branch reference instead of pulling or merging the default branch.
+- Before editing, follow the applicable parts of
+  [implementation guidance](references/implementation.md) to reuse or collect
+  pre-change evidence and verify changes in small units.
 - Make the required code changes and add focused tests for new behavior.
 - Run individual tests relevant to changed code while iterating.
 - Run all repo-required checks for changed files, including linting, typing, and tests, and fix failures.
+- Commit the first full implementation before review so the runner sees the
+  patch.
 - After the first full implementation, read
   [baton-review-loop](../baton-review-loop/SKILL.md) completely and follow it to run
   the review loop.
@@ -148,6 +169,9 @@ Output format:
 - Commit the candidate and hand it to Phase 4 with exact SHAs,
   prerequisite/artifact versions, checks run and known issues. Branch implementers
   hand candidates to the parent rather than starting QA.
+  Apply the [post-loop materiality rule](../baton-review-loop/SKILL.md#handle-changes-after-the-loop)
+  to changes since the reviewed snapshot. Include baseline observations and
+  unresolved material questions in the Phase 4 handoff.
 - Publish a draft PR following the repository's conventions: a subagent creates it for an independent branch (or outside the framework); in projects follow [Publishing PRs](../baton-workflow/references/branches-lifecycle.md#publishing-prs). Include the issue link when available.
 
 ## Phase 4: Validate implementation

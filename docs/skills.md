@@ -31,6 +31,19 @@ All other skills require explicit invocation, with both
 not been installed separately. Installing and updating skills is covered in
 [Installation](installation.md#skills-only).
 
+## Evidence during implementation
+
+Use [task-specific evidence](../agent-skills/baton-plan/references/implementation.md)
+for bugs, features, refactors and performance changes. Capture the relevant
+baseline before editing, verify changes in small units and test a shared
+assumption after two fixes based on it fail the same check. Compare
+independently drafted designs only on request, at most once per plan.
+
+The review parent [checks material factual disputes](../agent-skills/baton-review-loop/SKILL.md#reproduce-a-disputed-finding)
+directly first. [Further review](../agent-skills/baton-review-loop/SKILL.md#handle-changes-after-the-loop)
+is limited to one general confirmation for behavior changes within the
+remaining review budget.
+
 ## Independent implementation validation
 
 Skill-invocation syntax depends on the agent; these examples use the slash form.
@@ -39,6 +52,9 @@ Skill-invocation syntax depends on the agent; these examples use the slash form.
 Phase 4 uses independent workers to exercise acceptance and recheck fixes.
 Custom project harnesses and reports live under `validation/` beside the plan.
 See the [validation procedure](../agent-skills/baton-plan/references/validation.md).
+
+After initial QA, [reuse passing evidence for unaffected behavior](../agent-skills/baton-plan/references/validation.md#reuse-after-a-rebase-or-unrelated-change)
+and independently recheck material effects and meaningful uncertainty.
 
 ## Review runs
 

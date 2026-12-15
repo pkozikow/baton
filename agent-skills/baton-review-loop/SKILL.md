@@ -50,6 +50,14 @@ schedule counts dispatcher passes, not individual provider calls.
 At any point, stop and report the blocker for a required external dependency,
 failed approval or unresolved scope decision, and stop when the user asks.
 
+Before using a pass's findings or crediting it as clean, compare current HEAD
+and the merge base recomputed from HEAD and the expected reliable base with
+the run's `head_sha` and `merge_base`. Advance of the base tip alone preserves
+freshness when the merge base stays the same. Keep the checkout free of
+interfering changes. If the snapshot differs, recheck findings against the
+current candidate and withhold clean credit for the pass.
+Make this determination before applying the pass's own fixes.
+
 1. Resolve the repository and base ref. Unless the task specifies another base,
    use `Base ref: default`. The runner resolves the current project entry's PR base
    from `baton status --json`, or the repository default outside a project. If it
@@ -67,6 +75,8 @@ failed approval or unresolved scope decision, and stop when the user asks.
    worker and its launched processes before applying fixes or returning; never
    return with a launched review pending. Retain each report's `accept`, `reject`,
    and `defer` triage.
+   [Check material factual disagreements](#reproduce-a-disputed-finding)
+   before applying the focused triage.
 3. As the parent agent, address all accepted focused P0/P1/P2 findings before the
    general phase, staying within the task's scope. Fix accepted P3 findings when
    the benefit warrants the scope; leave rejected or deferred findings unchanged
@@ -79,7 +89,8 @@ failed approval or unresolved scope decision, and stop when the user asks.
    not modify files. From the second round on, add the findings earlier rounds
    rejected or deferred to that round's `Extra review focus`, each with its
    one-line rationale, marked "already triaged; re-raise only with new evidence".
-   Read its final triaged report, apply accepted fixes as the
+   Read its final triaged report. Use the same [dispute rules](#reproduce-a-disputed-finding)
+   before applying fixes or crediting the round as clean. Apply accepted fixes as the
    parent under the same rules as step 3, and validate and commit changes before
    another round.
 5. Stop the general phase early on a clean round: a completed report with no
@@ -108,3 +119,34 @@ and limit, each pass's coverage (N of M reviewers, with failed reviewers and the
 reasons), accepted fixes, validation, rejected/deferred or unresolved findings,
 and the stopping reason. Distinguish a clean general review from a skipped phase,
 a coverage blocker or an exhausted budget.
+
+## Reproduce a disputed finding
+
+When a factual disagreement could materially change triage, the parent checks
+the evidence directly first. Ordinary rejections need no escalation. If a
+bounded, authorized check could resolve a remaining question, the parent may
+assign one [read-only specialist](../baton-workflow/references/coordination.md#review-only-specialists)
+total for the loop. Supply the reviewed snapshot, competing predictions,
+allowed resources and a time limit. Verify probes are safe and authorized.
+Keep secrets out, never run untrusted commands, and prohibit edits and recursion.
+Await the specialist and processes before editing. Preserve the original
+triage and use the parent's reasoned disposition for fixes and clean credit.
+Hand meaningful uncertainty to applicable QA. An inconclusive probe alone
+does not block a clean round or add review passes. Actual material findings
+still count. A probe adds no reviewer or QA coverage.
+
+## Handle changes after the loop
+
+For mechanical changes such as formatting, non-behavioral P3 fixes or
+unchanged-patch rebases with unaffected behavior, run affected checks and label
+the unreviewed delta. Keep the review result on its original snapshot. Such a
+delta alone creates no coverage gap. Apply the same materiality check to head or
+merge-base changes after the loop.
+
+Only behavior changes warrant consideration for confirmation, including QA
+fixes and behavior-changing P3 fixes after an otherwise clean round. If needed,
+commit the delta and use at most one general confirmation pass total within
+the remaining configured budget. Follow the general-pass rules, apply accepted
+fixes, and validate and commit changes as usual. Then stop even if budget
+remains, without restarting focused review or recursing. If no pass remains,
+record the material delta and any review gap.
