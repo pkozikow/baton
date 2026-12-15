@@ -90,11 +90,14 @@ checkout, because it moves the worktree. When a single-branch project grows,
 wait for or stop the active worker first and give any replacement the new path.
 ## Publishing PRs
 
-Publish draft PRs only within authorized implementation work. Drafts may expose
-pending execution validation when clearly labeled; merge readiness requires the
-applicable independent validation evidence, with material failures and required
-coverage gaps resolved. Independent branches
-use a PR subagent following repository conventions against the entry's `pr_base`.
+Publish draft PRs only within authorized implementation work. Use the PR state
+alone to indicate draft status so the description stays accurate when the PR
+is marked ready for review. If execution validation is pending, label it clearly.
+Merge readiness requires applicable independent validation evidence, with
+material failures and required coverage gaps resolved.
+
+Independent branches use a PR subagent following repository conventions against
+the entry's `pr_base`.
 For native stacks, the parent publishes the group: run `gh stack submit --auto`
 (it pushes every branch and opens draft PRs on the right bases) from a member
 checkout of the group, after rebasing any child with `needs_rebase` and running
