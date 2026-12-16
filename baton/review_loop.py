@@ -6,7 +6,8 @@ from typing import Any
 from .providers import PROVIDERS, effective_models, resolve_review_model, validate_review_models
 
 DEFAULT_FOCUSED_REVIEWS = ("performance", "complexity", "security")
-DEFAULT_GENERAL_ROUNDS = 10
+DEFAULT_GENERAL_ROUNDS = 3
+REVIEW_LOOP_MODES = ("fixed", "adaptive")
 
 
 def review_focus_catalog() -> dict[str, str]:
@@ -21,13 +22,16 @@ def review_focus_catalog() -> dict[str, str]:
     return catalog
 
 
-def _scope(settings: Any, config: dict[str, Any], label: str, repair: str) -> dict[str, Any]:
+def _scope(settings: Any, config: dict[str, Any], label: str, repair: str | None = None) -> dict[str, Any]:
     try:
         if not isinstance(settings, dict):
             raise ValueError("review_loop must be an object")
-        unknown = settings.keys() - {"focused_reviews", "general_rounds", "focused_review_models"}
+        unknown = settings.keys() - {"mode", "focused_reviews", "general_rounds", "focused_review_models"}
         if unknown:
             raise ValueError("Unknown review_loop settings: " + ", ".join(sorted(map(str, unknown))))
+        if "mode" in settings and settings["mode"] not in REVIEW_LOOP_MODES:
+            repair = repair or "baton config set --review-loop-mode fixed"
+            raise ValueError("review_loop.mode must be fixed or adaptive")
         catalog = review_focus_catalog()
         if "focused_reviews" in settings:
             focuses = settings["focused_reviews"]
@@ -46,19 +50,21 @@ def _scope(settings: Any, config: dict[str, Any], label: str, repair: str) -> di
                 resolve_review_model(provider, model, config.get("model_tiers", {}))
         return settings
     except ValueError as error:
+        if repair is None:
+            repair = ("baton config set --review-focus performance --review-focus complexity --review-focus security; "
+                      "for model errors use --remove-focused-review-model AREA.PROVIDER or --clear-focused-review-models")
         raise ValueError(f"{label}: {error}. Repair with {repair}") from error
 
 
 def effective_review_loop(config: dict[str, Any], project: dict[str, Any] | None = None) -> dict[str, Any]:
-    global_settings = _scope(config.get("review_loop", {}), config, "Global review_loop",
-                             "baton config set --review-focus performance --review-focus complexity --review-focus security; "
-                             "for model errors use --remove-focused-review-model AREA.PROVIDER or --clear-focused-review-models")
+    global_settings = _scope(config.get("review_loop", {}), config, "Global review_loop")
     local = {} if project is None else _scope(project.get("review_loop", {}), config,
                 f"Project {project.get('name', '<project>')} review_loop",
                 f"baton config set --selector {project.get('name', '<project>')} --inherit-review-loop")
-    merged = {"focused_reviews": list(DEFAULT_FOCUSED_REVIEWS), "general_rounds": DEFAULT_GENERAL_ROUNDS}
+    merged = {"mode": "fixed", "focused_reviews": list(DEFAULT_FOCUSED_REVIEWS),
+              "general_rounds": DEFAULT_GENERAL_ROUNDS}
     for settings in (global_settings, local):
-        for key in ("focused_reviews", "general_rounds"):
+        for key in ("mode", "focused_reviews", "general_rounds"):
             if key in settings:
                 merged[key] = list(settings[key]) if key == "focused_reviews" else settings[key]
     models: dict[str, dict[str, str]] = {}

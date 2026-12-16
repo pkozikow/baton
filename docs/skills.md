@@ -229,18 +229,29 @@ and reads project configuration; only status exit 3 permits global fallback.
 Other status errors stop dispatch. See [Review-loop configuration](configuration.md#review-loop)
 for schedules, inheritance, model precedence, validation and repair.
 
+With the default `fixed` mode every listed focus runs. In `adaptive` mode the
+parent inspects the PR diff and explains which focuses it can safely skip.
+A display change might skip every focus. A one-line permission change still
+calls for a configured security pass. If findings or fixes reveal new risks,
+the parent runs relevant skipped passes. Both modes use the same providers,
+models and general-round rules.
+See [adaptive selection](../agent-skills/baton-review-loop/SKILL.md#select-focused-reviews)
+for the rubric.
+
 A named pass carries its `Focus area: NAME` and `Project selector: PROJECT` through
 the dispatcher and executor to `baton review run --focus-area NAME --selector
 PROJECT`, which resolves the catalog text (`baton review focus NAME` prints it) and
 injects it once. Ad-hoc `--extra-prompt` text is additive. General passes omit
 focused context; plan reviews reject a focus area.
 
-A general round is clean only with no accepted P0/P1/P2 findings and at least two
-reviewers that produced a review (one when only one reviewer is configured). A
-round that cannot be clean for a reason the next round would repeat, such as a
-reviewer that keeps failing, ends the general phase after its fixes as a coverage
-blocker. From the second round on, earlier rounds' rejected and deferred findings
-are passed as extra focus, so reviewers re-raise them only with new evidence.
+A clean general round requires a fresh report, no accepted P0/P1/P2 findings
+and reviews from at least two reviewers (one if only one is configured).
+After a non-clean round, continue up to `general_rounds`, even if the only
+issue was a stale snapshot or a first timeout that left too few reviews.
+If the next round would repeat a failure that prevents a clean result, finish
+the fixes and report a coverage blocker instead. From the second round on,
+reviewers receive earlier rounds' rejected and deferred findings as extra
+focus and re-raise them only with new evidence.
 
 The dispatcher awaits every reviewer and owns durable outcome reporting, including
 saving each run inside a project. Review-only

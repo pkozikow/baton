@@ -11,7 +11,7 @@ import test_review_configuration as fixtures
 class ReviewLoopSettingsTest(unittest.TestCase):
     def test_defaults_and_partial_settings_are_independent_copies(self) -> None:
         defaults = effective_review_loop({})
-        self.assertEqual(defaults, {"focused_reviews": list(DEFAULT_FOCUSED_REVIEWS),
+        self.assertEqual(defaults, {"mode": "fixed", "focused_reviews": list(DEFAULT_FOCUSED_REVIEWS),
                                     "general_rounds": DEFAULT_GENERAL_ROUNDS, "focused_review_models": {}})
         defaults["focused_reviews"].clear()
         self.assertEqual(effective_review_loop({})["focused_reviews"], list(DEFAULT_FOCUSED_REVIEWS))
@@ -23,20 +23,22 @@ class ReviewLoopSettingsTest(unittest.TestCase):
         resolved["focused_reviews"].append("performance")
         self.assertEqual(original, before)
         self.assertEqual(effective_review_loop({"review_loop": {"general_rounds": 0, "focused_review_models": {}}}),
-                         {"focused_reviews": list(DEFAULT_FOCUSED_REVIEWS), "general_rounds": 0, "focused_review_models": {}})
+                         {"mode": "fixed", "focused_reviews": list(DEFAULT_FOCUSED_REVIEWS),
+                          "general_rounds": 0, "focused_review_models": {}})
 
     def test_zero_phases_and_unbounded_counts(self) -> None:
         for rounds in (0, 1, 27, 10000):
             with self.subTest(rounds=rounds):
                 self.assertEqual(effective_review_loop({"review_loop": {"focused_reviews": [],
                                                                          "general_rounds": rounds, "focused_review_models": {}}}),
-                                 {"focused_reviews": [], "general_rounds": rounds, "focused_review_models": {}})
+                                 {"mode": "fixed", "focused_reviews": [], "general_rounds": rounds, "focused_review_models": {}})
         focuses = ["security", "complexity", "security"]
         self.assertEqual(effective_review_loop({"review_loop": {"focused_reviews": focuses}})["focused_reviews"],
                          focuses)
 
     def test_invalid_settings_are_rejected(self) -> None:
         invalid = (None, [], "default", False, {"unknown": 1}, {"focused_review": []},
+                   *({"mode": value} for value in (None, False, [], {}, "", "ADAPTIVE", "auto")),
                    *({"focused_reviews": value} for value in (None, "security", [None], [1], [""], [" \n "], ["bad\0prompt"])),
                    *({"general_rounds": value} for value in (None, True, False, -1, 1.5, "3")))
         for settings in invalid:
@@ -54,7 +56,7 @@ class ReviewLoopConfigurationTest(unittest.TestCase):
         result = self.cli("set", "--review-focus", focuses[0], "--review-focus", focuses[1],
                           "--review-focus", focuses[2], "--general-review-rounds", "27",
                           "--repo-alias", "api=backend")
-        expected = {"focused_reviews": focuses, "general_rounds": 27, "focused_review_models": {}}
+        expected = {"mode": "fixed", "focused_reviews": focuses, "general_rounds": 27, "focused_review_models": {}}
         self.assertEqual(json.loads(result.stdout)["review_loop"], expected)
         saved = json.loads(self.config.read_text())
         self.assertEqual(effective_review_loop(saved), expected)
@@ -65,7 +67,8 @@ class ReviewLoopConfigurationTest(unittest.TestCase):
                    "plan_review_model": {"codex": "default"}, "custom_setting": "preserved"})
         self.cli("init")
         saved = json.loads(self.config.read_text())
-        self.assertEqual(saved["review_loop"], {"focused_reviews": [], "general_rounds": 0, "focused_review_models": {}})
+        disabled = {"mode": "fixed", "focused_reviews": [], "general_rounds": 0, "focused_review_models": {}}
+        self.assertEqual(saved["review_loop"], disabled)
         self.assertEqual(saved["plan_review_model"], {"codex": "default"})
         self.assertEqual(saved["custom_setting"], "preserved")
         before, modified = self.config.read_bytes(), self.config.stat().st_mtime_ns
@@ -73,15 +76,18 @@ class ReviewLoopConfigurationTest(unittest.TestCase):
         self.assertEqual(self.config.read_bytes(), before)
         self.assertEqual(self.config.stat().st_mtime_ns, modified)
         data = json.loads(self.cli("set", "--review-focus", "security").stdout)
-        self.assertEqual(data["review_loop"], {"focused_reviews": ["security"], "general_rounds": 0, "focused_review_models": {}})
+        self.assertEqual(data["review_loop"], disabled | {"focused_reviews": ["security"]})
         data = json.loads(self.cli("set", "--no-focused-reviews").stdout)
-        self.assertEqual(data["review_loop"], {"focused_reviews": [], "general_rounds": 0, "focused_review_models": {}})
+        self.assertEqual(data["review_loop"], disabled)
         data = json.loads(self.cli("set", "--general-review-rounds", "4").stdout)
-        self.assertEqual(data["review_loop"], {"focused_reviews": [], "general_rounds": 4, "focused_review_models": {}})
+        self.assertEqual(data["review_loop"], disabled | {"general_rounds": 4})
 
     def test_partial_settings_resolve_and_initialize_missing_fields(self) -> None:
-        for settings, expected in (({"focused_reviews": []}, {"focused_reviews": [], "general_rounds": 10, "focused_review_models": {}}),
-                                   ({"general_rounds": 0, "focused_review_models": {}}, {"focused_reviews": list(DEFAULT_FOCUSED_REVIEWS), "general_rounds": 0, "focused_review_models": {}})):
+        defaults = {"mode": "fixed", "focused_reviews": list(DEFAULT_FOCUSED_REVIEWS),
+                    "general_rounds": 3, "focused_review_models": {}}
+        for settings in ({"focused_reviews": []}, {"general_rounds": 0}, {"general_rounds": 10},
+                         {"mode": "adaptive"}):
+            expected = defaults | settings
             with self.subTest(settings=settings):
                 self.save({"review_loop": settings})
                 before = self.config.read_bytes()
@@ -89,6 +95,17 @@ class ReviewLoopConfigurationTest(unittest.TestCase):
                 self.assertEqual(self.config.read_bytes(), before)
                 self.cli("init")
                 self.assertEqual(json.loads(self.config.read_text())["review_loop"], expected)
+
+    def test_mode_can_be_repaired_without_changing_the_schedule(self) -> None:
+        schedule = {"focused_reviews": ["security", "security"], "general_rounds": 10,
+                    "focused_review_models": {"security": {"codex": "default"}}}
+        self.save({"review_loop": schedule | {"mode": "auto"}})
+        self.assertIn("Repair with baton config set --review-loop-mode fixed", self.cli("show", ok=False).stderr)
+        with self.assertRaisesRegex(ValueError, "baton config set --selector demo --inherit-review-loop"):
+            effective_review_loop({}, {"name": "demo", "review_loop": {"mode": "auto"}})
+        for mode in ("adaptive", "fixed"):
+            self.cli("set", "--review-loop-mode", mode)
+            self.assertEqual(json.loads(self.cli("show").stdout)["review_loop"], schedule | {"mode": mode})
 
     def test_invalid_cli_updates_never_write_unrelated_settings(self) -> None:
         self.save({"review_loop": {"focused_reviews": ["security"], "general_rounds": 0, "focused_review_models": {}},
@@ -100,15 +117,16 @@ class ReviewLoopConfigurationTest(unittest.TestCase):
                 result = self.cli("set", *args, "--repo-alias", "web=frontend", ok=False)
                 self.assertIn("review_loop", result.stderr)
                 self.assertEqual(self.config.read_bytes(), before)
-        result = subprocess.run([str(fixtures.ROOT / "bin/baton"), "config", "set", "--no-focused-reviews",
-                                 "--review-focus", "Security"], env=self.env, cwd=fixtures.ROOT,
-                                capture_output=True, text=True)
-        self.assertEqual(result.returncode, 2)
-        self.assertEqual(self.config.read_bytes(), before)
+        for args in (("--no-focused-reviews", "--review-focus", "Security"), ("--review-loop-mode", "auto")):
+            with self.subTest(args=args):
+                result = subprocess.run([str(fixtures.ROOT / "bin/baton"), "config", "set", *args],
+                                        env=self.env, cwd=fixtures.ROOT, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(self.config.read_bytes(), before)
 
     def test_invalid_saved_loop_blocks_show_init_and_updates_without_writes(self) -> None:
         for settings in (None, [], {"focused_reviews": "security"}, {"focused_reviews": ["bad\0prompt"]},
-                         {"general_rounds": True}, {"general_rounds": -1}, {"general_round": 0}):
+                         {"mode": "auto"}, {"general_rounds": True}, {"general_rounds": -1}, {"general_round": 0}):
             with self.subTest(settings=settings):
                 self.save({"review_loop": settings})
                 before = self.config.read_bytes()

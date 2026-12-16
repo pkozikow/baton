@@ -25,6 +25,24 @@ class ReviewConfigurationRecoveryTest(unittest.TestCase):
         hook.chmod(0o755)
         self.env["GIT_CONFIG_VALUE_3"] = str(hooks)
 
+    def test_project_mode_overrides_and_inherits_independently_of_rounds(self) -> None:
+        self.make_repo("alpha")
+        self.create("alpha")
+        self.cli("config", "set", "--review-loop-mode", "adaptive", "--general-review-rounds", "5")
+        project = ("config", "set", "--selector", "example")
+        data = json.loads(self.cli(*project, "--general-review-rounds", "0").stdout)
+        self.assertEqual(data["review_loop"]["mode"], "adaptive")
+        self.assertEqual(data["project_review_loop"], {"general_rounds": 0})
+        self.cli(*project, "--review-loop-mode", "fixed")
+        self.cli(*project, "--inherit-review-loop", "--review-loop-mode", "adaptive", ok=False)
+        data = json.loads(self.cli("config", "show", "--selector", "example").stdout)
+        self.assertEqual(data["project_review_loop"], {"mode": "fixed", "general_rounds": 0})
+        self.assertEqual(data["review_loop"]["mode"], "fixed")
+        data = json.loads(self.cli(*project, "--inherit-review-loop").stdout)
+        self.assertEqual(data["project_review_loop"], {})
+        self.assertEqual(data["review_loop"]["mode"], "adaptive")
+        self.assertEqual(data["review_loop"]["general_rounds"], 5)
+
     def test_failed_commit_reconciles_before_next_update(self) -> None:
         self.make_repo("alpha")
         self.create("alpha")
