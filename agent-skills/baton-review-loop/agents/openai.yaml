@@ -1,7 +1,7 @@
 interface:
   display_name: "Baton Review Loop"
-  short_description: "Run fixed or adaptive peer reviews"
-  default_prompt: "Use $baton-review-loop to select and run reviews according to the configured mode and limits."
+  short_description: "Select focused reviews and run general rounds"
+  default_prompt: "Use $baton-review-loop to select focused reviews and run general rounds up to the configured limit."
 
 policy:
   allow_implicit_invocation: false

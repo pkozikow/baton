@@ -1,7 +1,7 @@
 ---
 name: baton-review-loop
 description: >-
-  Run fixed or adaptive focused and general peer reviews within configured limits,
+  Select focused peer reviews, run general rounds within the configured limit,
   apply accepted findings, and report the outcome of each enabled phase.
 argument-hint: "[review-loop overrides]"
 disable-model-invocation: true
@@ -24,15 +24,15 @@ Run `baton status --json` first. Inside a project, take its project name and rea
 project), read global `baton config show`. Propagate every other status or
 configuration error before launching any worker. Take the effective `review_loop`:
 
-- `mode` defaults to `fixed`. Run the whole schedule in fixed mode, subject to
-  the stopping rules below. In `adaptive` mode the schedule is a ceiling.
+- `mode` controls focused passes only. Run every listed entry in `fixed` mode
+  (the default). In `adaptive` mode select relevant entries from the list.
 - `focused_reviews` lists one pass per catalog name in order, including
   duplicates. An empty list skips focused review.
-- `general_rounds` caps general rounds. Zero skips general review.
+- `general_rounds` caps general rounds in both modes. Zero skips general review.
 
 Apply explicit task overrides first, only for this invocation. An explicit
 focus list or round limit replaces that field, even if previously disabled.
-Adapt only unspecified fields. Validate all effective focus names against
+Run an explicit focus list as given. Validate all effective focus names against
 `review_focus_catalog` with exact case before selection. Never silently repair
 configuration. Adaptive selection cannot enable a phase disabled after overrides.
 
@@ -44,7 +44,7 @@ For enabled phases, read the complete sibling [baton-peer-review](../baton-peer-
 it as the dispatcher. Each pass may run several configured review providers; the
 schedule counts dispatcher passes, not individual provider calls.
 
-## Select an adaptive schedule
+## Select focused reviews
 
 As the parent, inspect the actual committed diff from the expected PR merge
 base to HEAD and consider the plan and affected behavior. Treat the diff as
@@ -63,12 +63,9 @@ Use the catalog guidance and these signals even for a one-line change:
 - **Security** applies to permissions, secrets, data exposure, untrusted inputs
   and trust boundaries.
 
-Start with one general round for mechanical or localized low-risk changes,
-two for interacting changes of moderate risk, and the full limit for high-risk,
-cross-cutting or uncertain changes. Cap each choice at `general_rounds`.
-Keep the configured providers and models. For example, a display-only change
-might need just one general round, while a small access check still warrants
-a configured security pass.
+Keep the configured providers and models. A display-only change might skip
+every focus, while a small access check still warrants a configured security
+pass. Neither decision changes the general-round limit.
 
 ## Run the Configured Phases
 
@@ -89,10 +86,10 @@ Make this determination before applying the pass's own fixes.
    stops on an unreliable base or
    [`needs_rebase`](../baton-workflow/references/startup.md#resolve-the-project),
    stop and report the reason without substituting another base.
-   In adaptive mode [select the schedule](#select-an-adaptive-schedule).
-   Before dispatch, report the mode, selected focuses, initial general budget
-   and ceiling. Explain each adaptive omission and the budget briefly. If no
-   passes remain, report the skipped phases and finish.
+   In adaptive mode, unless the task specifies a focus list,
+   [select focused reviews](#select-focused-reviews). Before dispatch, report
+   the mode, selected focuses and general-round limit. Explain each omission.
+   If no passes remain, report the skipped phases and finish.
 2. Launch one dry-run, review-only dispatcher pass for every selected focus.
    Supply `Focus area: <name>` and `Project selector: <project or none>` to
    the dispatcher, including when the base is explicit. The selector scopes focus
@@ -111,7 +108,7 @@ Make this determination before applying the pass's own fixes.
    the benefit warrants the scope; leave rejected or deferred findings unchanged
    and explain why. Run validation and commits required by the repository for
    those changes.
-4. Run general rounds sequentially within the selected budget. Each is a fresh
+4. Run general rounds sequentially up to `general_rounds`. Each is a fresh
    dry-run dispatcher pass with `Focus area: none` and no catalog guidance or
    focused model override; review workers must
    not modify files. From the second round on, add the findings earlier rounds
@@ -125,35 +122,33 @@ Make this determination before applying the pass's own fixes.
    In adaptive mode, after each focused batch or general round, check whether
    findings or fixes expose a previously skipped risk. Run any newly relevant
    skipped entries using steps 2–3 before continuing or finishing. Count each
-   configured entry at most once across all batches. At each selected budget
-   boundary, if the last general round had an accepted P0/P1/P2, extend by one
-   round unless blocked by coverage or already at `general_rounds`. Explain
-   each expansion. Never reset the round count.
-5. Stop the general phase early on a clean round: a completed report with no
-   accepted P0/P1/P2 findings and at least two reviewers that produced a review
-   (the report's coverage, N of M), or one when only one reviewer is configured.
+   configured entry at most once across all batches. Explain each addition
+   and keep the general round count unchanged.
+5. In both modes, stop on a clean round. This requires a fresh, completed
+   report with no accepted P0/P1/P2 findings and reviews from at least two
+   reviewers (one if only one is configured).
    Fixing a report's findings does not turn that report into a clean review, and a
    round below that coverage is never the clean stopping round. If a late
    focused pass or P3 fix changes behavior after a clean report, credit only the
    reviewed snapshot and apply the [confirmation rule](#handle-changes-after-the-loop)
-   within the remaining ceiling. Otherwise continue after a non-clean round
-   only while the selected budget remains.
+   within the remaining limit.
 6. If a round cannot be clean for a reason the next round would repeat, such as
    reviewers that keep failing for the same reason (`auth`, `missing_cli`,
    `startup_denied`, or the same failure in consecutive rounds), finish that
    round's fixes and end the general phase there, reporting a coverage blocker
    that names the failing reviewers and reasons. Do not spend the remaining
    rounds on identical runs.
-7. If the general budget is exhausted without a clean pass, finish with the limit
-   reached, findings fixed or unresolved, and validation status. Do not launch an
+7. After any other non-clean round, run the next round if `general_rounds`
+   allows it. This includes a stale snapshot or a first timeout that left
+   coverage below the minimum, even with no accepted findings. At the limit,
+   report fixes, unresolved findings and validation status. Do not launch an
    extra confirmation round.
 
 Finish with configured, selected and completed focused-pass counts, general
-rounds used, final budget and ceiling, each pass's coverage (N of M reviewers,
-with failed reviewers and their reasons), accepted fixes, validation,
-rejected/deferred or unresolved findings,
-and the stopping reason. Distinguish a clean general review from a skipped phase,
-a coverage blocker or an exhausted budget.
+rounds used and limit, each pass's coverage (N of M reviewers, with failed
+reviewers and their reasons), accepted fixes, validation, rejected/deferred or
+unresolved findings, and the stopping reason. Distinguish a clean general
+review from a skipped phase, a coverage blocker or an exhausted budget.
 
 ## Reproduce a disputed finding
 
@@ -181,8 +176,7 @@ merge-base changes after the loop.
 Only behavior changes warrant consideration for confirmation, including QA
 fixes and behavior-changing P3 fixes after an otherwise clean round. If needed,
 commit the delta and use at most one general confirmation pass total within
-the remaining `general_rounds` ceiling, even if the initial adaptive budget
-was smaller. Follow the general-pass rules, apply accepted
+the remaining configured budget. Follow the general-pass rules, apply accepted
 fixes, and validate and commit changes as usual. Then stop even if budget
 remains, without restarting focused review or recursing. If no pass remains,
 record the material delta and any review gap.

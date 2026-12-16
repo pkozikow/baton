@@ -3,7 +3,7 @@
 ## Unreleased
 
 - `baton config set --review-loop-mode adaptive` lets the review-loop skill
-  skip irrelevant focused reviews and scale general rounds to each PR's risk.
+  skip irrelevant focused reviews and add them back if new risks emerge.
   The default mode stays fixed. The default general round limit drops from
   10 to 3 in both modes. Saved limits are unchanged.
   See [Review loop](docs/configuration.md#review-loop).

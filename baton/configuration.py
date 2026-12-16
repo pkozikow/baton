@@ -195,7 +195,7 @@ def main(argv: list[str] | None = None) -> int:
     setter.add_argument("--artifacts-merge-method", choices=("merge", "squash"),
                         help="Merge method for artifact pull requests (default: merge)")
     setter.add_argument("--review-loop-mode", choices=REVIEW_LOOP_MODES,
-                        help="Run the fixed schedule (default) or adapt it to the PR within configured limits")
+                        help="Run all configured focuses (fixed, default) or select by PR risk (adaptive)")
     focused_reviews = setter.add_mutually_exclusive_group()
     focused_reviews.add_argument("--review-focus", action="append", metavar="NAME",
                                  help="Replace focused review catalog names (repeatable; order is preserved)")

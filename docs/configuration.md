@@ -259,7 +259,7 @@ supported.
 
 | Key | `config set` flags | Meaning |
 | --- | --- | --- |
-| `mode` | `--review-loop-mode fixed\|adaptive` | Run the configured schedule (`fixed`, default) or let the agent reduce it for each diff (`adaptive`) |
+| `mode` | `--review-loop-mode fixed\|adaptive` | Run every listed focus (`fixed`, default) or select focuses by PR risk (`adaptive`) |
 | `focused_reviews` | `--review-focus NAME` (repeatable; replaces the list), `--no-focused-reviews` | Ordered focused passes, one dispatcher pass per entry; duplicates repeat and `[]` skips the phase. Default: all three |
 | `general_rounds` | `--general-review-rounds COUNT` | Maximum general rounds, stopping early on a clean report; `0` skips the phase. Default: 3 |
 | `focused_review_models` | `--focused-review-model AREA.PROVIDER=MODEL`, `--remove-focused-review-model AREA.PROVIDER`, `--clear-focused-review-models` | Model for one focus area and provider |
@@ -281,19 +281,18 @@ exclusive with other review-loop flags). `config init` takes no selector. Omitte
 settings keep their saved values, and disabling both phases requests zero reviews.
 
 In adaptive mode the [review-loop skill](skills.md#review-loop-schedule)
-treats the effective list and round limit as ceilings. It explains any skipped
-focus, keeps uncertain ones and can expand the schedule if new risks emerge.
-`config show` displays the ceilings. The agent chooses the schedule for each
-PR without saving it. Existing saved limits, including 10, remain in effect
-until changed with `--general-review-rounds`.
+selects from the configured focus list without changing it. It explains any
+skipped focus, keeps uncertain ones and can run skipped passes if new risks
+emerge. Both modes use the same general-round limit and stopping rules.
+Existing saved limits, including 10, remain in effect until changed with
+`--general-review-rounds`.
 
 Precedence:
 
 - **Schedule:** a review-loop request may name focuses or a round limit for that
   run only (catalog names only, nothing saved); then project fields; then global
   fields; then built-in defaults. A project's focus list replaces the global list,
-  including `[]`. An explicit request fixes that field for the run. Adaptive
-  selection still applies to unspecified fields.
+  including `[]`. An explicit focus list runs as given in either mode.
 - **Focused models**, per focus/provider pair: project pair, then global pair,
   then the provider's normal `implementation_review_model`. Overrides never enable
   reviewers or change plan or general review models. Literal model IDs, mapped
