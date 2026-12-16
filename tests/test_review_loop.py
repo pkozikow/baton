@@ -100,7 +100,9 @@ class ReviewLoopConfigurationTest(unittest.TestCase):
         schedule = {"focused_reviews": ["security", "security"], "general_rounds": 10,
                     "focused_review_models": {"security": {"codex": "default"}}}
         self.save({"review_loop": schedule | {"mode": "auto"}})
-        self.assertIn("--review-loop-mode", self.cli("show", ok=False).stderr)
+        self.assertIn("Repair with baton config set --review-loop-mode fixed", self.cli("show", ok=False).stderr)
+        with self.assertRaisesRegex(ValueError, "baton config set --selector demo --inherit-review-loop"):
+            effective_review_loop({}, {"name": "demo", "review_loop": {"mode": "auto"}})
         for mode in ("adaptive", "fixed"):
             self.cli("set", "--review-loop-mode", mode)
             self.assertEqual(json.loads(self.cli("show").stdout)["review_loop"], schedule | {"mode": mode})
