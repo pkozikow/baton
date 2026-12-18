@@ -2,12 +2,27 @@
 
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import unittest
 
 import test_project_manager as fixtures
+from baton.cli import build_parser
 from baton.status import StatusMixin
+
+
+class CLIHelpTest(unittest.TestCase):
+    def test_top_level_help_lists_commands_alphabetically(self) -> None:
+        help_text = build_parser().format_help()
+        command_lists = re.findall(r"\{([a-z-]+(?:,[a-z-]+)+)\}", help_text)
+        self.assertEqual(len(command_lists), 2)
+        for command_list in command_lists:
+            commands = command_list.split(",")
+            self.assertEqual(commands, sorted(commands))
+        descriptions = re.findall(r"^ {4}([a-z-]+) {2,}\S", help_text, re.MULTILINE)
+        self.assertIn("web", descriptions)
+        self.assertEqual(descriptions, sorted(descriptions))
 
 
 class CLIIsolationTest(unittest.TestCase):
