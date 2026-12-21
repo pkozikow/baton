@@ -31,6 +31,11 @@ read. Keep each assignment within the user's authorized scope.
 
 ## Review-only specialists
 
+For [baton-catch-up](../../baton-catch-up/SKILL.md), use the lightweight
+handoff below. The owner and specialists report findings only. Skip project
+task creation, review runs and saves, board writes and end-of-turn mutations.
+Report any unresolved coordination work in the briefing.
+
 Plan-review, dry-run peer-review and read-only cross-branch integration workers
 may use a lightweight handoff instead of a project task or full branch-worker
 startup. `apply-accepted-findings` and other source-editing assignments must use

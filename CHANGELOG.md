@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [`/baton-catch-up`](docs/skills.md#project-catch-up) lets the owner assess
+  external changes, conflicts and work to reconsider. The read-only briefing
+  includes recommended project updates and outstanding user decisions.
+
 - `baton config set --review-loop-mode adaptive` lets the review-loop skill
   skip irrelevant focused reviews and add them back if new risks emerge.
   The default mode stays fixed. The default general round limit drops from

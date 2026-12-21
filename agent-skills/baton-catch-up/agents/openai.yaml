@@ -1,0 +1,6 @@
+interface:
+  display_name: "Baton Catch-up"
+  short_description: "Assess external changes and decisions for this project"
+  default_prompt: "Use $baton-catch-up to check what changed externally and brief me on what we should reconsider."
+policy:
+  allow_implicit_invocation: false
