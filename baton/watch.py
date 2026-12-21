@@ -169,12 +169,12 @@ class Monitor:
         repo = target["manifest"]
         try:
             if limited.is_set() or time.monotonic() >= deadline:
-                raise ProjectError("Lookup deferred")
+                return None, None, {"deferred": True}
             repository = _origin(repo, deadline)
             branch = target["branch"]
             base, tip = branch_status(repo, deadline, branch)[branch]
             if limited.is_set():
-                raise ProjectError("GitHub rate limit reached.")
+                return None, None, {"deferred": True}
             tracker = copy.deepcopy(self.trackers.get((*key, repository))) or Tracker()
             sample = tracker.sample(dict(target, source=Path(repo["source"]), repository=repository,
                                          base=base, tip=tip), deadline)
@@ -201,6 +201,7 @@ class Monitor:
             pending = {k: pool.submit(self._observe, k, targets[k], work_until, limited) for k in order}
             attempts = {k: future.result() for k, future in pending.items()}
         if limited.is_set():
+            warnings.append("GitHub rate limit reached.")
             self.limited_until = time.monotonic() + 300
         self.offset = start + (min(len(order), 6) if time.monotonic() >= work_until else len(order))
         current = ObservationManager(deadline)
@@ -234,7 +235,7 @@ class Monitor:
                     self.trackers[(*key, repository)] = tracker
             info = {k: v for k, v in target.items() if k != "manifest"}
             info["repository"] = verified or previous.get("repository")
-            if key not in attempts and order:
+            if key not in attempts or sample.get("deferred"):
                 rows[key] = {**previous, **info, "deferred": True, "changes": {}, "suggestion": None,
                              "degraded": False, "recovered": False, "usable": False}
                 continue
@@ -346,7 +347,7 @@ def watch(args: argparse.Namespace, stopped: threading.Event) -> int:
     selected = None
     usable = False
     old_warnings: list[str] = []
-    seen: set[tuple] = set()
+    seen: dict[tuple, str] = {}
     rounds = 0
 
     def finish(code: int, message: str) -> int:
@@ -384,19 +385,21 @@ def watch(args: argparse.Namespace, stopped: threading.Event) -> int:
                 return finish(1, "Selected project is no longer active.")
         except (ProjectError, OSError, ValueError) as error:
             rows, warnings = {}, [str(error)]
+        if stopped.is_set():
+            return 130
         for warning in warnings:
             if warning not in old_warnings:
                 _print("warning", {"message": warning}, args.json)
         old_warnings = warnings
         changed = False
-        seen.intersection_update(monitor.rows)
+        seen = {key: origin for key, origin in seen.items() if key in monitor.rows}
         for key, row in rows.items():
             if row.get("deferred"):
                 continue
             if row["changes"]:
                 kind = "change"
                 changed = True
-            elif key not in seen and row["usable"]:
+            elif row["usable"] and seen.get(key) != row["repository"]:
                 kind = "baseline"
             elif row["degraded"] or row["recovered"]:
                 kind = "degraded" if row["degraded"] else "recovered"
@@ -404,7 +407,7 @@ def watch(args: argparse.Namespace, stopped: threading.Event) -> int:
                 continue
             _print(kind, row, args.json)
             if row["usable"]:
-                seen.add(key)
+                seen[key] = row["repository"]
         usable |= any(row["usable"] for row in rows.values())
         if args.wait and changed:
             return finish(0, "PR change observed.")

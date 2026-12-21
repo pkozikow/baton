@@ -167,7 +167,7 @@ def route(path: str, query: dict[str, list[str]]) -> views.Page:
         deadline = monotonic() + 5
         manager = RequestManager(deadline)
         try:
-            if not manager.layout.is_dir():
+            if not manager.repo.is_dir() or not manager.layout.is_dir():
                 return views.not_initialized()
             warnings = watch.load_projects(manager)
         except ProjectError as error:

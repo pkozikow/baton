@@ -45,7 +45,7 @@ class AttentionTest(unittest.TestCase):
         kind = "implementation" if implementation else "plan"
         record = {
             "id": f"20261220T123456Z-{kind}-{suffix}", "kind": kind, "focus": None,
-            "repository": str(self.path), "branch": self.repo["branch"],
+            "repository": str(self.path), "cwd": str(self.path), "branch": self.repo["branch"],
             "project": {"uuid": self.project["uuid"]},
             "head_sha": self.git(self.path, "rev-parse", "HEAD"),
             "base_ref": self.repo["base_ref"], "merge_base": self.git(self.path, "merge-base", self.repo["base_ref"], "HEAD"),
@@ -208,3 +208,7 @@ class AttentionTest(unittest.TestCase):
         result = self.board.agents(question_limit=1)
         self.assertEqual([q["body"] for q in result["questions"]], ["Decision"])
         self.assertTrue(result["more_questions"])
+
+    def test_subdirectory_review_does_not_cover_the_whole_checkout(self):
+        self.review("partial", cwd=str(self.path / "subdirectory"))
+        self.assertEqual(self.sample()["reviews"][0]["status"], "no qualifying review")

@@ -131,3 +131,17 @@ class DashboardTest(unittest.TestCase):
             page = self.page("/", 503)
         self.assertIn("Project registry unavailable", page)
         self.assertNotIn("not initialized", page)
+
+    def test_deferred_branch_and_uncertain_merge_labels(self) -> None:
+        self.assertEqual(views.pr_signals({"deferred": True})[0][0], "working")
+        self.assertEqual(views.pr_signals({"state": "MERGED", "member": "child", "warning": "Bad base"}),
+                         [("follow_up", "Pull request merged")])
+
+    def test_reviews_report_unreadable_record(self) -> None:
+        record = self.directory / "reviews" / "broken" / "run.json"
+        record.parent.mkdir(parents=True)
+        record.write_text("{")
+        self.serve()
+        page = self.page(f"/project/{self.uuid}/reviews")
+        self.assertIn("Review scan incomplete", page)
+        self.assertNotIn("no qualifying review", page)

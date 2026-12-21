@@ -211,6 +211,8 @@ def review_snapshot(uuid: str, review: dict[str, Any]) -> str:
 
 
 def pr_signals(record: dict[str, Any]) -> list[tuple[str, str]]:
+    if record.get("deferred") and not record.get("observed_at"):
+        return [("working", "Scheduled for a later round")]
     if record.get("checking"):
         return [("working", "Checking pull requests…")]
     state, checks = record.get("state"), record.get("checks")
@@ -226,7 +228,7 @@ def pr_signals(record: dict[str, Any]) -> list[tuple[str, str]]:
         if checks == "pending":
             signals.append(("working", "Required checks pending"))
     if state == "MERGED" and record.get("member"):
-        signals.append(("follow_up", "Live member merged"))
+        signals.append(("follow_up", "Live member merged" if record.get("suggestion") else "Pull request merged"))
     if state == "CLOSED" and "state" in latest:
         signals.append(("follow_up", "Pull request closed"))
     if state == "MERGED" and "state" in latest and not record.get("member"):
@@ -255,7 +257,7 @@ def pr_evidence(record: dict[str, Any], signals: list[tuple[str, str]]) -> str:
     url = record.get("url")
     heading = link(url, label) if isinstance(url, str) and PULL_URL.fullmatch(url) else e(label)
     details = [e(text) for _, text in signals]
-    if record.get("deferred"):
+    if record.get("deferred") and record.get("observed_at"):
         details.append("Scheduled for a later round")
     if record.get("state"):
         details.insert(0, e(str(record["state"]).capitalize()))
@@ -625,11 +627,12 @@ def reviewer_links(directory: Path, uuid: str, record: dict[str, Any], github_ba
 
 def reviews_page(manager: Any, project: dict[str, Any]) -> Page:
     directory = artifact_root(manager, project)
-    saved = [] if directory is None else saved_runs_safely(directory)
+    errors: list[Path] = []
+    saved = [] if directory is None else saved_runs_safely(directory, errors=errors)
     github_base = artifact_github_base(project, directory) if saved else None
     records = {record["id"]: record for _path, record in saved}
     rows = []
-    unsaved = unsaved_runs(project)
+    unsaved = unsaved_runs(project, errors=errors)
     for row in reversed(run_rows(saved, unsaved)):
         kind = str(row["kind"]) + (f"/{row['focus']}" if row["focus"] else "")
         is_saved = row["saved"]
@@ -646,10 +649,13 @@ def reviews_page(manager: Any, project: dict[str, Any]) -> Page:
         except ValueError:
             runs = []
         matching = [r for r in runs if r["uuid"] in (None, project["uuid"])]
-        attention.add_reviews(project, review_data, matching, monotonic() + 5, len(matching) != len(unique))
+        partial = directory is None or bool(errors) or len(matching) != len(unique)
+        attention.add_reviews(project, review_data, matching, monotonic() + 5, partial)
         reviews = "".join(f"<li>{review_snapshot(project['uuid'], review)}</li>" for review in review_data.get("reviews", []))
         summary = ('<h2>Committed review snapshots</h2>' + (f"<ul>{reviews}</ul>" if reviews else
                    '<p class="muted">No branch snapshot available.</p>'))
+    if errors:
+        summary += '<p class="notice">Review scan incomplete. Some records could not be read.</p>'
     body = (project_nav(project, "Reviews") + summary
             + table(("Run", "Kind", "Started", "Reviewers", "Status", "Saved", "Outputs"), rows, "No review runs found."))
     return Page(f"{project['name']} reviews", body)

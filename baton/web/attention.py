@@ -222,7 +222,7 @@ def _read_run(directory: int, name: str, owner: int) -> dict[str, Any]:
 
 def review_metadata(record: dict[str, Any]) -> dict[str, Any]:
     details = {key: record.get(key)
-               for key in ("id", "repository", "branch", "kind", "focus", "status", "started", "finished",
+               for key in ("id", "repository", "cwd", "branch", "kind", "focus", "status", "started", "finished",
                            "base_ref", "head_sha", "merge_base", "pid_start", "plan")}
     if any(value is not None and (not isinstance(value, str) or len(value) > 4096) for value in details.values()):
         raise ValueError("Malformed review metadata.")
@@ -327,9 +327,9 @@ def _review_attempts(records: list[dict[str, Any]], branches: set[tuple[str, str
             if focus is not None and not isinstance(focus, str):
                 result["unknown"].append(f"Malformed review focus · {result['observed_at']}")
                 continue
-            key = kind, path, branch, focus or ""
+            key = kind, path, branch, focus or "", run.get("cwd") or ""
             label = f"{Path(path).name}/{branch}" + (f" ({focus})" if focus else "")
-            if focus is None and run.get("status") == "completed" and run["successful"]:
+            if focus is None and run.get("cwd") == path and run.get("status") == "completed" and run["successful"]:
                 previous = snapshots.get((path, branch))
                 if previous is None or _run_order(run, "finished") > _run_order(previous, "finished"):
                     snapshots[path, branch] = run

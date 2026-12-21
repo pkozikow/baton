@@ -178,7 +178,11 @@ esac
         discovery.write_text(json.dumps({"errors": [{"type": "RATE_LIMITED"}]}))
         monitor.poll([self.project], time.monotonic() + 3)
         before = self.calls.read_text()
-        self.assertTrue(monitor.poll([self.project], time.monotonic() + 3)[1])
+        rows, warnings = monitor.poll([self.project], time.monotonic() + 3)
+        self.assertTrue(warnings)
+        row = next(iter(rows.values()))
+        self.assertTrue(row["deferred"])
+        self.assertFalse(row["degraded"])
         self.assertEqual(before, self.calls.read_text())
 
     def test_transient_origin_recheck_preserves_last_observation(self):
