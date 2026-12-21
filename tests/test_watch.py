@@ -227,3 +227,31 @@ esac
         self.respond("SUCCESS")
         monitor.poll([self.project], time.monotonic() + 5)
         self.assertEqual(self.sent.read_text().splitlines(), ["sent"])
+
+    def test_selected_watch_handles_unrelated_bad_project(self):
+        self.record.with_name("p7.json").write_text("{")
+        for selector in ("p3", self.project["uuid"]):
+            result = self.cli("watch", "--selector", selector, "--timeout", "1", "--json")
+            rows = [json.loads(line) for line in result.stdout.splitlines()]
+            self.assertEqual([r["type"] for r in rows], ["warning", "baseline", "summary"])
+            self.assertTrue(rows[-1]["partial"])
+
+    def test_detached_checkout_discards_change_until_branch_is_verified(self):
+        monitor = watch.Monitor(True)
+        monitor.poll([self.project], time.monotonic() + 5)
+        self.respond("FAILURE")
+        repo = self.project["repos"][0]
+        self.fake("gh", f"""
+case "$*" in
+    *DiscoverPullRequests*) cat '{self.root}/discovery';;
+    *ObservePullRequest*)
+        git -C '{repo["path"]}' switch -q --detach
+        cat '{self.root}/detail';;
+esac
+""")
+        rows, _ = monitor.poll([self.project], time.monotonic() + 5)
+        row = next(iter(rows.values()))
+        self.assertFalse(row["usable"])
+        self.assertFalse(row["changes"])
+        self.assertEqual(row["checks"], "pending")
+        self.assertFalse(self.sent.exists())

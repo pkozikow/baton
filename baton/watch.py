@@ -178,6 +178,8 @@ class Monitor:
             repository = _origin(repo, deadline)
             branch = target["branch"]
             base, tip = branch_status(repo, deadline, branch)[branch]
+            if tip is None:
+                raise ProjectError("Cannot verify registered branch.")
             if limited.is_set():
                 return None, None, {"deferred": True}
             tracker = copy.deepcopy(self.trackers.get((*key, repository))) or Tracker()
@@ -185,6 +187,8 @@ class Monitor:
                                          base=base, tip=tip), deadline)
             if sample["rate_limited"]:
                 limited.set()
+            if sample["usable"]:
+                sample["local"] = (base, tip)
             return repository, tracker, sample
         except (OSError, KeyError, TypeError, ValueError, AttributeError, ProjectError) as error:
             return None, None, {"warning": str(error) if isinstance(error, ProjectError)
@@ -234,7 +238,15 @@ class Monitor:
             if verified and previous.get("repository") != verified:
                 previous = {}
             if tracker is not None:
-                if verified != repository or targets[key]["manifest"] != target["manifest"]:
+                verified_branch = targets[key]["manifest"] == target["manifest"] and verified == repository
+                if verified_branch and sample.get("usable"):
+                    try:
+                        branch = target["branch"]
+                        current_branch = branch_status(target["manifest"], deadline, branch)[branch]
+                        verified_branch = sample.pop("local") == current_branch
+                    except (ProjectError, OSError, ValueError, TypeError, KeyError, AttributeError):
+                        verified_branch = False
+                if not verified_branch:
                     sample = {"warning": "Could not verify the current branch identity."}
                 else:
                     self.trackers[(*key, repository)] = tracker
@@ -245,14 +257,6 @@ class Monitor:
                              "degraded": False, "recovered": False, "usable": False}
                 continue
             if sample.get("usable"):
-                if sample.get("suggestion"):
-                    try:
-                        branch = target["branch"]
-                        base, tip = branch_status(target["manifest"], deadline, branch)[branch]
-                        if (base, tip) != (sample["base"], sample["head"]):
-                            sample["suggestion"] = None
-                    except (ProjectError, OSError, ValueError, TypeError, KeyError, AttributeError):
-                        sample["suggestion"] = None
                 row = dict(info, **sample, observed_at=now)
                 if sample.get("number") == previous.get("number"):
                     row.update(latest=previous.get("latest"), changed_at=previous.get("changed_at"))
@@ -384,12 +388,12 @@ def watch(args: argparse.Namespace, stopped: threading.Event) -> int:
             warnings = load_projects(manager)
             projects = list(manager.state["projects"].values())
             if args.selector:
-                if selected is None and warnings:
-                    raise ProjectError("Cannot resolve selector with an incomplete registry.")
                 if selected is None:
                     try:
                         selected = manager.project(args.selector)["uuid"]
                     except ProjectError as error:
+                        if warnings:
+                            raise ProjectError("Selected project unavailable in incomplete registry.") from error
                         return finish(1, str(error))
                 projects = [p for p in projects if p["uuid"] == selected and p.get("slot")]
                 if not projects and not warnings:
@@ -404,7 +408,7 @@ def watch(args: argparse.Namespace, stopped: threading.Event) -> int:
             rows, warnings = {}, [str(error)]
         if stopped.is_set():
             return 130
-        for warning in warnings:
+        for warning in dict.fromkeys(warnings):
             if warning not in old_warnings:
                 _print("warning", {"message": warning}, args.json)
         old_warnings = warnings
