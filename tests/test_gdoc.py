@@ -652,7 +652,11 @@ class GdocCommandTest(unittest.TestCase):
         self.assertIn("push --dry-run", result.stderr)
         self.assertEqual(self.rendered(), [])
         self.assertFalse(self.calls("docs documents batchUpdate"))
-        self.assertIn("image=kix.a", self.gdoc("push", str(path), "--dry-run").stdout)
+        revised = self.gdoc("push", str(path), "--dry-run").stdout
+        self.assertIn("image=kix.a", revised)
+        self.assertIn("(source changed)", revised)
+        self.assertIn("Compare only targets marked 'unverified image'", revised)
+        self.assertIn("open comments for every target", revised)
 
         links = remote.parent / "gdoc-links.json"
         links.write_text(json.dumps({"links": [{"path": path.name, "document_id": OTHER}]}))
@@ -715,6 +719,7 @@ class GdocCommandTest(unittest.TestCase):
                       "the update: nothing was written to the Doc or the Markdown.", result.stderr)
         self.assertIn("push --dry-run", result.stderr)
         self.assertIn("comments for every listed target", result.stderr)
+        self.assertNotIn("verify the pairing", result.stderr)
         self.assertNotIn("may still have been applied", result.stderr)
         self.assertNotIn("Unmarked images", result.stderr)
         self.assertEqual(len([call for call in self.calls("docs documents get") if call["params"]["documentId"] == DOC]), 1)
@@ -733,6 +738,9 @@ class GdocCommandTest(unittest.TestCase):
         self.assertIn('would render the block at line 12 (image=kix.b) after "Spec" (source changed)', result.stdout)
         self.assertNotIn("image=kix.a", result.stdout)
         self.assertIn("placeholder=new", result.stdout)
+        self.assertIn("open comments for every target", result.stdout)
+        self.assertNotIn("Compare", result.stdout)
+        self.assertNotIn("Check the actual image", result.stdout)
         self.assertEqual([call["command"] for call in self.calls()], ["docs documents get"])
         self.assertEqual(self.rendered(), [])
 
@@ -747,6 +755,7 @@ class GdocCommandTest(unittest.TestCase):
         linked = self.gdoc("link", str(path), f"https://docs.google.com/document/d/{DOC}/edit?tab=t.0")
         self.assertIn("untouched adopted diagrams", linked.stdout)
         self.assertIn("comments on every target", linked.stdout)
+        self.assertIn("compare only images without a hash", linked.stdout)
         self.assertEqual(path.read_text(), header(DOC) + "\n\n# Spec\n\n" + block(FIRST, "image=kix.a")
                          + "\nMiddle.\n\n" + block(SECOND, "image=kix.b"))
         self.assertEqual(json.loads((self.directory / "gdoc-links.json").read_text()),
@@ -761,6 +770,7 @@ class GdocCommandTest(unittest.TestCase):
         self.assertIn(f"https://docs.google.com/document/d/{DOC}/edit", preview.stdout)
         self.assertIn('(image=kix.a) after "Spec" (unverified image)', preview.stdout)
         self.assertIn('(image=kix.b) after "Spec Middle." (unverified image)', preview.stdout)
+        self.assertIn("Compare only targets marked 'unverified image'", preview.stdout)
         self.assertIn("open comments for every target", preview.stdout)
         self.assertFalse(self.calls("docs documents batchUpdate"))
         self.assertEqual(self.rendered(), [])

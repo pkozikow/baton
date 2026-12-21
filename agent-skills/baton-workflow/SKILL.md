@@ -10,12 +10,14 @@ projects from anywhere, or when explicitly assigned Baton project work. The
 installed slot-root description is discovery metadata; `baton status --json`
 owns current project identity and paths. Operate only within the user's scope.
 
-The user merges code PRs. Give them the PR link, even after explicit merge
-approval. Agents never merge PRs or enable auto-merge by any means, including
-`gh pr merge`, API calls or the web UI. Never bypass a PR by pushing to its
-target branch.
+The project parent (main agent outside projects) may merge a code PR or
+enable auto-merge only when the user explicitly approves that action for that PR.
+Approving a plan or asking for implementation or PR creation grants neither.
+Use GitHub's merge or auto-merge action through the PR page, API or GitHub
+integration. Respect required checks and branch protections. Never bypass a
+PR by pushing to its target branch. Agents never run `gh pr merge` themselves.
 
-The only exception is Baton's own artifact automation. When the user has turned on
+Leave artifact PR merges to Baton. When the user has turned on
 `dedicated_artifacts_branch`, Baton itself merges the artifacts-repository PRs it
 opens (the project artifacts PR during cleanup or abandonment, and shared-checkout
 publication PRs) after checking their content. Whole-project cleanup still requires

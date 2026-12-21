@@ -46,7 +46,7 @@ DOC_URL = re.compile(r"https://docs\.google\.com/document/(?:u/\d+/)?d/([\w-]+)(
 REVISION_REJECTED = re.compile(r"The required revision ID '[^'\n]*' does not match the latest revision\.")
 BATCH_TIMEOUT = 60
 RENDER_SCALE = 2
-PUSH_RETRY = ("Before retrying, run baton gdoc push --dry-run PATH and verify the pairing and comments for every "
+PUSH_RETRY = ("Before retrying, run baton gdoc push --dry-run PATH. Follow the preview and check comments for every "
               "listed target.")
 GWS_HINT = "install the Google Workspace CLI (gws) and sign in with `gws auth login`"
 MMDC_HINT = "install the Mermaid CLI (`npm install -g @mermaid-js/mermaid-cli`)"
@@ -724,7 +724,7 @@ class Gdoc:
             print(f"Linked {name} to {doc_url(document_id)}")
             if any(block.stale or block.placeholder for block in parse_blocks(new.splitlines(keepends=True))):
                 print("Push replaces every marked image without a matching hash, including untouched adopted "
-                      "diagrams. Verify the image pairings and comments on every target before pushing.\n"
+                      "diagrams. Check comments on every target and compare only images without a hash.\n"
                       f"Preview targets: {preview}")
             return
         lines = strip_marks(original)
@@ -947,8 +947,10 @@ class Gdoc:
                     reason = "unverified image" if block.sha256 is None else "source changed"
                     detail = f' after "{images[block.image].before}" ({reason})'
                 print(f"{name}: would render the block at {block.describe()}{detail}")
-            print("Check the actual image or placeholder and open comments for every target. "
-                  "Replacing images can detach comments. Stop if unsure.")
+            if any(target.block.image and target.block.sha256 is None for target in targets):
+                print("Compare only targets marked 'unverified image' with the Mermaid source. "
+                      "Open the Doc URL and locate each image by the nearby text.")
+            print("Check open comments for every target. Replacing images can detach comments.")
             return
         for target in targets:
             print(f"{name}: rendering the block at {target.block.describe()}", flush=True)

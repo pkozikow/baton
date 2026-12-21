@@ -100,19 +100,19 @@ the Doc when the archive must be exact.
 Use a clean, committed Markdown file. Push checks the artifact checkout,
 image IDs and unique placeholder paragraphs outside lists and tables.
 
-1. Run `baton gdoc push PATH --dry-run` after committing and before every retry.
-   Check **every listed target**, including unedited adopted diagrams.
-2. Open the printed Doc. Use the preceding text to locate each image, then
-   compare its labels and connections with the Mermaid block at the printed line
-   (the prior version for an intentional edit). For placeholders check the name
-   and position. Order alone cannot distinguish diagrams from screenshots.
-   Correct wrong IDs without adding hashes, commit and repeat the preview.
-3. List all open comments with `gws` (Drive comments, all pages). Check each
-   target in the Doc for anchored threads. Address affected comments first.
-   Replacing an image detaches image-only comments and shrinks mixed anchors to
-   the surviving text.
-4. Stop if any pairing, comment anchor or permission to replace a target is
-   uncertain. Repeat the checks after changes. Only then run `baton gdoc push PATH`.
+1. Run `baton gdoc push PATH --dry-run` after committing and before each retry.
+2. **Only for `unverified image`**, open the printed Doc URL in a browser.
+   Locate the image by nearby text and compare its labels and connections
+   with the Mermaid block at the listed line. If the pairing is unclear,
+   confirm it before replacing the image. Correct wrong IDs without adding
+   hashes, commit and preview again.
+   **`source changed` and placeholders need no visual comparison.** Baton
+   checks the recorded image ID or placeholder. Proceed to the comment check
+   even without an image viewer.
+3. List open Drive comments with `gws` (all pages) and check **every target**.
+   Image replacement can detach comments. Inspect unclear threads in the Doc
+   and address affected comments before pushing.
+4. Run `baton gdoc push PATH`. Repeat the checks if the targets change.
 
 ## Refusals
 

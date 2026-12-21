@@ -6,11 +6,11 @@
   by repository, branch, path and content. Review old path-only skips again.
   Worker handoffs reject conflicting task and checkout assignments, and
   implementation reviews include the full branch from any subdirectory.
-- Agent guidance clarifies review scope and coverage, PR responsibility,
-  validator permissions and retrospective evidence. Status warns about
-  invalid Google Doc links. After adopting a Doc, preview every diagram
-  replacement and check its comments. Push stops if syncing changes the file
-  or its Doc link.
+- Agent guidance clarifies review scope, PR approval, validator permissions
+  and retrospective evidence. Status warns about invalid Google Doc links.
+  Preview diagram pushes and check comments on every target. Only unverified
+  images need visual comparison. Push stops if syncing changes the file or
+  its Doc link.
 
 - [`/baton-catch-up`](docs/skills.md#project-catch-up) lets the owner assess
   external changes, conflicts and work to reconsider. The read-only briefing

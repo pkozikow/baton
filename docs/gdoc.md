@@ -133,12 +133,14 @@ made in the Doc so far; `--dry-run` shows that diff first.
 ## Push
 
 Before each explicit push or retry, run `baton gdoc push PATH --dry-run`.
-The preview identifies the Doc and lists every target by Markdown line and
-image ID or placeholder. In the Doc, locate each image by nearby text and
-compare its labels and connections with the corresponding Mermaid source
-(the prior version if editing). Verify each placeholder's name and position.
-List all open comments with `gws` and inspect anchors on every listed target.
-Address affected comments first. Stop if any pairing or anchor is unclear.
+The preview lists each target by Markdown line and image ID or placeholder.
+Only `unverified image` requires a visual check. Open the printed Doc URL in
+a browser, locate the image by nearby text and compare its labels and
+connections with the Mermaid source. Confirm the pairing before replacement.
+For `source changed` or a placeholder, proceed without opening the image.
+
+List all open comments with `gws` and check them against every listed target.
+Inspect unclear threads in the Doc and address affected comments first.
 Repeat after changes. These checks are manual. If syncing the artifact
 checkout changes the Markdown or its Doc link during push, Baton stops
 before rendering so the new targets can be reviewed.
