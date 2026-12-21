@@ -33,6 +33,14 @@ Terms used throughout:
 Read this entrypoint completely, then the sections for your role. Do not reload
 unchanged sections already read during this task.
 
+- **Read-only catch-up:** only when the user explicitly invokes
+  [baton-catch-up](../baton-catch-up/SKILL.md), the existing owner reads
+  [session identity](references/startup.md#session-identity-and-authority)
+  and [worktree safety](references/startup.md#worktree-and-artifact-safety).
+  Its specialists read [read-only handoffs](references/coordination.md#review-only-specialists).
+  These instructions replace normal startup and maintenance for this assessment.
+  Report pending duties, including member retirement, and defer them until
+  regular project work resumes.
 - **Discovery or historical questions:** read [Discover or revisit a project](references/startup.md#discover-or-revisit-a-project)
   and [Session identity and authority](references/startup.md#session-identity-and-authority).
   No active project or ownership claim is needed. When the user authorizes new
@@ -46,9 +54,9 @@ unchanged sections already read during this task.
   and the assigned executor; full project startup and task settlement do not apply.
 - **Before topology/history changes, publication, retirement, or cleanup:** read
   [branches and lifecycle](references/branches-lifecycle.md). A merged member PR
-  triggers this read and the owner's required retirement follow-up, without a
-  separate cleanup request. Honor safety blockers; this duty does not authorize
-  publication or whole-project cleanup.
+  triggers this read and the owner's required retirement follow-up without a
+  separate cleanup request, subject to the catch-up deferral above. Honor safety
+  blockers. This duty does not authorize publication or whole-project cleanup.
 
 Execution validators also read the complete [validation reference](../baton-plan/references/validation.md).
 
@@ -61,8 +69,9 @@ For projects with more than one branch in total, also read its
 After the first full implementation, use [baton-review-loop](../baton-review-loop/SKILL.md);
 [baton-peer-review](../baton-peer-review/SKILL.md) is one requested review pass.
 Use [baton-retro](../baton-retro/SKILL.md) for retrospectives.
-Explicit invocation includes routing or delegation by another skill; only this
-workflow skill supports implicit discovery.
+Only this workflow skill supports implicit discovery. Routing or delegation by
+another skill counts as explicit invocation except for starting a catch-up,
+which requires the user's explicit request.
 
 Resolve sibling skills and scripts relative to the loaded skill after resolving
 its symlink. When delegating, supply the resolved absolute `SKILL.md` path and

@@ -13,6 +13,9 @@ exact command to run.
 
 ## Member retirement
 
+During a read-only [catch-up](../../baton-catch-up/SKILL.md), report pending
+retirement and defer this procedure until regular project work resumes.
+
 Whenever a member's PR is merged, the parent agent must run
 `baton branch cleanup <repo> <member>` as the normal follow-up, without waiting
 for a separate cleanup request or project

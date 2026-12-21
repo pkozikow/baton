@@ -39,6 +39,7 @@ packages = ["baton"]
 "agent-skills/baton-review-loop" = "baton/skills/baton-review-loop"
 "agent-skills/baton-retro" = "baton/skills/baton-retro"
 "agent-skills/baton-gdoc" = "baton/skills/baton-gdoc"
+"agent-skills/baton-catch-up" = "baton/skills/baton-catch-up"
 
 "agent-skills/baton-workflow" = "baton/skills/baton-workflow"
 

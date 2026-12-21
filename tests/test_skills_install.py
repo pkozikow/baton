@@ -211,6 +211,20 @@ class SkillsInstallTest(unittest.TestCase):
         for reference in ("startup.md", "coordination.md", "branches-lifecycle.md"):
             self.assertIn(Path(WORKFLOW) / "references" / reference, checked)
 
+    def test_installed_catch_up_is_scoped_to_read_only_owner_assessment(self) -> None:
+        target = self.root / "skills"
+        install_skills([target])
+        skill = target / "baton-catch-up"
+        self.assertEqual(skill.resolve(), bundled_skills() / "baton-catch-up")
+        instructions = (skill / "SKILL.md").read_text()
+        self.assertIn("Never claim or launch a session", instructions)
+        self.assertIn("Keep the assessment read-only", instructions)
+        self.assertIn("$baton-catch-up", (skill / "agents/openai.yaml").read_text())
+        workflow = target / WORKFLOW
+        self.assertIn("user explicitly invokes", (workflow / "SKILL.md").read_text())
+        for reference in ("coordination.md", "branches-lifecycle.md"):
+            self.assertIn("../../baton-catch-up/SKILL.md", (workflow / "references" / reference).read_text())
+
     def test_installed_workflow_supports_discovery_before_ownership(self) -> None:
         target = self.root / "skills"
         install_skills([target])

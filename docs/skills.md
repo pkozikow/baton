@@ -14,6 +14,8 @@ All other skills require explicit invocation, with both
 
 - `baton-workflow`: slot startup, session roles, shared artifacts, coordination, and
   branch lifecycle, plus project discovery from any directory.
+- [`baton-catch-up`](#project-catch-up): read-only assessment of external changes
+  and decisions for the current project.
 - `baton-plan`: planning, plan readiness, implementation, independent execution QA,
   and multi-branch coordination.
 - `baton-peer-review`: the review dispatcher for plan reviews, branch peer reviews
@@ -30,6 +32,21 @@ All other skills require explicit invocation, with both
 `baton retro` explicitly invokes the bundled `baton-retro` skill, even if skills have
 not been installed separately. Installing and updating skills is covered in
 [Installation](installation.md#skills-only).
+
+## Project catch-up
+
+Invoke `/baton-catch-up` explicitly in the project's owner session after time
+away or during heavy upstream activity. The owner checks merged and open PRs,
+infrastructure and policy changes against the project's goals and assumptions.
+A branch can merge cleanly even when a new shared service makes its work
+redundant. The owner can delegate independent questions to read-only specialists
+and brings their findings together in one reply.
+
+The briefing covers merge and conceptual conflicts, work to reconsider,
+current progress, recommended artifact updates and outstanding decisions,
+including earlier ones. It flags gaps in the evidence. The assessment leaves
+project state unchanged and defers normal owner duties such as retiring merged
+members until regular work resumes.
 
 ## Evidence during implementation
 
