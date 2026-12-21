@@ -57,6 +57,7 @@ class ObservationManager(Manager):
     def __init__(self, deadline: float | None = None) -> None:
         super().__init__()
         self.deadline = deadline
+        self.unavailable_selectors: set[str] = set()
 
     @cached_property
     def state_dir(self) -> Path:  # type: ignore[override]
@@ -70,6 +71,7 @@ def load_projects(manager: ObservationManager) -> list[str]:
     """Load an existing registry without taking a repair path, including on concurrent removal."""
     directory = manager.layout / "projects"
     records = []
+    usable = set()
     warnings = []
     try:
         paths = sorted(directory.iterdir())
@@ -85,7 +87,11 @@ def load_projects(manager: ObservationManager) -> list[str]:
             if len(raw) > RECORD_LIMIT:
                 raise ValueError
             project = parse_active_project(path, raw.decode())
-            if (not PROJECT_UUID.fullmatch(project["uuid"]) or not isinstance(project["name"], str)
+            if not PROJECT_UUID.fullmatch(project["uuid"]):
+                raise ValueError
+            # Even a damaged project can have a valid claim on a coordinator slot.
+            records.append(project)
+            if (not isinstance(project["name"], str)
                     or not isinstance(project["state"], str) or not isinstance(project["repos"], list)
                     or not isinstance(project.get("previous_names", []), list)
                     or not all(isinstance(alias, str) for alias in project.get("previous_names", []))
@@ -101,10 +107,21 @@ def load_projects(manager: ObservationManager) -> list[str]:
                                    and isinstance(member_name(entry), (str, type(None)))
                                    for entry in entries(repo, include_retired=True))):
                     raise ValueError
-            records.append(project)
+            usable.add(path.stem)
         except (OSError, ProjectError, KeyError, TypeError, ValueError, AttributeError, RecursionError):
             warnings.append(f"Unavailable project record: {path.name}")
-    manager.state["projects"] = manager.assemble_projects(records)
+    assembled = manager.assemble_projects(records)
+    manager.state["projects"] = {}
+    manager.unavailable_selectors.clear()
+    for key, project in assembled.items():
+        if manager.record_name(project) in usable:
+            manager.state["projects"][key] = project
+        else:
+            aliases = project.get("previous_names")
+            names = [project.get("name"), project.get("slot"), project["uuid"]]
+            if isinstance(aliases, list):
+                names.extend(aliases)
+            manager.unavailable_selectors.update(name for name in names if isinstance(name, str))
     return warnings
 
 
@@ -389,6 +406,8 @@ def watch(args: argparse.Namespace, stopped: threading.Event) -> int:
             projects = list(manager.state["projects"].values())
             if args.selector:
                 if selected is None:
+                    if args.selector in manager.unavailable_selectors:
+                        raise ProjectError("Selector matches an unavailable project.")
                     try:
                         selected = manager.project(args.selector)["uuid"]
                     except ProjectError as error:

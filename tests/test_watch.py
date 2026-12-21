@@ -255,3 +255,11 @@ esac
         self.assertFalse(row["changes"])
         self.assertEqual(row["checks"], "pending")
         self.assertFalse(self.sent.exists())
+
+    def test_invalid_repository_data_does_not_hide_a_slot_conflict(self):
+        other = dict(self.project, name="other", stable_coordinator=True, uuid="a" * 32, repos=None)
+        self.record.with_name(other["uuid"] + ".json").write_text(json.dumps(other))
+        result = self.cli("watch", "--selector", "p3", "--timeout", "1", "--json", ok=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Conflicting project assignments", result.stdout)
+        self.assertFalse(self.calls.exists())
