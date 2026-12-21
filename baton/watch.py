@@ -4,6 +4,7 @@ import argparse
 import copy
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from functools import cached_property
 import json
 import math
 from pathlib import Path
@@ -50,10 +51,24 @@ def _git(source: Path, deadline: float, *args: str) -> str:
     return output.strip()
 
 
-def load_projects(manager: Manager, deadline: float) -> list[str]:
+class ObservationManager(Manager):
+    """Resolve the registry once per read, including any archive and owner lookups."""
+
+    def __init__(self, deadline: float | None = None) -> None:
+        super().__init__()
+        self.deadline = deadline
+
+    @cached_property
+    def state_dir(self) -> Path:  # type: ignore[override]
+        if self.deadline is None:
+            return super().state_dir
+        common = common_dir(self.repo, read_git=lambda path, *args: _git(path, self.deadline, *args))
+        return registry_directory(common)
+
+
+def load_projects(manager: ObservationManager) -> list[str]:
     """Load an existing registry without taking a repair path, including on concurrent removal."""
-    common = common_dir(manager.repo, read_git=lambda path, *args: _git(path, deadline, *args))
-    directory = registry_directory(common) / "v2" / "projects"
+    directory = manager.layout / "projects"
     records = []
     warnings = []
     try:
@@ -63,7 +78,7 @@ def load_projects(manager: Manager, deadline: float) -> list[str]:
     for path in paths:
         if path.suffix != ".json":
             continue
-        if time.monotonic() >= deadline:
+        if manager.deadline is not None and time.monotonic() >= manager.deadline:
             raise ProjectError("Registry lookup deadline reached.")
         try:
             raw = read_artifact(directory, Path(path.name), RECORD_LIMIT)
@@ -80,6 +95,7 @@ def load_projects(manager: Manager, deadline: float) -> list[str]:
                 if (not isinstance(repo["id"], str) or not Path(repo["source"]).is_absolute()
                         or not Path(repo["common_dir"]).is_absolute() or not isinstance(repo["base_ref"], str)
                         or not all(isinstance(entry["branch"], str) and Path(entry["path"]).is_absolute()
+                                   and isinstance(entry["base_ref"], str)
                                    and isinstance(member_name(entry), (str, type(None))) for entry in entries(repo))):
                     raise ValueError
             records.append(project)
@@ -187,8 +203,8 @@ class Monitor:
         if limited.is_set():
             self.limited_until = time.monotonic() + 300
         self.offset = start + (min(len(order), 6) if time.monotonic() >= work_until else len(order))
-        current = Manager()
-        registry_warnings = load_projects(current, deadline)
+        current = ObservationManager(deadline)
+        registry_warnings = load_projects(current)
         warnings.extend(registry_warnings)
         registered = list(current.state["projects"].values())
         self.active = None if registry_warnings else {p["uuid"] for p in registered if p.get("slot")}
@@ -205,7 +221,8 @@ class Monitor:
         rows = {}
         changed = []
         for key, target in live.items():
-            previous = self.rows.get(key, {})
+            previous = self.rows.get(key, {}).copy()
+            previous.pop("deferred", None)
             repository, tracker, sample = attempts.get(key, (None, None, {"warning": "Lookup deferred"}))
             verified = valid.get(key[:3])
             if verified and previous.get("repository") != verified:
@@ -217,6 +234,10 @@ class Monitor:
                     self.trackers[(*key, repository)] = tracker
             info = {k: v for k, v in target.items() if k != "manifest"}
             info["repository"] = verified or previous.get("repository")
+            if key not in attempts and order:
+                rows[key] = {**previous, **info, "deferred": True, "changes": {}, "suggestion": None,
+                             "degraded": False, "recovered": False, "usable": False}
+                continue
             if sample.get("usable"):
                 row = dict(info, **sample, observed_at=now)
                 if sample.get("number") == previous.get("number"):
@@ -276,7 +297,7 @@ class WebMonitor:
     def _refresh(self, projects: list[Record], deadline: float) -> None:
         try:
             rows, warnings = self.monitor.poll(projects, deadline)
-        except (OSError, ProjectError, ValueError):
+        except (OSError, ProjectError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             warnings = ["PR refresh unavailable."]
             rows = {k: dict(row, stale=True, usable=False, suggestion=None, warning=warnings[0])
                     for k, row in self.rows.items()}
@@ -296,7 +317,7 @@ def _print(kind: str, payload: Record, as_json: bool) -> None:
         print(json.dumps({"version": 1, "type": kind, "time": timestamp(), **payload}), flush=True)
         return
     if kind in ("warning", "summary"):
-        message = payload["message"]
+        message = payload["message"] + (" Partial coverage." if payload.get("partial") else "")
     else:
         label = f"{payload['name']} · {payload['repo']} · {payload['branch']}"
         if payload.get("number"):
@@ -329,8 +350,10 @@ def watch(args: argparse.Namespace, stopped: threading.Event) -> int:
     rounds = 0
 
     def finish(code: int, message: str) -> int:
+        deferred = sum(bool(row.get("deferred")) for row in monitor.rows.values())
+        partial = bool(old_warnings or deferred or any(row.get("warning") for row in monitor.rows.values()))
         _print("summary", {"message": message, "exit_code": code, "rounds": rounds,
-                           "partial": bool(old_warnings or any(r.get("warning") for r in monitor.rows.values()))},
+                           "partial": partial, "deferred": deferred},
                args.json)
         return code
 
@@ -339,8 +362,8 @@ def watch(args: argparse.Namespace, stopped: threading.Event) -> int:
         until = min(started + prs.TOTAL_BUDGET, deadline)
         rounds += 1
         try:
-            manager = Manager()
-            warnings = load_projects(manager, until)
+            manager = ObservationManager(until)
+            warnings = load_projects(manager)
             projects = list(manager.state["projects"].values())
             if args.selector:
                 if selected is None and warnings:
@@ -368,6 +391,8 @@ def watch(args: argparse.Namespace, stopped: threading.Event) -> int:
         changed = False
         seen.intersection_update(monitor.rows)
         for key, row in rows.items():
+            if row.get("deferred"):
+                continue
             if row["changes"]:
                 kind = "change"
                 changed = True

@@ -8,7 +8,6 @@ import unittest
 from unittest.mock import patch
 
 from baton import watch
-from baton.manager import Manager
 import test_project_manager as fixtures
 import test_pr_monitor as pulls
 
@@ -99,10 +98,10 @@ esac
         self.assertFalse(next(iter(watch.Monitor(False).poll([self.project], time.monotonic() + 5)[0].values()))["changes"])
 
     def test_missing_and_invalid_registry(self):
-        manager = Manager()
+        manager = watch.ObservationManager(time.monotonic() + 3)
         invalid = self.record.with_name("p7.json")
         invalid.write_text("{")
-        self.assertTrue(watch.load_projects(manager, time.monotonic() + 3))
+        self.assertTrue(watch.load_projects(manager))
         self.assertIn("p3", manager.state["projects"])
         layout = self.record.parent.parent
         layout.rename(layout.with_name("v2.tmp"))
@@ -200,3 +199,16 @@ esac
         rows, _ = watch.Monitor(False).poll([self.project], time.monotonic() + 3)
         self.assertFalse(next(iter(rows.values()))["usable"])
         self.assertFalse(self.calls.exists())
+
+    def test_rotation_does_not_signal_failure_or_recovery(self):
+        repo = self.project["repos"][0]
+        self.project["repos"] = [dict(repo, id=name) for name in ("alpha", "beta")]
+        self.record.write_text(json.dumps(self.project))
+        monitor = watch.Monitor(False)
+        with patch.object(watch, "CALL_LIMIT", 2):
+            for _ in range(3):
+                rows, problems = monitor.poll([self.project], time.monotonic() + 5)
+                self.assertFalse(problems)
+                self.assertEqual(sum(bool(r.get("deferred")) for r in rows.values()), 1)
+                self.assertFalse(any(r["degraded"] or r["recovered"] for r in rows.values()))
+        self.assertTrue(all(r["observed_at"] for r in rows.values()))

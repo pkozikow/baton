@@ -105,10 +105,10 @@ class DashboardTest(unittest.TestCase):
         start = threading.Barrier(3)
         real_load = server.watch.load_projects
 
-        def tracked_load(manager: server.RequestManager, deadline: float) -> list[str]:
+        def tracked_load(manager: server.RequestManager) -> list[str]:
             if isinstance(manager, server.RequestManager):
-                calls.append(deadline - time.monotonic())
-            return real_load(manager, deadline)
+                calls.append(manager.deadline - time.monotonic())
+            return real_load(manager)
 
         def request_attention() -> str:
             start.wait(timeout=8)
@@ -124,3 +124,10 @@ class DashboardTest(unittest.TestCase):
     def test_out_of_range_local_time(self):
         raw = "0001-01-01T00:00:00+01:00"
         self.assertEqual(views.observed_time(raw), raw)
+
+    def test_registry_lookup_failure_does_not_recommend_initializing(self) -> None:
+        self.serve()
+        with patch.object(server.watch, "_git", side_effect=server.ProjectError("timeout")):
+            page = self.page("/", 503)
+        self.assertIn("Project registry unavailable", page)
+        self.assertNotIn("not initialized", page)

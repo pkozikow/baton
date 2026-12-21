@@ -168,7 +168,7 @@ def _board(manager: Any, project: dict[str, Any], deadline: float, result: dict[
         except (BlackboardError, sqlite3.Error) as error:
             cause = error.__cause__ or error
             busy = (getattr(cause, "sqlite_errorcode", -1) & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
-        except (ProjectError, OSError, ValueError, RecursionError):
+        except (ProjectError, OSError, ValueError, RecursionError, KeyError, TypeError, AttributeError):
             pass
         finally:
             BOARD_LOCK.release()
@@ -387,6 +387,11 @@ def _freshness(repo: dict[str, Any], entry: dict[str, Any], base: dict[str, Any]
     if (not current["reviewed"] or not current["time"] or not isinstance(old_base, str) or not old_base
             or not isinstance(old_merge, str) or not _OID.fullmatch(old_merge)):
         return current
+    if old_base != base["base_ref"]:
+        code, resolved = _git(path, deadline, "rev-parse", "--symbolic-full-name", "--verify",
+                              "--end-of-options", old_base)
+        if not code and resolved:
+            old_base = resolved
     if old_base != base["base_ref"] or old_merge != merge_base:
         code, _ = _git(path, deadline, "merge-base", "--is-ancestor", old_merge, prior)
         if code == 0:

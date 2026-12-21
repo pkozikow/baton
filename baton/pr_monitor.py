@@ -233,7 +233,7 @@ def _details(node: dict[str, Any], head: str, warnings: list[str]) -> dict[str, 
     mergeable = node.get("mergeable")
     if mergeable in ("MERGEABLE", "CONFLICTING"):
         snapshot["conflict"] = mergeable == "CONFLICTING"
-    elif mergeable != "UNKNOWN" or node["state"] == "OPEN":
+    elif mergeable != "UNKNOWN":
         warnings.append("PR mergeability unavailable")
     for key, connection, field in (("review", "reviews", "submittedAt"), ("comment", "comments", "createdAt")):
         try:
@@ -257,15 +257,17 @@ class Tracker:
         self._pull: Pull | None = None
         self._previous_ids: set[str] | None = None
         self._fields: dict[str, Any] = {}
+        self._activity_ids: dict[str, set[str]] = {}
 
     def sample(self, target: dict[str, Any], deadline: float) -> dict[str, Any]:
         changes: dict[str, list[Any]] = {}
         warnings: list[str] = []
         suggestion = None
+        current = self._fields
         usable = False
         rate_limited = False
         try:
-            changes, suggestion = self._sample(target, deadline, warnings)
+            changes, suggestion, current = self._sample(target, deadline, warnings)
             usable = True
         except Unavailable as error:
             warnings.append(str(error))
@@ -273,7 +275,7 @@ class Tracker:
         degraded = bool(warnings)
         result = {
             **dict.fromkeys(RESULT_FIELDS),
-            **self._fields,
+            **current,
             "changes": changes,
             "warning": "; ".join(warnings) if warnings else None,
             "usable": usable,
@@ -310,7 +312,7 @@ class Tracker:
         return terminal[0] if terminal else None
 
     def _sample(self, target: dict[str, Any], deadline: float,
-                warnings: list[str]) -> tuple[dict[str, list[Any]], str | None]:
+                warnings: list[str]) -> tuple[dict[str, list[Any]], str | None, dict[str, Any]]:
         match = REPOSITORY.fullmatch(target["repository"])
         if not match:
             raise Unavailable("PR repository unavailable")
@@ -332,7 +334,7 @@ class Tracker:
         chosen = self._select(pulls, open_pulls, complete, target, warnings)
         if chosen is None:
             self._previous_ids = {p.id for p in pulls}
-            return {}, None
+            return {}, None, {}
 
         data = _graphql(target, DETAIL, deadline, id=chosen.id)
         node = _object(data.get("node"))
@@ -356,7 +358,7 @@ class Tracker:
                 and chosen.head == target["tip"] and chosen.base == target["base"] and target["member"]):
             suggestion = shlex.join(["baton", "branch", "cleanup", target["repo"], target["member"],
                                      "--selector", target["project"], "--dry-run"])
-        return changes, suggestion
+        return changes, suggestion, {key: self._fields[key] for key in fields}
 
     def _compare(self, fields: dict[str, Any], *, new_pr: bool, reset_checks: bool, pull_id: str) -> dict[str, list[Any]]:
         changes: dict[str, list[Any]] = {}
@@ -364,17 +366,27 @@ class Tracker:
             if ((self._previous_ids is not None and pull_id not in self._previous_ids)
                     or (self._pull is not None and fields["state"] == "OPEN")):
                 changes["state"] = [None, fields["state"]]
+            self._activity_ids = {key: {fields[key]["id"]} for key in ("review", "comment") if fields.get(key)}
             self._fields = fields
             return changes
         if reset_checks:
-            for field in CHECK_FIELDS:
+            for field in (*CHECK_FIELDS, "conflict"):
                 self._fields.pop(field, None)
         for field, value in fields.items():
             old = self._fields.get(field)
-            if field in ("review", "comment") and old is not None:
-                if (value is None or value["id"] == old["id"]
-                        or _timestamp(value["timestamp"]) <= _timestamp(old["timestamp"])):
+            if field in ("review", "comment") and value is not None:
+                boundary = _timestamp(old["timestamp"]) if old else None
+                when = _timestamp(value["timestamp"])
+                if old and (value["id"] == old["id"] or when < boundary):
                     continue
+                if not boundary or when > boundary:
+                    self._activity_ids[field] = set()
+                ids = self._activity_ids[field]
+                if value["id"] in ids or len(ids) >= 100:
+                    continue
+                ids.add(value["id"])
+            elif field in ("review", "comment") and old is not None:
+                continue
             if field in self._fields and old != value:
                 changes[field] = [old, value]
             self._fields[field] = value

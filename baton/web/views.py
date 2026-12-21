@@ -255,6 +255,8 @@ def pr_evidence(record: dict[str, Any], signals: list[tuple[str, str]]) -> str:
     url = record.get("url")
     heading = link(url, label) if isinstance(url, str) and PULL_URL.fullmatch(url) else e(label)
     details = [e(text) for _, text in signals]
+    if record.get("deferred"):
+        details.append("Scheduled for a later round")
     if record.get("state"):
         details.insert(0, e(str(record["state"]).capitalize()))
     if record.get("checks") == "passed" and not record.get("warning") and "checks" not in (record.get("latest") or {}):
@@ -584,7 +586,7 @@ def board_page(manager: Any, project: dict[str, Any]) -> Page:
                    e(question.get("body"))] for question in unanswered]
     question_body = table(("ID", "From", "To", "Asked", "Task", "Question"), questions, "No unanswered questions.")
     if activity["more_questions"]:
-        question_body += '<p class="notice">Showing the first 200 unanswered questions.</p>'
+        question_body += '<p class="notice">Showing up to 200 unanswered questions, with human questions first.</p>'
     posts = []
     texts = [snapshot["overview"]["body"]]
     for entry in reversed(snapshot["entries"]):

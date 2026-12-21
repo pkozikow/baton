@@ -193,3 +193,18 @@ class AttentionTest(unittest.TestCase):
                 self.assertEqual(sample["reviews"][0]["status"], "unknown")
         self.assertEqual(self.sample()["reviews"][0]["status"], "same committed snapshot")
         self.assertTrue(self.sample({**self.project, "blackboard": {"generation": []}})["unknown"])
+
+    def test_alias_of_review_base_and_missing_board_directory(self):
+        self.review("shortref", base_ref=self.repo["base_ref"].removeprefix("refs/remotes/"))
+        project = {**self.project, "blackboard": {**self.project["blackboard"]}}
+        del project["blackboard"]["directory"]
+        sample = self.sample(project)
+        self.assertIn("Board unavailable", " ".join(sample["unknown"]))
+        self.assertEqual(sample["reviews"][0]["status"], "same committed snapshot")
+
+    def test_board_prioritizes_human_questions_within_body_limit(self):
+        self.board.post("worker", "Earlier", to="owner", kind="question")
+        self.board.post("worker", "Decision", to="human", kind="question")
+        result = self.board.agents(question_limit=1)
+        self.assertEqual([q["body"] for q in result["questions"]], ["Decision"])
+        self.assertTrue(result["more_questions"])

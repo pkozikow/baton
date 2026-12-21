@@ -100,7 +100,8 @@ def latest_settlements(connection: sqlite3.Connection, task_id: str | None = Non
 
 def unanswered_questions(connection: sqlite3.Connection, limit: int = -1, *,
                          body_limit: int = 0, recipient: str | None = None) -> list[dict[str, Any]]:
-    body = ", CASE WHEN row_number() OVER (ORDER BY rowid) <= ? THEN substr(body, 1, 1000) END AS body" if body_limit else ""
+    order = "(recipient='human') DESC, rowid" if body_limit else "rowid"
+    body = f", CASE WHEN row_number() OVER (ORDER BY {order}) <= ? THEN substr(body, 1, 1000) END AS body" if body_limit else ""
     addressed = " AND recipient=?" if recipient is not None else ""
     parameters = (limit,) if recipient is None else (recipient, limit)
     if body_limit:
@@ -108,7 +109,7 @@ def unanswered_questions(connection: sqlite3.Connection, limit: int = -1, *,
     # NOT IN evaluates the unindexed parent_id scan once rather than once per question.
     return [dict(row) for row in connection.execute(f"""SELECT id,author,recipient,created_at,task_id{body} FROM entries
         WHERE kind='question'{addressed} AND id NOT IN (SELECT parent_id FROM entries WHERE parent_id IS NOT NULL)
-        ORDER BY rowid LIMIT ?""", parameters)]
+        ORDER BY {order} LIMIT ?""", parameters)]
 
 
 def initial_overview(project: str) -> str:

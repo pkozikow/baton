@@ -3,7 +3,6 @@
 import argparse
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from functools import cached_property
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -22,8 +21,6 @@ from .. import watch
 from ..artifacts import read_artifact
 from ..errors import ProjectError
 from ..slots import SLOT_NAMES
-from ..storage_names import registry_directory
-from ..manager import Manager
 from . import attention, prs, views
 
 HOST = "127.0.0.1"
@@ -85,20 +82,12 @@ def layout(page: views.Page) -> str:
             f'<a href="/static/vendor/mermaid.LICENSE.txt">Mermaid</a></footer>{viewer}</body></html>\n')
 
 
-class RequestManager(Manager):
+class RequestManager(watch.ObservationManager):
     """A manager for one request: the registry location and archive listing are read once, not per lookup."""
 
     def __init__(self, deadline: float | None = None) -> None:
-        super().__init__()
-        self.deadline = deadline
+        super().__init__(deadline)
         self._archived: list[dict[str, Any]] | None = None
-
-    @cached_property
-    def state_dir(self) -> Path:  # type: ignore[override]
-        if self.deadline is None:
-            return super().state_dir
-        common = watch._git(self.repo, self.deadline, "rev-parse", "--path-format=absolute", "--git-common-dir")
-        return registry_directory(Path(common))
 
     def pause_needs_confirmation(self, project: dict[str, Any]) -> bool:
         owner = project.get("owner")
@@ -142,7 +131,7 @@ class Dashboard:
         observed_at = datetime.now(UTC).isoformat(timespec="seconds")
         manager = RequestManager(deadline)
         try:
-            warnings = watch.load_projects(manager, deadline)
+            warnings = watch.load_projects(manager)
         except ProjectError:
             return LocalSnapshot(manager, [], {}, ["Project registry unavailable."], observed_at, False)
         order = SLOT_NAMES[self.next_slot:] + SLOT_NAMES[:self.next_slot]
@@ -178,11 +167,13 @@ def route(path: str, query: dict[str, list[str]]) -> views.Page:
         deadline = monotonic() + 5
         manager = RequestManager(deadline)
         try:
-            warnings = watch.load_projects(manager, deadline)
+            if not manager.layout.is_dir():
+                return views.not_initialized()
+            warnings = watch.load_projects(manager)
         except ProjectError as error:
             if "Conflicting" in str(error):
                 return views.error_page(503, "Project registry conflict", str(error))
-            return views.not_initialized()
+            return views.error_page(503, "Project registry unavailable", "Retry the dashboard refresh.")
         return views.overview(manager, warnings)
     manager = RequestManager()
     if not views.registry_ready(manager):
