@@ -45,7 +45,10 @@ checkout's `origin` when it has one (`pull --no-push` commits locally only). A p
 syncs once before its first link and pushes once after its last.
 
 `baton status --json` lists the links as `gdoc_links`, each with `path` and `url`.
-A missing or malformed state file shows no links.
+A missing state file means no recorded links. A malformed, unreadable or
+symlinked file produces a warning and a `gdoc_links_error` field alongside an
+empty list. Other status information remains available. Pause Markdown edits
+until the records are repaired and verified. Doc commands refuse invalid records.
 
 ## State
 
@@ -72,11 +75,12 @@ Both forms refuse a path or Doc that is already linked, and a Doc with several
 tabs.
 
 Adopting pairs the unmarked Mermaid blocks, in order, with the Doc's inline
-images that no mark names, and marks each with the block's current hash, which
-assumes the Doc's images are up to date. The counts must match; otherwise link
-refuses and lists those images with the text before each, so blocks can be marked
-by hand first. Once every block is marked, other images in the Doc are simply not
-archived.
+images that no mark names. Verify the order and content of these images before
+using the pairings. Adoption adds image IDs without source hashes because it
+cannot verify what produced the images. Push replaces those images and records
+the rendered source hashes. Check comments before pushing. When counts differ,
+link refuses and lists images with the text before each so blocks can be marked
+by hand first. Once every block is marked, pull records other images as notes.
 
 Creating imports the Markdown with each Mermaid block replaced by a placeholder
 paragraph, marks the blocks `placeholder=1`, `placeholder=2` and so on, records

@@ -8,7 +8,8 @@ checkout; the built-in checkout configures this, and a custom one needs the rule
 [Custom artifact repository](configuration.md#custom-artifact-repository).
 `baton status --json` reports the board's authoritative paths.
 
-`blackboard init` creates a missing board, and plain `blackboard read` prints it as
+`blackboard init` sets up a new board. For an already initialized board it does
+nothing, even if files are missing. Plain `blackboard read` prints the board as
 Markdown. `post`, `update` and `edit` take their body from `--text`, `--file` or
 stdin.
 
@@ -187,7 +188,12 @@ explicit claim. Handoffs read the current board without initializing or changing
 baton handoff --selector PROJECT --agent worker --repo REPO --task TASK
 ```
 
-`handoff --task ID` also prints the worker's claim command with the current
+`handoff --task ID` checks any task repository and member against the selected
+assignment, including on refresh. Unscoped tasks are allowed. For a planned
+child, leave the task member unset. The predecessor is for inspection only.
+After registration issue a new `--member` handoff with the implementation task.
+
+The handoff also prints the worker's claim command with the current
 version, `ask` and `wait --reply-to` commands addressed to the task's creator, a
 `post --task` progress command, a `settle` template, and the worker obligations.
 

@@ -54,8 +54,9 @@ subagent, preferably the same worker for both. If unavailable, report the
 limitation and ask for direction rather than taking over. For replacements,
 hand off the reviewed plan, decisions, review results and exact worktree.
 Apply [Worker dispatch](../../baton-workflow/references/coordination.md#worker-dispatch)
-before launching. Add the complete base planning skill and this reference to the
-generated handoff, with explicit phase/scope and repository instructions.
+before launching. Supply the resolved base skill and this reference by path,
+requiring complete reads. Add phase, scope and repository instructions to the
+generated handoff.
 
 Name known first members with `branch init` before writing worktree tables or
 subplans or spawning workers. Child timing and early child planning follow
@@ -64,9 +65,9 @@ Task readiness never grants topology or publication authority.
 
 Workers own only their assigned branch/subplan and report proposed shared-scope
 changes to the parent. They do not split their branch into further branches
-without agreement. A worker assigned one subplan must not recursively spawn
-workers to own all the project's other subplans; it may use the base skill's
-specialist research, review, and PR workers for its own assignment.
+without agreement. Workers may dispatch research and review specialists
+for their assignment. Only the project parent assigns other branches,
+dispatches PR creation and publishes native stacks.
 
 Plan generation can run concurrently after the parent sets clear boundaries.
 Implementation can run concurrently only where dependencies and ownership
@@ -118,9 +119,10 @@ default branch: pulling, merging or rebasing onto `main`/`master`/`origin/HEAD`,
    branch for independent PRs, predecessor for stack children), not always
    main/master. A stale child is rebased first
    ([`needs_rebase`](../../baton-workflow/references/startup.md#resolve-the-project)).
-   Supply the master and relevant sibling contracts as
-   review context, without widening the branch's diff to the whole project. A master
-   review never clears an individual branch's gates.
+   Supply relevant excerpts from the master and sibling contracts as
+   `Evidence`, without widening the branch's diff to the whole project. A master
+   review never clears an individual branch's gates. Return committed
+   candidates to the parent for integration, publication and QA.
 5. After branch gates pass, the parent checks combined work against the master,
    runs authorized integration tests and dispatches an independent read-only
    integration reviewer. Apply [Worker dispatch](../../baton-workflow/references/coordination.md#worker-dispatch)

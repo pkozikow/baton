@@ -169,8 +169,7 @@ class SessionsMixin(ManagerCore):
             "write or modify the artifact checkout, project registry, code repositories, or coordinator. Read "
             "the supplied identity.json instead of running framework metadata commands. "
             if unattended else
-            "This invocation authorizes creating/updating retro.md, archiving relevant project notes "
-            "and archive-skipped.txt, and committing only those artifacts. "
+            "This invocation authorizes writing and committing retro.md. "
         )
         location = "copied evidence directory" if unattended else "artifact directory"
         historical = (
@@ -182,6 +181,8 @@ class SessionsMixin(ManagerCore):
             "project. Never resurrect the project or claim ownership. "
             if archived else (
                 f"Verify identity with baton retro show --selector {project['uuid']} --json before writing. "
+                "Read the live board and inspect worktree notes. You may archive relevant notes and commit "
+                "them and archive-skipped.txt with retro.md. "
                 if not unattended else ""
             )
         )
@@ -202,8 +203,7 @@ class SessionsMixin(ManagerCore):
             "You are a retrospective fork of the project's owner session, not the owner. "
             if forked else
             "You are a fresh retrospective session for this project, not the owner. The owner's provider cannot "
-            "fork its session, so you have no owner history: rely only on the saved plans, notes, blackboard "
-            "export, and identity named below. "
+            "fork its session, so you have no owner history. "
         )
         return (
             "Use $baton-retro to conduct the retrospective now. " + session +

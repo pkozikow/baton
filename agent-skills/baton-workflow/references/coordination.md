@@ -36,7 +36,7 @@ handoff below. The owner and specialists report findings only. Skip project
 task creation, review runs and saves, board writes and end-of-turn mutations.
 Report any unresolved coordination work in the briefing.
 
-Plan-review, dry-run peer-review and read-only cross-branch integration workers
+Plan-review, `report-only` peer-review and read-only cross-branch integration workers
 may use a lightweight handoff instead of a project task or full branch-worker
 startup. `apply-accepted-findings` and other source-editing assignments must use
 the project worker protocol below when inside a project.
@@ -53,34 +53,33 @@ Specialists may write disposable review artifacts and send findings to the
 dispatcher. Never switch branches; read repository instructions and honor base
 reliability/stale-child checks. Provider CLI subprocesses are not project workers.
 
-The dispatcher owns durable review status and outcomes in the project's board
-and relevant assignment, when applicable, and saves each review run to the
-project's artifacts with `baton review save`. It awaits the specialist and every
-launched process before applying fixes or returning; a yielded process is not
-completion. Specialists return triaged findings, artifact paths and coverage or
-failure details. They never claim or settle project tasks.
+The dispatcher awaits every specialist and launched process before fixing or
+returning. Specialists report triaged findings, artifact paths, coverage and failures
+without claiming or settling tasks. In projects the dispatcher records outcomes
+on the board and relevant assignment and saves review runs with `baton review save`,
+which can commit and publish. Honor explicit write restrictions before dispatch
+and recording. Follow [baton-peer-review](../../baton-peer-review/SKILL.md) for review
+side effects. Catch-up skips all recording.
 
 ## Project worker handoff
 
-Resolve board path and generation from `baton status --json`. Use the ignored
-SQLite board via `baton blackboard` only; initialize a missing board with
-`blackboard init`. Never directly edit, stage, delete or replace live boards,
-sidecars or their permanent lock files.
+Resolve the board and generation from `baton status --json`. Use `baton blackboard`
+only. Use `blackboard init` for an uninitialized board. Report missing files on
+an initialized board. Never edit, stage, delete or replace live board files,
+sidecars or permanent locks directly.
 
 The parent reads the board and posts the goal, assignments, ownership,
 dependencies and integration plan. Create a task per branch/mutating worker
 assignment and use `baton handoff --agent NAME --repo REPO [--member MEMBER]
---task ID`. The generated handoff provides concrete paths, bases, generation and
-task commands. Put its output verbatim in the dispatch prompt, including its
-`Refresh instructions` command; the worker may run that command first where its
-runtime allows (handoff needs git, and `gh` for stacks). Never retype or paraphrase
-the commands it contains. You may run the command before spawning to check that the
-task is claimable. Add only the task-specific scope, covering everything the
-handoff's `Parent must supply` line lists.
+--task ID`. Task repository and member, when set, must match the assignment.
+Forward the output verbatim, including `Refresh instructions`, plus everything
+listed under `Parent must supply`. Refresh recovers the same assignment and
+requires Git and, for stacks, `gh`.
 
-For early child planning, replace `--member` with `--planned-member NAME --after
-MEMBER`; the planned paths authorize no implementation or branch creation. Timing
-and the subplan commit are in
+For early child planning, leave the task member unset and use
+`--planned-member NAME --after MEMBER` in place of `--member`. Planned paths
+authorize no implementation or branch creation. After registration the parent
+issues a new `--member` handoff for the implementation task. See
 [branches and lifecycle](branches-lifecycle.md#stack-readiness-and-operations).
 
 ## Execution validators
@@ -127,13 +126,13 @@ blind retries. History is retained; no embedded generation marker is needed.
 
 ## Tasks, questions, and settlement
 
-- **Parent:** capture a cursor from `blackboard read --json` before dispatch.
+- **Parent:** before dispatch, keep the cursor from the board read. When you
+  need only the current cursor, use `blackboard read --tail 0 --json`.
   While workers run, continue `blackboard wait --since CURSOR --kind
   question,settlement --expected-generation GENERATION` with the returned cursor,
-  even after timeout. Use a
-  bounded wait at checkpoints, or background it when the runtime wakes on exit;
-  for background waits, set `--timeout` above the 90-second default to avoid
-  needless wakeups.
+  even after timeout. Use a bounded wait at checkpoints, or background it when
+  the runtime wakes on exit. For background waits, set `--timeout` above the
+  90-second default to avoid needless wakeups.
   Answer with `blackboard post --reply-to QUESTION --kind answer --to WORKER`.
   Accept successful settlements; failed tasks stay held until `task assign`
   retries/reassigns or `task cancel` cancels them. Do not finish with expected
@@ -147,8 +146,8 @@ blind retries. History is retained; no embedded generation marker is needed.
   When a replacement supersedes a failed attempt, post a `--task`-linked note on
   the old task naming the replacement task ID, then `task cancel` the old task.
 - **Workers:** inspect task/prerequisites and claim first using the current
-  generation/version. Only `done` satisfies dependencies, including cancelled
-  prerequisites; assignment grants no ownership/topology authority. Link
+  generation/version. Only `done` satisfies dependencies. Cancelled prerequisites
+  still block work. Assignment grants no ownership or topology authority. Link
   substantive posts with `--task`. Ask blocking questions through `blackboard
   ask`, not an invisible local prompt; after a timeout, resume with `wait
   --reply-to` and never re-ask. Settle once with an explicit outcome before

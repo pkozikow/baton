@@ -299,6 +299,14 @@ Archive relevant ignored repository notes before cleanup. `BATON_NOTE_DIRS` is a
 path-separated list of relative note directories; the default includes both `notes`
 and `thoughts`. An explicit override replaces that list.
 
+Cleanup and retirement check each ignored note for an identical archived
+copy or a deliberate omission in the project's `archive-skipped.txt`.
+Each line is a JSON array of four strings, in order — repository ID, full
+registered branch name, checkout-relative path and lowercase SHA-256 hex
+digest of the reviewed contents. A path alone no longer exempts any file.
+Recheck the note before recording a skip, including after a branch rename.
+See [note archival](../agent-skills/baton-retro/SKILL.md#archive-repository-notes).
+
 Cleanup seals the coordination history before removing worktrees; see
 [Blackboard and tasks](blackboard-and-tasks.md#cleanup-and-sealed-archives).
 

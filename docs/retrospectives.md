@@ -3,9 +3,10 @@
 Interactive `baton retro` forks the project owner session to write a retrospective
 with the bundled `baton-retro` skill. When the owner's provider has no native fork
 (agy, Cursor), it starts a fresh session instead. The fresh prompt says that no owner
-history is available and points only at saved evidence: plans, notes, the
-blackboard Markdown export and the identity snapshot. It infers the active project from a registered
-branch; otherwise pass `--selector`. It can also select an archived project.
+history is available. Active interactive sessions also inspect the live board and
+worktree notes, whether fresh or forked. Archived projects use saved evidence.
+Baton infers the active project from a registered branch. Pass `--selector` to
+choose another project or an archive.
 
 Retrospectives assess saved validation evidence, operational anomalies and reusable
 native-tool follow-ups as detailed in [baton-retro](../agent-skills/baton-retro/SKILL.md).

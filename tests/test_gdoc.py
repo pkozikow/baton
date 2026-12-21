@@ -295,8 +295,8 @@ class TransformTest(unittest.TestCase):
         current = ("# T\n\n" + block(FIRST) + "\ntext\n\n" + block(SECOND, "image=kix.b") + "\n" + block(THIRD))
         doc = document(P(image("kix.a")), P(image("kix.b")), P(image("kix.c")))
         new = adopt_text(current, read_structure(doc), DOC)
-        self.assertEqual(new, doc_id_in("# T\n\n" + block(FIRST, image_mark("kix.a", FIRST)) + "\ntext\n\n"
-                                        + block(SECOND, "image=kix.b") + "\n" + block(THIRD, image_mark("kix.c", THIRD))))
+        self.assertEqual(new, doc_id_in("# T\n\n" + block(FIRST, "image=kix.a") + "\ntext\n\n"
+                                        + block(SECOND, "image=kix.b") + "\n" + block(THIRD, "image=kix.c")))
         # A second adoption leaves one header and the marks as they are.
         self.assertEqual(adopt_text(new, read_structure(doc), DOC), new)
 
@@ -711,14 +711,18 @@ class GdocCommandTest(unittest.TestCase):
         self.respond("docs documents get", {"stdout": document(
             "Spec", P(image("kix.a")), "Middle.", P(image("kix.b")))}, target=DOC)
         before = self.commits()
-        self.gdoc("link", str(path), f"https://docs.google.com/document/d/{DOC}/edit?tab=t.0")
-        self.assertEqual(path.read_text(), header(DOC) + "\n\n# Spec\n\n" + block(FIRST, image_mark("kix.a", FIRST))
-                         + "\nMiddle.\n\n" + block(SECOND, image_mark("kix.b", SECOND)))
+        linked = self.gdoc("link", str(path), f"https://docs.google.com/document/d/{DOC}/edit?tab=t.0")
+        self.assertIn("Verify the image pairings", linked.stdout)
+        self.assertEqual(path.read_text(), header(DOC) + "\n\n# Spec\n\n" + block(FIRST, "image=kix.a")
+                         + "\nMiddle.\n\n" + block(SECOND, "image=kix.b"))
         self.assertEqual(json.loads((self.directory / "gdoc-links.json").read_text()),
                          {"links": [{"path": "spec.md", "document_id": DOC}]})
         self.assertEqual([call["command"] for call in self.calls()], ["docs documents get"])
         self.assertEqual(self.commits(), before + 1)
         self.assertEqual(self.git(self.artifacts, "status", "--porcelain"), "")
+        preview = self.gdoc("push", str(path), "--dry-run")
+        self.assertEqual(preview.stdout.count("would render"), 2)
+        self.assertFalse(self.calls("docs documents batchUpdate"))
 
     def test_adopt_leaves_hand_marked_blocks_alone(self) -> None:
         path = self.directory / "spec.md"
@@ -728,7 +732,7 @@ class GdocCommandTest(unittest.TestCase):
         self.env["GWS_BIN"] = os.path.relpath(self.env["GWS_BIN"], self.root)
         self.gdoc("link", str(path), DOC)
         self.assertEqual(path.read_text(), header(DOC) + "\n\n" + block(FIRST, "image=kix.b") + "\n"
-                         + block(SECOND, image_mark("kix.a", SECOND)))
+                         + block(SECOND, "image=kix.a"))
 
     def test_doc_with_a_diagram_and_another_image_links_once_the_block_is_marked(self) -> None:
         path = self.directory / "spec.md"
@@ -915,17 +919,42 @@ class GdocCommandTest(unittest.TestCase):
         self.assertEqual(path.read_text(), block(FIRST))
         self.assertFalse((self.directory / "gdoc-links.json").exists())
 
-    def test_status_lists_links_and_tolerates_a_malformed_state_file(self) -> None:
+    def test_status_distinguishes_missing_valid_and_invalid_links(self) -> None:
+        missing = json.loads(self.cli("status", "--selector", "example", "--json").stdout)
+        self.assertEqual(missing["gdoc_links"], [])
+        self.assertNotIn("gdoc_links_error", missing)
         self.linked("spec.md", "text\n")
         data = json.loads(self.cli("status", "--selector", "example", "--json").stdout)
         self.assertEqual(data["gdoc_links"], [{"path": str(self.directory / "spec.md"),
                                                "url": f"https://docs.google.com/document/d/{DOC}/edit"}])
-        for malformed in ("{", '{"links": [{"path": 1, "document_id": "x"}]}', '{"links": 3}', "[]"):
+        self.assertNotIn("gdoc_links_error", data)
+        links = self.directory / "gdoc-links.json"
+        duplicate = json.dumps({"links": json.loads(links.read_text())["links"] * 2})
+        for malformed in ("{", '{"links": [{"path": 1, "document_id": "x"}]}', '{"links": 3}', "[]", duplicate):
             with self.subTest(malformed=malformed):
-                (self.directory / "gdoc-links.json").write_text(malformed)
-                data = json.loads(self.cli("status", "--selector", "example", "--json").stdout)
+                links.write_text(malformed)
+                result = self.cli("status", "--selector", "example", "--json")
+                data = json.loads(result.stdout)
                 self.assertEqual(data["gdoc_links"], [])
+                self.assertIn("Malformed", data["gdoc_links_error"])
+                self.assertIn(data["gdoc_links_error"], result.stderr)
                 self.assertEqual(data["errors"], [])
+                self.assertEqual(data["entries"], missing["entries"])
+                self.assertIn("Malformed", self.gdoc("pull", ok=False).stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_status_reports_symlink_and_unreadable_links(self) -> None:
+        links = self.directory / "gdoc-links.json"
+        links.symlink_to(self.root / "missing")
+        for error in ("symlinked", "Cannot read"):
+            with self.subTest(error=error):
+                if error == "Cannot read":
+                    links.unlink()
+                    links.mkdir()
+                result = self.cli("status", "--selector", "example", "--json")
+                self.assertIn(error, json.loads(result.stdout)["gdoc_links_error"])
+                self.assertIn(error, self.gdoc("pull", ok=False).stderr)
+        self.assertEqual(self.calls(), [])
 
 
 FAKE_GWS = r'''

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Cleanup and retirement now match [skipped notes](docs/projects.md#notes-and-cleanup)
+  by repository, branch, path and content. Review old path-only skips again.
+  Worker handoffs reject conflicting task and checkout assignments, and
+  implementation reviews include the full branch from any subdirectory.
+- Agent guidance clarifies review scope and coverage, PR responsibility,
+  validator permissions and retrospective evidence. Status warns about
+  invalid Google Doc links. Newly paired images in existing Docs require
+  verification before pushing diagrams.
+
 - [`/baton-catch-up`](docs/skills.md#project-catch-up) lets the owner assess
   external changes, conflicts and work to reconsider. The read-only briefing
   includes recommended project updates and outstanding user decisions.

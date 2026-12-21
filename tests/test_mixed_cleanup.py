@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 import shlex
@@ -205,7 +206,7 @@ class MixedCleanupTest(unittest.TestCase):
         self.cli("cleanup", "p3", "--dry-run")
         self.cli("branch", "cleanup", "alpha", "first", "--selector", "p3", "--dry-run")
 
-    def test_notes_guard_covers_content_patterns_and_honors_wrap_skip_list(self) -> None:
+    def test_notes_guard_requires_a_scoped_skip_for_the_reviewed_contents(self) -> None:
         source = self.make_repo("alpha")
         self.create("alpha")
         (source / ".git" / "info" / "exclude").write_text("/notes/*\n")
@@ -218,8 +219,39 @@ class MixedCleanupTest(unittest.TestCase):
         archive = artifact_path(self.projects, self.artifacts)
         (archive / "notes").mkdir(parents=True)
         shutil.copy(notes / "relevant.md", archive / "notes" / "relevant.md")
-        (archive / "archive-skipped.txt").write_text("notes/index.md\n")
+        skips = archive / "archive-skipped.txt"
+        skips.write_text("notes/index.md\n")
+        self.assertIn("notes/index.md", self.cli("cleanup", "p3", "--dry-run", ok=False).stderr)
+        digest = hashlib.sha256((notes / "index.md").read_bytes()).hexdigest()
+        record = ["alpha", "baton/example", "notes/index.md", digest]
+        skips.write_text(json.dumps(["beta", *record[1:]]) + "\n")
+        self.assertIn("notes/index.md", self.cli("cleanup", "p3", "--dry-run", ok=False).stderr)
+        skips.write_text("notes/index.md\n" + json.dumps(record) + "\n")
         self.cli("cleanup", "p3", "--dry-run")
+        (notes / "index.md").write_text("New findings\n")
+        self.assertIn("notes/index.md", self.cli("cleanup", "p3", "--dry-run", ok=False).stderr)
+
+    def test_note_skip_is_local_to_one_member_for_retirement_and_cleanup(self) -> None:
+        source = self.make_repo("alpha")
+        self.create("alpha")
+        self.cli("branch", "init", "alpha", "api", cwd=self.slots / "p3")
+        self.cli("branch", "add", "alpha", "web", cwd=self.slots / "p3")
+        (source / ".git" / "info" / "exclude").write_text("/notes/\n")
+        for member in ("api", "web"):
+            notes = self.layer(member) / "notes"
+            notes.mkdir()
+            (notes / "debug.md").write_bytes(b"same contents")
+        archive = artifact_path(self.projects, self.artifacts)
+        record = ["alpha", "baton/example--api", "notes/debug.md", hashlib.sha256(b"same contents").hexdigest()]
+        (archive / "archive-skipped.txt").write_text(json.dumps(record) + "\n")
+        self.cli("branch", "cleanup", "alpha", "api", "--selector", "p3", "--dry-run")
+        for command in (("cleanup", "p3"), ("branch", "cleanup", "alpha", "web", "--selector", "p3")):
+            failed = self.cli(*command, "--dry-run", ok=False)
+            self.assertIn("notes/debug.md", failed.stderr)
+            self.assertIn(str(self.layer("web")), failed.stderr)
+        (self.layer("api") / "notes" / "debug.md").write_bytes(b"new contents")
+        failed = self.cli("branch", "cleanup", "alpha", "api", "--selector", "p3", "--dry-run", ok=False)
+        self.assertIn("notes/debug.md", failed.stderr)
 
     def test_cleanup_resumes_after_unstacking_only_one_group(self) -> None:
         source = self.mixed_project()

@@ -285,6 +285,28 @@ else:
         self.env["PLAN_REVIEW_PROJECTS_ROOT"] = str(fixture.artifacts)
         self.review("default", "high", cwd=checkout, default_plan=True, review_slug=master.parent.name)
 
+    def test_single_authorized_repository_refuses_a_two_repository_review(self) -> None:
+        fixture = fixtures.ProjectManagerTest()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.make_repo("alpha")
+        fixture.make_repo("beta")
+        fixture.create("alpha", "beta", name=self.slug)
+        self.env.update({key: fixture.env[key] for key in (
+            "BATON_REPO", "BATON_SLOTS_ROOT", "BATON_WORKTREES_ROOT",
+            "BATON_REPOS_ROOT", "BATON_ARTIFACTS_ROOT")})
+        alpha, beta = (fixture.checkout(repo, self.slug).resolve() for repo in ("alpha", "beta"))
+        command = [*REVIEW, "--reviewers=claude", "--authorized-root", str(alpha), str(self.plan)]
+        result = subprocess.run(command, cwd=alpha, env=self.env, text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"outside the authorized roots: {beta}", result.stderr)
+        self.assertNotIn("REVIEW_ARTIFACTS=", result.stdout)
+        self.assertFalse((self.repo / "claude.jsonl").exists())
+        result = subprocess.run([*command, "--authorized-root", str(beta)], cwd=alpha, env=self.env,
+                                text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read_dirs(), [[str(alpha), str(beta)]])
+
     def test_default_plan_in_branch_of_multi_branch_project_is_its_subplan(self) -> None:
         fixture = fixtures.ProjectManagerTest()
         fixture.setUp()

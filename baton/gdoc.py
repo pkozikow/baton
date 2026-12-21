@@ -14,7 +14,7 @@ import difflib
 import hashlib
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
 import shlex
 import shutil
@@ -26,11 +26,11 @@ from typing import Any, Callable
 
 from .doctor_freshness import require_trusted_runtime
 from .errors import ProjectError
+from .gdoc_links import LINKS_FILE, doc_url, read_links
 from .gitutil import git, inside, write_json
 from .manifest import artifacts_branch_name
 
 
-LINKS_FILE = "gdoc-links.json"
 DOC_MIME = "application/vnd.google-apps.document"
 PLACEHOLDER_PREFIX = "baton-gdoc-diagram-"
 HEADER = re.compile(r"<!-- baton-gdoc: archive of .*-->")
@@ -48,10 +48,6 @@ BATCH_TIMEOUT = 60
 RENDER_SCALE = 2
 GWS_HINT = "install the Google Workspace CLI (gws) and sign in with `gws auth login`"
 MMDC_HINT = "install the Mermaid CLI (`npm install -g @mermaid-js/mermaid-cli`)"
-
-
-def doc_url(document_id: str) -> str:
-    return f"https://docs.google.com/document/d/{document_id}/edit"
 
 
 def header(document_id: str) -> str:
@@ -420,8 +416,9 @@ def adopt_text(current: str, structure: Structure, document_id: str) -> str:
                        "that no mark names, so they cannot be paired in order. Mark the blocks by hand first "
                        "(`<!-- baton-gdoc image=ID -->` on the line before each fence), then link again."],
                       structure.images, named)
+    # Order identifies a candidate image but cannot establish that it renders this source.
     for block, image in reversed(list(zip(unmarked, free))):
-        lines.insert(block.fence, mark_line(image=image.object_id, sha256=block.digest) + "\n")
+        lines.insert(block.fence, mark_line(image=image.object_id) + "\n")
     return with_header(document_id, "".join(lines))
 
 
@@ -624,22 +621,7 @@ class Gdoc:
         return shlex.join(["baton", *action, "--selector", self.uuid, *arguments])
 
     def read_links(self) -> list[dict[str, str]]:
-        if self.links_path.is_symlink():
-            raise ProjectError(f"Refusing a symlinked {self.links_path}")
-        if not self.links_path.exists():
-            return []
-        try:
-            links = json.loads(self.links_path.read_text())["links"]
-            # Records come from Git, possibly another machine's commit: hold them to the command-line path rules.
-            if not isinstance(links, list) or not all(
-                    isinstance(link, dict) and isinstance(link.get("path"), str)
-                    and isinstance(link.get("document_id"), str) and re.fullmatch(r"[\w-]+", link["document_id"])
-                    and not PurePosixPath(link["path"]).is_absolute() and ".." not in PurePosixPath(link["path"]).parts
-                    and link["path"].endswith(".md") for link in links):
-                raise TypeError
-        except (ValueError, KeyError, TypeError) as error:
-            raise ProjectError(f"Malformed {self.links_path}; fix or restore it from Git.") from error
-        return [{"path": link["path"], "document_id": link["document_id"]} for link in links]
+        return read_links(self.links_path)
 
     def write_links(self, links: list[dict[str, str]]) -> None:
         if links:
@@ -737,6 +719,9 @@ class Gdoc:
             new = adopt_text(original, read_structure(get_document(document_id)), document_id)
             self.save(path, original, new, add(document_id), f"Link {name} to its Google Doc")
             print(f"Linked {name} to {doc_url(document_id)}")
+            if any(block.stale for block in parse_blocks(new.splitlines(keepends=True))):
+                print("Verify the image pairings and check comments before pushing. Push replaces images "
+                      "whose source hash is missing or changed.")
             return
         lines = strip_marks(original)
         blocks = parse_blocks(lines)
@@ -787,6 +772,8 @@ class Gdoc:
 
     def pull(self, supplied: list[str], dry_run: bool, push: bool) -> int:
         paths = [self.artifact(path) for path in supplied]
+        # Refuse invalid metadata before syncing or publishing the shared checkout.
+        self.read_links()
         # Sync once for the whole run rather than once per committed link.
         remote = push and not dry_run and "origin" in git(self.root, "remote").splitlines()
         default = self.manager.artifact_checkout(self.root, [], self.branch) if remote else ""

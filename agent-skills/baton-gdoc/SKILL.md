@@ -11,7 +11,9 @@ disable-model-invocation: true
 
 Use this skill before linking a project artifact to a Google Doc, and before
 relying on or changing an artifact that `baton status --json` lists under
-`gdoc_links`. Take each link's path and Doc URL from there.
+`gdoc_links`. Take each link's path and Doc URL from there. If status reports
+`gdoc_links_error`, pause Markdown edits until the link records are repaired and
+verified. A Doc header without a matching record also needs investigation.
 
 `baton gdoc` needs the `gws` CLI, signed in with Docs and Drive access, and
 `mmdc` (Mermaid CLI) to render diagrams. A missing tool fails with a message
@@ -31,9 +33,9 @@ naming the fix; nothing else in Baton needs either.
 Each linked file starts with a one-line header comment naming the Doc. Every
 Mermaid block carries a mark on the line before its fence:
 
-- `<!-- baton-gdoc image=ID sha256=HASH -->`: rendered as the Doc's image `ID`
-  from the source with that hash. A missing or different hash means push
-  re-renders it.
+- `<!-- baton-gdoc image=ID sha256=HASH -->` records the source hash at push time.
+  It cannot detect later Doc edits. An image mark without a hash is unverified.
+  Push replaces images with missing or changed hashes.
 - `<!-- baton-gdoc placeholder=NAME -->`: pending. The Doc holds a paragraph whose
   whole text is `baton-gdoc-diagram-NAME` where the image goes.
 
@@ -45,11 +47,12 @@ Link only when the user wants the artifact reviewed or edited in Google Docs.
 From then on the Doc is the source of truth for its text.
 
 - **Adopt an existing Doc:** `baton gdoc link PATH DOC_URL`. Unmarked Mermaid
-  blocks are paired in order with the Doc's images that no mark names; nothing is
-  written to the Doc. When the counts differ, link refuses and lists the Doc's
-  unnamed images with the text before each: mark the blocks by hand
-  (`image=ID`), commit, link again. Images left over once every block is marked
-  (screenshots) are archived as notes. For a Doc that still shows Mermaid as code,
+  blocks are paired in order with unmarked Doc images. Adoption writes no Doc
+  changes and adds no hashes. Verify each pairing against the actual image
+  before relying on it or pushing. Correct mismatched IDs and commit the marks.
+  If counts differ, link refuses and lists the images with nearby text. Mark
+  blocks by hand (`image=ID`), commit and link again. Pull records leftover
+  images such as screenshots as notes. For a Doc that still shows Mermaid as code,
   mark each block `placeholder=NAME`, put the placeholder paragraphs in the Doc,
   link, then push.
 - **Create a Doc:** `baton gdoc link PATH [--title T]`. Imports the Markdown into
