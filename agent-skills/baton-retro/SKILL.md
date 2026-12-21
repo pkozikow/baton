@@ -160,8 +160,8 @@ For active interactive invocations, before cleanup removes ignored worktree file
 2. Inspect all files, including ignored and untracked files. Select files cited
    by the plan/work, matching the project or issue, or materially informing its
    research, decisions, implementation, or debugging. Exclude unrelated
-   research, indexes, and temporary files. Before copying or recording a skip,
-   check for sensitive contents, paths or digests and follow step 5 if found.
+   research, indexes, and temporary files. Never copy sensitive content or
+   expose a sensitive path.
 3. Copy relevant files into `<project-dir>/<note-dir>/`, preserving paths relative
    to the source note directory and their modification times (`cp -p`). When
    sources or an existing archive conflict at one path, keep the newest by
@@ -170,8 +170,13 @@ For active interactive invocations, before cleanup removes ignored worktree file
    archive and report the conflict. Verify copies
    match their sources. Never move, delete or modify source notes, or remove
    older archived files merely because they are not selected now.
-4. For ignored notes deliberately excluded from a registered worktree,
-   including losing versions, append one JSON array per line to
+4. For deliberately excluded ignored notes, including private notes and
+   losing versions, use the standard skip record. No separate digest
+   classification is needed. Never skip a note that still needs preservation.
+   If the path reveals sensitive data, a rule forbids the metadata, or the
+   file is itself a short secret such as a PIN, omit the record.
+
+   For each permitted skip in a registered worktree, append one JSON array per line to
    `<project-dir>/archive-skipped.txt`. Use the exact `repo` and `branch`
    from that status entry, checkout-relative path and lowercase SHA-256
    hex digest of the reviewed bytes, in that order. For example, generate
@@ -179,11 +184,10 @@ For active interactive invocations, before cleanup removes ignored worktree file
    `json.dumps([repo, branch, relative, hashlib.sha256(reviewed_bytes).hexdigest()])`.
    Keep previous records. A bare path, another checkout or changed contents
    require a fresh review. Never record unsafe paths.
-5. If the contents, path or digest are sensitive, leave the source untouched.
-   Omit the copy and skip record. Tell the parent or user privately which
-   checkout is blocked without exposing the sensitive details. Ask the user
-   to preserve the note securely outside the worktree and remove the original
-   when ready. The parent then repeats the cleanup or retirement dry run.
+5. If a registered worktree has an ignored note that can neither be archived
+   nor skipped, report the affected checkout without sharing private details.
+   Ask the user to secure the note outside the worktree before removing the
+   original. Continue archiving other notes.
 
 Do not create an empty archive directory when nothing is relevant. Report
 missing retired worktrees or other evidence that could not be inspected.

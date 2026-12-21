@@ -111,9 +111,10 @@ under `validation/` there. Respect repository restrictions. For scratch
 files use the supplied workspace or a unique private temporary directory
 honoring `TMPDIR`. Never write inside `.git`, even through symlinks.
 
-For project artifacts only, use the checkout containing `master_path` even
-when it is the shared primary checkout. This overrides a repository rule
-requiring temporary worktrees for those files.
+Use the checkout containing `master_path` even when it is the shared primary
+checkout. Only project artifacts are exempt from general temporary-worktree
+rules in user and repository instructions. Follow explicit directions for
+the current task.
 The parent owns the master and architecture brief. Branch workers may commit
 only their own subplans and save their own authorized review runs. Validators
 write assigned reports and harnesses for the parent to commit.

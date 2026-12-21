@@ -196,8 +196,11 @@ After registration issue a new `--member` handoff with the implementation task.
 The parent supplies the role, authorized actions, writable paths and
 `Authorized read scope`. Plan review requires read-only authorization for the
 plan and every active checkout in `entries[].path`, even for a single subplan.
-The handoff lists candidate roots. Neither this list nor a refresh grants
-access. Stop before review if the scope excludes any required input.
+For project-wide access, authorize all active worktrees of the project UUID
+at review time. New members are then covered without reissuing the handoff.
+If the parent lists individual paths instead, report any uncovered worktree
+before launch. The dispatcher checks current membership and passes exact
+authorized paths to the executor. Running reviews keep their original roots.
 
 The handoff also prints the worker's claim command with the current
 version, `ask` and `wait --reply-to` commands addressed to the task's creator, a

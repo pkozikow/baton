@@ -17,14 +17,19 @@ Resolve sibling paths from this skill's real location.
 
 Read [Worker dispatch](../baton-workflow/references/coordination.md#worker-dispatch)
 for model selection and fresh context. List the authorized paths in the
-executor's handoff before launch. Existing authorization needs no new approval.
+executor's handoff before launch. Owners and standalone agents derive read
+scope from the user's request. Workers use the parent's `Authorized read scope`.
+Existing authorization needs no new approval.
 
 - Implementation covers the assigned checkout.
 - Plan reviewers receive the plan and every active project worktree
   (`entries[].path` from `baton status --json`), or the current checkout
-  outside a project. Compare these paths with the assignment's `Authorized
-  read scope`. If a path is missing, report the gap to the parent before
-  dispatch. Writable paths do not determine review access.
+  outside a project. Resolve the exact paths before each dispatch. A grant
+  for all active worktrees of this project covers new members. Honor fixed
+  path limits. If a membership change causes a preflight refusal, recheck
+  scope and redispatch only if covered. Leave running reviews on their
+  original roots. If a required path falls outside scope, pause that launch.
+  Workers report the gap to their parent. Direct callers inform the user.
 
 Use `report-only` for plans, review-only requests and loop passes. This prevents
 worker edits to code and plans. It still runs providers, writes temporary files,

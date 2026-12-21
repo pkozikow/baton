@@ -145,8 +145,9 @@ class ProjectHandoffTest(unittest.TestCase):
         for handoff in (refreshed, planned):
             self.assertCountEqual(json.loads(self.line(handoff, label)), [str(first), str(second), str(self.checkout("beta"))])
             self.assertIn("writable paths, Authorized read scope", handoff)
-            self.assertIn("parent authorization for the plan and every current root", handoff)
-            self.assertIn("Explicit limits prevail. Stop before review", handoff)
+            self.assertIn("the plan and all active roots at dispatch", handoff)
+            self.assertIn("A parent grant for all active worktrees of this project covers later members", handoff)
+            self.assertIn("For a fixed path list, report missing roots to the parent before launch", handoff)
 
     def test_handoff_checks_task_scope_on_dispatch_and_refresh(self) -> None:
         self.make_repo("alpha")

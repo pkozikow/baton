@@ -62,9 +62,8 @@ Read the complete [baton-peer-review](../../baton-peer-review/SKILL.md) and disp
 through it with `Kind: plan`, the absolute repository and plan paths,
 `Reviewers: configured`, the authorized repository roots, review instructions and
 final-report requirements. Supply requirements and contracts as `Evidence`
-for reviewers to judge the plan against. Use the parent's `Authorized read
-scope` for a subplan review. The dispatcher checks the roots, hands off to
-the executor and records the outcome.
+for reviewers to judge the plan against. The dispatcher checks the roots,
+hands off to the executor and records the outcome.
 
 Use the worker's final triage. Report reviewer failures, partial coverage and
 plan truncation. Check omitted sections for unassessed acceptance criteria

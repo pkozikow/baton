@@ -305,9 +305,11 @@ Each line is a JSON array of four strings, in order — repository ID, full
 registered branch name, checkout-relative path and lowercase SHA-256 hex
 digest of the reviewed contents. A path alone no longer exempts any file.
 Recheck the note before recording a skip, including after a branch rename.
-If the note, path or digest is sensitive, keep it out of project artifacts.
-Preserve it securely outside the worktree, remove the original when ready
-and repeat the cleanup or retirement dry run.
+Keep sensitive contents out of artifacts. Deliberately excluded private notes
+normally use the same skip record. Withhold it for revealing paths, prohibited
+metadata or a file containing just a short secret such as a PIN. In those
+cases, or if the note still needs preservation, secure it outside the worktree,
+remove the original when ready and repeat the cleanup or retirement dry run.
 See [note archival](../agent-skills/baton-retro/SKILL.md#archive-repository-notes).
 
 Cleanup seals the coordination history before removing worktrees; see

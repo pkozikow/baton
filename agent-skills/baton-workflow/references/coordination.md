@@ -78,12 +78,12 @@ full task protocol, including after compaction. If role or scope is missing,
 ask the parent before proceeding. Refresh recovers the same assignment and
 requires Git and, for stacks, `gh`.
 
-For plan or subplan reviews, supply `Authorized read scope` separately from
-writable paths. Within the user's limits, authorize the plan and every active
-checkout listed under `Plan review checkout roots` for read-only review.
-The list itself grants no access. Recheck `entries[].path` in status before
-dispatch. If any root lacks authorization, pause the review and report the
-gap to the parent. Refresh cannot extend permissions.
+For plan reviews, supply `Authorized read scope` separately from writable paths.
+When the user's request covers the project, grant “the assigned plan and all
+active worktrees of project UUID at review time” using its actual UUID.
+This covers later members without a new handoff. Preserve narrower limits.
+The generated list is a snapshot. Refresh preserves the grant. Before dispatch,
+[check the current roots](../../baton-peer-review/SKILL.md#before-dispatch).
 
 For early child planning, leave the task member unset and use
 `--planned-member NAME --after MEMBER` in place of `--member`. Planned paths
