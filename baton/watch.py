@@ -94,9 +94,12 @@ def load_projects(manager: ObservationManager) -> list[str]:
             for repo in project["repos"]:
                 if (not isinstance(repo["id"], str) or not Path(repo["source"]).is_absolute()
                         or not Path(repo["common_dir"]).is_absolute() or not isinstance(repo["base_ref"], str)
+                        or not isinstance(repo.get("stacks", []), list)
+                        or not all(isinstance(stack.get("root"), str) for stack in repo.get("stacks", []))
                         or not all(isinstance(entry["branch"], str) and Path(entry["path"]).is_absolute()
                                    and isinstance(entry["base_ref"], str)
-                                   and isinstance(member_name(entry), (str, type(None))) for entry in entries(repo))):
+                                   and isinstance(member_name(entry), (str, type(None)))
+                                   for entry in entries(repo, include_retired=True))):
                     raise ValueError
             records.append(project)
         except (OSError, ProjectError, KeyError, TypeError, ValueError, AttributeError, RecursionError):
@@ -144,9 +147,11 @@ def _notify(changes: list[Record], deadline: float) -> str | None:
         args = ["notify-send", "--", "Baton", message]
     else:
         return "Desktop notifications unsupported on this system."
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError
     try:
-        remaining = deadline - time.monotonic()
-        if remaining > 0 and prs._run(args, Path.home(), min(remaining, 2.0))[0] == 0:
+        if prs._run(args, Path.home(), min(remaining, 2.0))[0] == 0:
             return None
     except (OSError, ValueError, subprocess.TimeoutExpired):
         pass
@@ -240,6 +245,14 @@ class Monitor:
                              "degraded": False, "recovered": False, "usable": False}
                 continue
             if sample.get("usable"):
+                if sample.get("suggestion"):
+                    try:
+                        branch = target["branch"]
+                        base, tip = branch_status(target["manifest"], deadline, branch)[branch]
+                        if (base, tip) != (sample["base"], sample["head"]):
+                            sample["suggestion"] = None
+                    except (ProjectError, OSError, ValueError, TypeError, KeyError, AttributeError):
+                        sample["suggestion"] = None
                 row = dict(info, **sample, observed_at=now)
                 if sample.get("number") == previous.get("number"):
                     row.update(latest=previous.get("latest"), changed_at=previous.get("changed_at"))
@@ -256,10 +269,14 @@ class Monitor:
         self.trackers = {k: v for k, v in self.trackers.items() if k[:-1] in live
                          and (not valid.get(k[:3]) or valid[k[:3]] == k[-1])}
         if changed and self.notify:
-            warning = _notify(changed, deadline)
-            if warning:
-                warnings.append(warning)
-                self.notify = False
+            try:
+                warning = _notify(changed, deadline)
+            except TimeoutError:
+                warnings.append("Desktop notification skipped at deadline.")
+            else:
+                if warning:
+                    warnings.append(warning)
+                    self.notify = False
         return rows, warnings
 
 

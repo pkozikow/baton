@@ -212,3 +212,14 @@ class AttentionTest(unittest.TestCase):
     def test_subdirectory_review_does_not_cover_the_whole_checkout(self):
         self.review("partial", cwd=str(self.path / "subdirectory"))
         self.assertEqual(self.sample()["reviews"][0]["status"], "no qualifying review")
+
+    def test_review_readme_and_cleanup_of_removed_stack(self):
+        self.review("general")
+        (self.directory / "reviews" / "README.md").write_text("Review history")
+        self.assertEqual(self.sample()["reviews"][0]["status"], "same committed snapshot")
+        root = self.repo["branch"]
+        self.repo.update(stacks=[{"root": root}], stack_root=root)
+        self.assertIn("Base unavailable", " ".join(self.sample()["attention"]))
+        self.assertFalse(self.sample({**self.project, "state": "cleaning"})["attention"])
+        self.repo["stacks"] = None
+        self.assertIn("Invalid branch data", " ".join(self.sample()["unknown"]))

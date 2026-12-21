@@ -160,7 +160,8 @@ def saved_runs_safely(directory: Path, *, errors: list[Path]) -> list[tuple[Path
         descriptor = open_artifact(directory, PurePosixPath("reviews"))
         try:
             with os.scandir(descriptor) as scan:
-                names = sorted(item.name for item in scan if not item.name.startswith("."))
+                names = sorted(item.name for item in scan if not item.name.startswith(".")
+                               and not item.is_file(follow_symlinks=False))
         finally:
             os.close(descriptor)
     except FileNotFoundError:

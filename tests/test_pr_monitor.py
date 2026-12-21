@@ -260,3 +260,16 @@ sys.exit(response["code"])
         self.assertEqual(row["changes"]["checks"], ["passed", "failed"])
         self.assertIsNone(row["warning"])
         self.assertIsNone(self.observe(pull(headRefOid=NEW_HEAD), mergeable="UNKNOWN")["conflict"])
+
+    def test_new_terminal_pr_after_close_requires_new_discovery(self):
+        old = pull(state="CLOSED")
+        recent = pull(id="PR-9", number=9, state="MERGED", headRefOid=NEW_HEAD)
+        for already_present in (True, False):
+            self.tracker = Tracker()
+            self.target["tip"] = HEAD
+            self.observe(old, discovered=[old, recent] if already_present else [old])
+            self.target["tip"] = NEW_HEAD
+            row = self.observe(recent, discovered=[recent, old])
+            self.assertEqual(row["number"], 9)
+            self.assertEqual(row["changes"], {} if already_present else {"state": [None, "MERGED"]})
+            self.assertFalse(self.sample()["changes"])

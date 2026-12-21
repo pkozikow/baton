@@ -216,3 +216,14 @@ esac
                 self.assertEqual(sum(bool(r.get("deferred")) for r in rows.values()), 1)
                 self.assertFalse(any(r["degraded"] or r["recovered"] for r in rows.values()))
         self.assertTrue(all(r["observed_at"] for r in rows.values()))
+
+    def test_delivery_skipped_at_deadline_does_not_disable_notifications(self):
+        monitor = watch.Monitor(True)
+        monitor.poll([self.project], time.monotonic() + 5)
+        self.respond("FAILURE")
+        with patch.object(watch, "_notify", side_effect=TimeoutError):
+            _, warnings = monitor.poll([self.project], time.monotonic() + 5)
+        self.assertIn("skipped", warnings[0])
+        self.respond("SUCCESS")
+        monitor.poll([self.project], time.monotonic() + 5)
+        self.assertEqual(self.sent.read_text().splitlines(), ["sent"])

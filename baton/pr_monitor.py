@@ -298,7 +298,13 @@ class Tracker:
             return known
         if complete and len(expected) == 1:
             return expected[0]
+        terminal = [p for p in pulls if p.state != "OPEN" and p.head == target["tip"]]
         if known:
+            if complete and not open_pulls and target["base"] is not None:
+                if len(terminal) > 1:
+                    raise Unavailable("Multiple terminal PRs match the local tip")
+                if terminal and terminal[0].number > known.number:
+                    return terminal[0]
             return known
         if self._pull:
             raise Unavailable("Previously observed PR missing from discovery")
@@ -306,7 +312,6 @@ class Tracker:
             raise Unavailable("Expected PR base unavailable")
         if not complete or open_pulls:
             raise Unavailable("PR selection could not be verified")
-        terminal = [p for p in pulls if p.state != "OPEN" and p.head == target["tip"]]
         if len(terminal) > 1:
             raise Unavailable("Multiple terminal PRs match the local tip")
         return terminal[0] if terminal else None
@@ -352,7 +357,7 @@ class Tracker:
                       state=chosen.state, head=chosen.head, base=chosen.base)
         changes = self._compare(fields, new_pr=new_pr, reset_checks=reset_checks, pull_id=chosen.id)
         self._pull = chosen
-        self._previous_ids = None
+        self._previous_ids = {p.id for p in pulls} if complete else None
         suggestion = None
         if (complete and not open_pulls and not retargeted and chosen.state == "MERGED"
                 and chosen.head == target["tip"] and chosen.base == target["base"] and target["member"]):

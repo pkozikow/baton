@@ -54,7 +54,8 @@ def _git(path: Path, deadline: float, *args: str) -> tuple[int, str]:
     return _call(["env", "GIT_NO_LAZY_FETCH=1", "git", *args], path, deadline)
 
 
-def _base_status(repo: dict[str, Any], deadline: float, *, check_ancestry: bool = True) -> dict[str, dict[str, Any]]:
+def _base_status(repo: dict[str, Any], deadline: float, *, check_ancestry: bool = True,
+                 cleaning: bool = False) -> dict[str, dict[str, Any]]:
     def read(path: Path) -> bytes:
         if time.monotonic() >= deadline:
             raise TimeoutError("Stack comparison budget expired.")
@@ -68,7 +69,7 @@ def _base_status(repo: dict[str, Any], deadline: float, *, check_ancestry: bool 
     def ancestor(path: Path, base: str, head: str) -> int:
         return _git(path, deadline, "merge-base", "--is-ancestor", base, head)[0]
 
-    return comparison_bases(repo, read=read, ancestor=ancestor if check_ancestry else None)[0]
+    return comparison_bases(repo, allow_missing=cleaning, read=read, ancestor=ancestor if check_ancestry else None)[0]
 
 
 def _head(repo: dict[str, Any], entry: dict[str, Any], deadline: float) -> str | None:
@@ -256,6 +257,8 @@ def _run_records(root: Path, *, saved: bool, deadline: float) -> tuple[list[dict
                              entry.name.startswith(tuple(f"{kind}." for kind in RUN_DIRECTORY_KINDS)))
                 if candidate:
                     try:
+                        if saved and entry.is_file(follow_symlinks=False):
+                            continue
                         if saved or entry.stat(follow_symlinks=False).st_uid == owner:
                             names.append(entry.name)
                     except OSError:
@@ -440,7 +443,11 @@ def add_reviews(project: dict[str, Any], result: dict[str, Any], runs: list[dict
     branches = {(entry["path"], entry["branch"]) for repo in project["repos"] for entry in entries(repo)}
     snapshots = {} if partial else _review_attempts(runs, branches, deadline, result)
     for repo in project["repos"]:
-        bases = _base_status(repo, deadline)
+        try:
+            bases = _base_status(repo, deadline, cleaning=project.get("state") == "cleaning")
+        except (AttributeError, KeyError, TypeError, ValueError):
+            result["unknown"].append(f"Invalid branch data · {repo['id']}")
+            continue
         for entry in entries(repo):
             branch = entry["branch"]
             base = bases[branch]
