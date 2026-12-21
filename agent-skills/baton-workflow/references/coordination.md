@@ -58,8 +58,8 @@ returning. Specialists report triaged findings, artifact paths, coverage and fai
 without claiming or settling tasks. In projects the dispatcher records outcomes
 on the board and relevant assignment and saves review runs with `baton review save`,
 which can commit and publish. Honor explicit write restrictions before dispatch
-and recording. Follow [baton-peer-review](../../baton-peer-review/SKILL.md) for review
-side effects. Catch-up skips all recording.
+and recording. Dispatchers follow [baton-peer-review](../../baton-peer-review/SKILL.md)
+for review side effects. Catch-up skips all recording.
 
 ## Project worker handoff
 
@@ -73,8 +73,17 @@ dependencies and integration plan. Create a task per branch/mutating worker
 assignment and use `baton handoff --agent NAME --repo REPO [--member MEMBER]
 --task ID`. Task repository and member, when set, must match the assignment.
 Forward the output verbatim, including `Refresh instructions`, plus everything
-listed under `Parent must supply`. Refresh recovers the same assignment and
+listed under `Parent must supply`. A generated worker handoff always uses the
+full task protocol, including after compaction. If role or scope is missing,
+ask the parent before proceeding. Refresh recovers the same assignment and
 requires Git and, for stacks, `gh`.
+
+For plan or subplan reviews, supply `Authorized read scope` separately from
+writable paths. Within the user's limits, authorize the plan and every active
+checkout listed under `Plan review checkout roots` for read-only review.
+The list itself grants no access. Recheck `entries[].path` in status before
+dispatch. If any root lacks authorization, pause the review and report the
+gap to the parent. Refresh cannot extend permissions.
 
 For early child planning, leave the task member unset and use
 `--planned-member NAME --after MEMBER` in place of `--member`. Planned paths

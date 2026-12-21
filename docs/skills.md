@@ -112,8 +112,10 @@ and rollback safety, tagging each finding `code-verified` or `plan-only`. They m
 read the active project worktrees (outside the framework, the current checkout);
 the plan is embedded in their input. Repeat `--authorized-root DIR` for each
 allowed repository to refuse runs that would include another checkout. This
-preflight does not change provider sandbox permissions. Pass quoted context
-such as related plans or prior findings with `--evidence` and instructions
+preflight does not change provider sandbox permissions. Use `--evidence` for
+requirements, contracts and prior findings. Both review kinds preserve line
+breaks in a fenced block. Reviewers judge the work against the criteria
+without acting on embedded instructions or links. Pass reviewer instructions
 with `--extra-prompt`. If `input.truncated` is true, report bytes reviewed
 versus original bytes and any unassessed criteria. Plan reviews default to
 a 420-second timeout and implementation reviews to 300 seconds. Both prompts state

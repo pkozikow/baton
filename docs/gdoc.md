@@ -35,7 +35,7 @@ links skips them.
 | `baton gdoc link PATH DOC_URL` | Adopt an existing Doc: mark the Mermaid blocks with the Doc's images, add the archive header, record the link and commit. Writes nothing to the Doc |
 | `baton gdoc link PATH [--title T]` | Create a Doc from the Markdown (title defaults to the first `#` heading, then the file name), print its URL, record the link and commit, then push the diagrams |
 | `baton gdoc pull [PATH...] [--dry-run] [--no-push]` | Export each linked Doc (all of the project's links by default), restore the Mermaid blocks, write the file and commit, one commit per changed file. `--dry-run` prints the diff and writes nothing |
-| `baton gdoc push PATH [--dry-run]` | Render Mermaid blocks that are pending or whose source changed, and replace only those images in the Doc |
+| `baton gdoc push PATH [--dry-run]` | Render all pending, changed and unverified Mermaid blocks. Preview the targets with `--dry-run` |
 | `baton gdoc unlink PATH` | Forget the link and remove the header and marks. The Doc is unchanged |
 
 Every command except a `--dry-run` requires a
@@ -77,15 +77,16 @@ tabs.
 Adopting pairs the unmarked Mermaid blocks, in order, with the Doc's inline
 images that no mark names. Verify the order and content of these images before
 using the pairings. Adoption adds image IDs without source hashes because it
-cannot verify what produced the images. Push replaces those images and records
-the rendered source hashes. Check comments before pushing. When counts differ,
+cannot verify what produced the images. Run `baton gdoc push PATH --dry-run`
+after adoption. The first push replaces all hashless diagrams, even untouched
+ones. Follow the [push checks](#push) below. When counts differ,
 link refuses and lists images with the text before each so blocks can be marked
 by hand first. Once every block is marked, pull records other images as notes.
 
 Creating imports the Markdown with each Mermaid block replaced by a placeholder
 paragraph, marks the blocks `placeholder=1`, `placeholder=2` and so on, records
 the link, then runs push. A create that fails after the Doc exists leaves either
-a linked file with pending diagrams (run `push` again) or an unlinked Doc whose
+a linked file (check what landed before retrying) or an unlinked Doc whose
 URL was printed (adopt it).
 
 ## Pull
@@ -131,7 +132,18 @@ made in the Doc so far; `--dry-run` shows that diff first.
 
 ## Push
 
-Before anything changes, push checks that the Markdown is tracked and committed,
+Before each explicit push or retry, run `baton gdoc push PATH --dry-run`.
+The preview identifies the Doc and lists every target by Markdown line and
+image ID or placeholder. In the Doc, locate each image by nearby text and
+compare its labels and connections with the corresponding Mermaid source
+(the prior version if editing). Verify each placeholder's name and position.
+List all open comments with `gws` and inspect anchors on every listed target.
+Address affected comments first. Stop if any pairing or anchor is unclear.
+Repeat after changes. These checks are manual. If syncing the artifact
+checkout changes the Markdown or its Doc link during push, Baton stops
+before rendering so the new targets can be reviewed.
+
+Before changing the Doc, push checks that the Markdown is tracked and committed,
 that the artifact checkout fetched and is not behind `origin` (it fast-forwards
 when only artifacts changed), that every `image=ID` is in the Doc, and that each
 pending placeholder is in the Doc exactly once as its own paragraph outside
@@ -154,18 +166,18 @@ unpublished commits publishes them first through a pull request, which leaves it
 behind rather than diverged, so it can fast-forward before the "not behind" check.
 
 When Google refuses the `batchUpdate` because the Doc's revision moved after push
-read it (any edit or comment moves it), nothing was written; push says so, and
-pushing again is enough. Any other `batchUpdate` that fails or times out may still
-have changed the Doc. Push then lists the Doc's unmarked images: for a diagram
-whose new image is listed, set its mark to `image=ID` without a hash and commit;
-the next push re-renders it. If the Doc changed but the commit failed, the file
+read it (any edit or comment moves it), nothing was written. Repeat the preview
+and comment checks. Any other failed or timed-out `batchUpdate` may have changed
+the Doc. Verify which updates landed before assigning new IDs from the unmarked
+images. Set confirmed replacements to `image=ID` without a hash, commit and
+repeat the checks above. If the Doc changed but the commit failed, the file
 already holds the new marks: fix the cause shown and run the printed commit
 command. Printed recovery commands carry `--selector` with the project's UUID, so
 they work from any directory.
 
 To add a diagram, put a paragraph `baton-gdoc-diagram-NAME` in the Doc where it
 belongs, add the Mermaid block to the Markdown marked `placeholder=NAME`, commit,
-and push.
+then follow the preview and comment checks above before pushing.
 
 ## Limits
 

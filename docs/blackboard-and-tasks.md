@@ -193,18 +193,28 @@ assignment, including on refresh. Unscoped tasks are allowed. For a planned
 child, leave the task member unset. The predecessor is for inspection only.
 After registration issue a new `--member` handoff with the implementation task.
 
+The parent supplies the role, authorized actions, writable paths and
+`Authorized read scope`. Plan review requires read-only authorization for the
+plan and every active checkout in `entries[].path`, even for a single subplan.
+The handoff lists candidate roots. Neither this list nor a refresh grants
+access. Stop before review if the scope excludes any required input.
+
 The handoff also prints the worker's claim command with the current
 version, `ask` and `wait --reply-to` commands addressed to the task's creator, a
 `post --task` progress command, a `settle` template, and the worker obligations.
 
-Every handoff prints a `Refresh instructions` command: the same handoff with the
-project UUID, resolved repository and member (or planned member and predecessor),
-and task. Workers rerun it after a restart or context loss instead of
-reconstructing commands; coordinators dispatch the handoff output verbatim with
-that command. For a task already `in_progress` and assigned to the requesting
-agent, the handoff omits the claim, prints the task's current version in the
-settle command (a `task update` after the claim makes the claim's version stale),
-and prints `Recover task history`, a non-blocking `wait --task` read from the
+Every handoff prints a `Refresh instructions` command with the project UUID,
+resolved repository and member (or planned member and predecessor), and task.
+Coordinators dispatch this output verbatim. After a restart or context loss,
+rerun that command and follow the full task protocol.
+Ask the parent to restore any missing role or scope. Resume board questions by
+ID instead of asking again. Settle once. If reassignment or completion prevents
+settlement, post the outcome as an ordinary board entry.
+
+For a task already `in_progress` and assigned to the requesting agent,
+the handoff omits the claim and prints the current version in the settle
+command. A `task update` can make an earlier version stale. The handoff also
+prints `Recover task history`, a non-blocking `wait --task` read from the
 start of the board that returns the task-linked notes, questions and settlements.
 There, if the selected member needs a rebase and the task names no other member,
 the handoff warns instead of refusing, so the worker can still ask and settle while

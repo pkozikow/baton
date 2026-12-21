@@ -46,6 +46,8 @@ DOC_URL = re.compile(r"https://docs\.google\.com/document/(?:u/\d+/)?d/([\w-]+)(
 REVISION_REJECTED = re.compile(r"The required revision ID '[^'\n]*' does not match the latest revision\.")
 BATCH_TIMEOUT = 60
 RENDER_SCALE = 2
+PUSH_RETRY = ("Before retrying, run baton gdoc push --dry-run PATH and verify the pairing and comments for every "
+              "listed target.")
 GWS_HINT = "install the Google Workspace CLI (gws) and sign in with `gws auth login`"
 MMDC_HINT = "install the Mermaid CLI (`npm install -g @mermaid-js/mermaid-cli`)"
 
@@ -345,8 +347,8 @@ def pull_text(current: str, export: str, structure: Structure, document_id: str)
             where = "is missing from the Doc" if not count else f"appears {count} times in the Doc"
             problems.append(f"The placeholder paragraph {PLACEHOLDER_PREFIX}{name} for the block at {block.describe()} "
                             f"{where}. Add or fix it in the Doc as its own paragraph, or delete the block and commit. "
-                            "If a push was interrupted the image may already be in the Doc: change the mark to "
-                            "image=ID with an ID listed below, and commit.")
+                            "If a push was interrupted, verify the new image before marking it image=ID and "
+                            f"committing. {PUSH_RETRY}")
         elif list(placeholder_at.values()).count(name) != 1:
             problems.append(f"The placeholder {PLACEHOLDER_PREFIX}{name} is not on a line of its own in the export; "
                             "remove any formatting from that paragraph in the Doc and pull again.")
@@ -711,6 +713,7 @@ class Gdoc:
                 return [*links, {"path": name, "document_id": document_id}]
             return update
 
+        preview = self.command(["gdoc", "push"], "--dry-run", str(path))
         # Fail before touching Google when the checkout could not take the commit.
         self.manager.artifact_checkout(self.root, [self.relative(path), self.relative(self.links_path)], self.branch)
         if url is not None:
@@ -719,9 +722,10 @@ class Gdoc:
             new = adopt_text(original, read_structure(get_document(document_id)), document_id)
             self.save(path, original, new, add(document_id), f"Link {name} to its Google Doc")
             print(f"Linked {name} to {doc_url(document_id)}")
-            if any(block.stale for block in parse_blocks(new.splitlines(keepends=True))):
-                print("Verify the image pairings and check comments before pushing. Push replaces images "
-                      "whose source hash is missing or changed.")
+            if any(block.stale or block.placeholder for block in parse_blocks(new.splitlines(keepends=True))):
+                print("Push replaces every marked image without a matching hash, including untouched adopted "
+                      "diagrams. Verify the image pairings and comments on every target before pushing.\n"
+                      f"Preview targets: {preview}")
             return
         lines = strip_marks(original)
         blocks = parse_blocks(lines)
@@ -741,11 +745,11 @@ class Gdoc:
                       f"Link {name} to a new Google Doc")
         except ProjectError as error:
             if any(link["document_id"] == document_id for link in self.read_links()):
-                raise ProjectError(f"{error}\nThen run: {self.command(['gdoc', 'push'], str(path))}") from error
+                raise ProjectError(f"{error}\nPreview targets: {preview}") from error
             adopt = self.command(["gdoc", "link"], str(path), doc_url(document_id))
             # The new Doc holds placeholder paragraphs, not images, so adoption needs the matching pending marks.
             marks = (f" First mark its Mermaid blocks, in order, placeholder=1 to placeholder={len(blocks)} "
-                     "(`<!-- baton-gdoc placeholder=1 -->` on the line before each fence); after linking, push."
+                     "(`<!-- baton-gdoc placeholder=1 -->` on the line before each fence)."
                      if blocks else "")
             raise ProjectError(f"{error}\nThe Doc was created but not linked.{marks} Adopt it with: {adopt}") from error
         print(f"Linked {name} to {doc_url(document_id)}", flush=True)
@@ -753,8 +757,8 @@ class Gdoc:
             try:
                 self.push(str(path), dry_run=False)
             except ProjectError as error:
-                raise ProjectError(f"{error}\nThe link is recorded and its diagrams are pending; fix the cause and run: "
-                                   f"{self.command(['gdoc', 'push'], str(path))}") from error
+                raise ProjectError(f"{error}\nThe link is recorded. Fix the cause before retrying.\n"
+                                   f"Preview targets: {preview}") from error
 
     def unlink(self, supplied: str) -> None:
         path = self.artifact(supplied)
@@ -895,8 +899,9 @@ class Gdoc:
     def push(self, supplied: str, dry_run: bool) -> None:
         path = self.artifact(supplied)
         name = self.name(path)
-        self.link_for(path)
-        blocks = parse_blocks(self.read(path).splitlines(keepends=True))
+        document_id = self.link_for(path)["document_id"]
+        original = self.read(path)
+        blocks = parse_blocks(original.splitlines(keepends=True))
         require_marked(blocks)
         if not any(block.placeholder is not None or block.stale for block in blocks):
             print(f"{name}: no pending or changed diagrams to push.")
@@ -904,12 +909,9 @@ class Gdoc:
         self.require_clean(path)
         if not dry_run:
             self.require_current()
-        # The fast-forward may have changed the file or its link, so everything below works from these reads.
-        document_id = self.link_for(path)["document_id"]
-        original = self.read(path)
-        self.require_clean(path)
-        blocks = parse_blocks(original.splitlines(keepends=True))
-        require_marked(blocks)
+            if self.read(path) != original or self.link_for(path)["document_id"] != document_id:
+                raise ProjectError(f"{name} or its link changed during sync. Nothing was sent to the Doc. {PUSH_RETRY}")
+            self.require_clean(path)
         document = get_document(document_id)
         structure = read_structure(document)
         document_revision = revision_of(document)
@@ -936,11 +938,20 @@ class Gdoc:
         if not targets:
             print(f"{name}: no pending or changed diagrams to push.")
             return
-        for target in targets:
-            print(f"{name}: {'would render' if dry_run else 'rendering'} the block at {target.block.describe()}",
-                  flush=True)
         if dry_run:
+            print(f"Doc: {doc_url(document_id)}")
+            for target in targets:
+                block = target.block
+                detail = ""
+                if block.image:
+                    reason = "unverified image" if block.sha256 is None else "source changed"
+                    detail = f' after "{images[block.image].before}" ({reason})'
+                print(f"{name}: would render the block at {block.describe()}{detail}")
+            print("Check the actual image or placeholder and open comments for every target. "
+                  "Replacing images can detach comments. Stop if unsure.")
             return
+        for target in targets:
+            print(f"{name}: rendering the block at {target.block.describe()}", flush=True)
         pngs = [render(target.block) for target in targets]
         sizes = [image_size(png, structure.text_width) for png in pngs]
         temporary: list[str] = []
@@ -962,7 +973,7 @@ class Gdoc:
                 if (self.read(path) != original or not self.clean(path)
                         or self.link_for(path)["document_id"] != document_id):
                     raise ProjectError(f"{name} or its link changed during the push; nothing was sent to the Doc. "
-                                       "Push again.")
+                                       + PUSH_RETRY)
                 state["attempted"] = True
                 reply = gws("docs documents batchUpdate", {"documentId": document_id},
                             {"requests": requests, "writeControl": {"requiredRevisionId": document_revision}},
@@ -992,7 +1003,7 @@ class Gdoc:
                                        ) from error
                 if state["attempted"] and revision_rejected(error):
                     raise ProjectError("The Doc changed while the push ran (an edit or a comment counts), so Google "
-                                       "refused the update: nothing was written to the Doc or the Markdown. Push again."
+                                       f"refused the update: nothing was written to the Doc or the Markdown. {PUSH_RETRY}"
                                        ) from error
                 if state["attempted"]:
                     raise ProjectError(f"{error}\n{self.interrupted(document_id, targets, named)}") from error
@@ -1009,9 +1020,9 @@ class Gdoc:
     @staticmethod
     def interrupted(document_id: str, targets: list[Target], named: set[str]) -> str:
         pushed = "\n".join(f"  {target.block.describe()}" for target in targets)
-        advice = ("The Doc update may still have been applied. For each diagram below whose new image is listed, put "
-                  "the ID in its block's mark as image=ID without sha256 (a placeholder mark becomes an image mark) and "
-                  "commit; the next push re-renders it. If no new image is listed, push again.\n"
+        advice = ("The Doc update may still have been applied. Verify each new image against its diagram. "
+                  "Stop if unsure. For confirmed replacements, set image=ID without sha256 and commit. "
+                  f"{PUSH_RETRY}\n"
                   f"Diagrams in this push:\n{pushed}\n")
         try:
             return advice + image_listing(read_structure(get_document(document_id)).images, named)
@@ -1031,7 +1042,7 @@ def main(argv: list[str] | None = None) -> int:
     pull.add_argument("paths", nargs="*", metavar="PATH", help="Linked files (default: all of the project's links)")
     pull.add_argument("--dry-run", action="store_true", help="Print the diff and write nothing")
     pull.add_argument("--no-push", action="store_true", help="Commit locally without syncing with or pushing to origin")
-    push = actions.add_parser("push", help="Render pending or changed Mermaid diagrams into the Doc")
+    push = actions.add_parser("push", help="Render pending, changed and unverified diagrams into the Doc")
     push.add_argument("path")
     push.add_argument("--dry-run", action="store_true", help="List the diagrams to render and change nothing")
     unlink = actions.add_parser("unlink", help="Forget a link and remove its header and marks; the Doc is unchanged")

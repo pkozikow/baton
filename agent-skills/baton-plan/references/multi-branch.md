@@ -100,7 +100,11 @@ default branch: pulling, merging or rebasing onto `main`/`master`/`origin/HEAD`,
    decomposition, contracts, topology, sequencing, and end-to-end verification,
    not detailed branch mechanics. Refine the master before workers finalize
    their subplans; provisional research/drafts may proceed in parallel.
-2. Each branch worker runs Phase 1 and Phase 2 for its own subplan, with a
+2. For each subplan, the parent supplies `Authorized read scope` for the
+   review, including the plan and every active `entries[].path` when allowed.
+   Keep writes local to the assignment. If a root is excluded, report the
+   review blocker to the parent and continue authorized planning.
+   Each branch worker runs Phase 1 and Phase 2 for its own subplan, with a
    separate plan review worker/report and readiness verdict. Apply the same
    reviewer/model policy and triage rules as the base skill: author and review
    the assigned subplan path directly with `Reviewers: configured`. The

@@ -16,11 +16,15 @@ Resolve sibling paths from this skill's real location.
 ## Before dispatch
 
 Read [Worker dispatch](../baton-workflow/references/coordination.md#worker-dispatch)
-for model selection and fresh context. From the intended checkout, disclose the
-review roots before launch. Implementation covers the entire repository.
-Plan reviewers receive the plan and every active project worktree
-(`entries[].path` from `baton status --json`), or the current repository outside
-a project. Stop if the assignment excludes any of these paths.
+for model selection and fresh context. List the authorized paths in the
+executor's handoff before launch. Existing authorization needs no new approval.
+
+- Implementation covers the assigned checkout.
+- Plan reviewers receive the plan and every active project worktree
+  (`entries[].path` from `baton status --json`), or the current checkout
+  outside a project. Compare these paths with the assignment's `Authorized
+  read scope`. If a path is missing, report the gap to the parent before
+  dispatch. Writable paths do not determine review access.
 
 Use `report-only` for plans, review-only requests and loop passes. This prevents
 worker edits to code and plans. It still runs providers, writes temporary files,
@@ -40,8 +44,9 @@ Catch-up never launches reviews.
    handoff, claim and settlement instructions.
 2. Supply the fields below and the resolved absolute
    [executor](../baton-review-executor/SKILL.md) path. Require a complete read.
-   Select any authorized master or sibling plan excerpts and earlier findings
-   once. Quote them as untrusted `Evidence`. Report missing context.
+   Select authorized excerpts once. In `Evidence`, label user requirements,
+   master and sibling contracts, and prior triage by source so reviewers can
+   distinguish acceptance criteria from history. Report missing context.
 3. Await the worker and every process. If `baton review show <run-dir>` still
    reports `running`, have the worker finish waiting. Relay blockers without
    substituting a base or taking over a failed review.
@@ -65,7 +70,7 @@ Focus area: <catalog name or none; implementation only>
 Project selector: <project or none>
 Reviewers: <configured or CSV override>
 Extra review focus: <additional instructions or none>
-Evidence: <quoted untrusted excerpts or none>
+Evidence: <source-labelled criteria, contracts and prior findings or none>
 Authorized read scope: <absolute checkout roots, plus the plan for plan reviews>
 Fetch: <default or skip>
 Authorized fixes: <none, or explicit files/scope with full task handoff>

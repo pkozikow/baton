@@ -130,6 +130,24 @@ class ProjectHandoffTest(unittest.TestCase):
         generation = json.loads(self.cli("status", "example", "--json").stdout)["blackboard"]["generation"]
         return ("--selector", "example", "--expected-generation", generation)
 
+    def test_plan_review_candidates_include_all_active_worktrees_without_expanding_authority(self) -> None:
+        first = self.init_members()
+        second = self.add_member("web")
+        task = json.loads(self.cli("task", "create", "--title", "Plan", "--repo", "alpha",
+                                   *self.board(), "--agent", "pm").stdout)
+        output = self.handoff("--member", "api", "--task", task["id"])
+        label = "Plan review checkout roots (read-only candidates)"
+        self.assertCountEqual(json.loads(self.line(output, label)), [str(first), str(second)])
+        self.make_repo("beta")
+        self.cli("add", "beta", "--selector", "example")
+        refreshed = self.run_command(self.refresh_command(output), self.root).stdout
+        planned = self.handoff("--planned-member", "tests", "--after", "api", "--task", task["id"])
+        for handoff in (refreshed, planned):
+            self.assertCountEqual(json.loads(self.line(handoff, label)), [str(first), str(second), str(self.checkout("beta"))])
+            self.assertIn("writable paths, Authorized read scope", handoff)
+            self.assertIn("parent authorization for the plan and every current root", handoff)
+            self.assertIn("Explicit limits prevail. Stop before review", handoff)
+
     def test_handoff_checks_task_scope_on_dispatch_and_refresh(self) -> None:
         self.make_repo("alpha")
         self.make_repo("beta")
@@ -234,6 +252,11 @@ class ProjectHandoffTest(unittest.TestCase):
                                       "--description", "Use REST", *board, "--agent", "pm").stdout)
         self.assertGreater(updated["version"], claimed["version"])
         refreshed = self.run_command(self.refresh_command(output), self.root).stdout
+        for handoff in (output, refreshed):
+            for rule in ("full worker/task protocol, never review-only", "Ask the parent for any missing role or scope",
+                         "Ask through the board", "never re-ask", "Settle once.", "Refresh on a stale version",
+                         "post the outcome as an ordinary board entry"):
+                self.assertIn(rule, handoff)
         self.assertNotIn("Claim first", refreshed)
         self.assertNotIn("CLAIMED_VERSION", refreshed)
         self.assertIn(f"version: {updated['version']} | parent: pm\nAlready claimed by this agent: do not claim again.", refreshed)

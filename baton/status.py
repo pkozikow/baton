@@ -268,7 +268,9 @@ class StatusMixin(ManagerCore):
                 f"Resume after an ask timeout: {resume}\n"
                 f"Post task progress: {progress}\n"
                 f"Settle once before returning: {settle} [--files PATH ...] [--report PATH]\n"
-                f"{versions} Refresh on stale settlement. Never re-claim a settled task.\n"), claimed
+                "Ask through the board. Resume by question ID after timeout, never re-ask. "
+                f"{versions} Settle once. Refresh on a stale version. Never re-claim a settled task. "
+                "If reassignment or completion prevents settlement, post the outcome as an ordinary board entry.\n"), claimed
 
     def handoff(self, selector: str | None, agent: str, repo: str, member: str | None,
                 *, planned_member: str | None = None, after: str | None = None, task: str | None = None) -> None:
@@ -348,6 +350,7 @@ class StatusMixin(ManagerCore):
                          "Check assignment eligibility and blockers before claiming. Only done satisfies dependencies. "
                          "Assignment describes work, never ownership or topology authority.\n")
         task_guidance += task_text
+        plan_roots = [current["path"] for current in data["entries"]]
         label = " (planned)" if planned_member is not None else ""
         # The UUID survives renames and the resolved member stays unambiguous when members are added.
         # candidates[0] is still the --after predecessor; entry was rewritten to the planned child.
@@ -369,8 +372,12 @@ class StatusMixin(ManagerCore):
               f"PR base: {entry['pr_base']}{label}\n{warning}Base ref: {entry['base_ref']}{label}\nWorkflow: {entry['workflow']}{label}\n"
               f"Master plan: {data['master_path']}\nSubplan: {entry['subplan_path']}{label}\n\n"
               + task_guidance +
-              "Parent must supply before dispatch: role, authorized actions, writable paths, dependencies, "
-              "acceptance criteria, integration plan and report recipients with runtime names.\n"
+              "Parent must supply before dispatch: role, authorized actions, writable paths, Authorized read scope, "
+              "dependencies, acceptance criteria, integration plan and report recipients with runtime names.\n"
+              f"Plan review checkout roots (read-only candidates): {json.dumps(plan_roots)}\n"
+              "Plan review requires parent authorization for the plan and every current root. "
+              "Explicit limits prevail. Stop before review if any are excluded or missing.\n"
+              "Use the full worker/task protocol, never review-only. Ask the parent for any missing role or scope.\n"
               f"Read {bundled_skills() / 'baton-workflow/SKILL.md'} completely and follow the required reading for your role.\n"
               f"Read {inspection_path}/AGENTS.md and the blackboard before starting.\n"
               f"{scope} Never switch or detach a primary checkout. "

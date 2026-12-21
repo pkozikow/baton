@@ -10,13 +10,12 @@ projects from anywhere, or when explicitly assigned Baton project work. The
 installed slot-root description is discovery metadata; `baton status --json`
 owns current project identity and paths. Operate only within the user's scope.
 
-Never merge a PR or enable auto-merge without explicit user approval of that
-merge action. Implementing or approving a plan that calls for a merge does not
-grant merge approval. After approval, the project parent may use a merge
-mechanism authorized by the repository and user. If none is available, give
-the user the PR link to merge. Agents never run `gh pr merge` themselves.
+The user merges code PRs. Give them the PR link, even after explicit merge
+approval. Agents never merge PRs or enable auto-merge by any means, including
+`gh pr merge`, API calls or the web UI. Never bypass a PR by pushing to its
+target branch.
 
-One exception applies to approval. When the user has turned on
+The only exception is Baton's own artifact automation. When the user has turned on
 `dedicated_artifacts_branch`, Baton itself merges the artifacts-repository PRs it
 opens (the project artifacts PR during cleanup or abandonment, and shared-checkout
 publication PRs) after checking their content. Whole-project cleanup still requires
@@ -34,8 +33,9 @@ Terms used throughout:
 
 ## Required reading by role
 
-Read this entrypoint completely, then the sections for your role. Do not reload
-unchanged sections already read during this task.
+Read this entrypoint completely, then the sections for your role. Reuse
+unchanged instructions still in context. After compaction, reread any
+missing required sections. Workers also refresh their task handoff.
 
 - **Read-only catch-up:** only when the user explicitly invokes
   [baton-catch-up](../baton-catch-up/SKILL.md), the existing owner reads

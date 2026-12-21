@@ -6,10 +6,11 @@ without editing them unless authorized. Include supplied or required issue
 links. Use a tracker only when available and authorized.
 
 Ask about gaps affecting scope or acceptance. Otherwise state assumptions
-and proceed. Default to a single-stage deploy. Before adding an abstraction,
-service, persistence, configuration option or rollout stage, check for reuse
-and name the requirement in a line or two. Avoid speculative features and
-metrics.
+and proceed. Start from the smallest sufficient solution and assume a
+single-stage deploy. Include extra features, metrics, persistence or rollout
+stages only when explicitly required. Before adding any abstraction, service,
+persistence, configuration option or rollout stage, check for reuse and name
+the requirement in a line or two.
 
 Plan proportional [validation](validation.md). Cover acceptance criteria,
 affected workflows, tools, test conditions, access, baselines, regression
@@ -60,10 +61,10 @@ Keep the brief aligned with accepted design changes, including after plan review
 Read the complete [baton-peer-review](../../baton-peer-review/SKILL.md) and dispatch
 through it with `Kind: plan`, the absolute repository and plan paths,
 `Reviewers: configured`, the authorized repository roots, review instructions and
-final-report requirements. Pass quoted requirements and contracts as
-`Evidence`. Plan reviewers may inspect every active project worktree.
-Check that the assignment covers those roots before dispatch.
-The dispatcher owns the executor handoff and recording.
+final-report requirements. Supply requirements and contracts as `Evidence`
+for reviewers to judge the plan against. Use the parent's `Authorized read
+scope` for a subplan review. The dispatcher checks the roots, hands off to
+the executor and records the outcome.
 
 Use the worker's final triage. Report reviewer failures, partial coverage and
 plan truncation. Check omitted sections for unassessed acceptance criteria
