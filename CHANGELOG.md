@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The [web dashboard](docs/web.md) groups slots by attention and shows
+  review freshness. [`baton watch`](docs/projects.md#watching-pull-requests)
+  reports PR changes and supports bounded waits. Both commands support
+  opt-in desktop notifications with `--notify`.
+
 - [`/baton-catch-up`](docs/skills.md#project-catch-up) lets the owner assess
   external changes, conflicts and work to reconsider. The read-only briefing
   includes recommended project updates and outstanding user decisions.

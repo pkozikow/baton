@@ -5,13 +5,14 @@ Every page escapes the values it shows with html.escape. Markdown travels escape
 """
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 import html
 import os
 from pathlib import Path, PurePosixPath
 import re
 import sqlite3
 import stat
-import threading
+from time import monotonic
 from typing import Any, Iterable
 from urllib.parse import quote
 
@@ -26,7 +27,7 @@ from ..native import github_repository
 from ..review_records import RECORD, run_rows, saved_runs_safely, unsaved_runs
 from ..search import SEARCH_STATES
 from ..slots import SLOT_NAMES
-from . import prs
+from . import attention, prs
 
 UUID = re.compile(r"[0-9a-f]{32}")
 TEXT_LIMIT = 2 * 1024 * 1024
@@ -39,9 +40,13 @@ SQLITE_MAGIC = b"SQLite format 3\x00"
 # Hidden entries, live board files and SQLite databases with their sidecars are never listed or served.
 HIDDEN_NAMES = re.compile(r"^(?:\..*|blackboard-lock\.md|blackboard\.sqlite.*|.+\.(?:sqlite3?|db)(?:-(?:wal|shm|journal))?)$",
                           re.IGNORECASE)
-# Board reads take a shared flock; serializing them keeps request threads from stacking shared
-# locks ahead of an agent waiting for the exclusive lock.
-BOARD_LOCK = threading.Lock()
+PULL_URL = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*")
+ATTENTION_GROUPS = {
+    "attention": "Needs attention",
+    "follow_up": "Ready for follow-up",
+    "working": "Working",
+    "idle": "Idle",
+}
 
 
 @dataclass
@@ -131,12 +136,13 @@ def archived_records(manager: Any) -> list[dict[str, Any]]:
     return list(reversed(list(manager.archived_projects())))
 
 
-def overview(manager: Any) -> Page:
+def overview(manager: Any, warnings: list[str]) -> Page:
     rows = []
     for slot in SLOT_NAMES:
         project = manager.state["projects"].get(slot)
         if project is None:
-            rows.append([e(slot), '<span class="muted">idle</span>', "", "", "", ""])
+            label = "Unknown" if warnings else "Free slot"
+            rows.append([e(slot), f'<span class="muted">{label}</span>', "", "", "", ""])
             continue
         command = pending_command(manager, project)
         rows.append([e(slot), link(project_url(project["uuid"]), project["name"]), e(project.get("state")),
@@ -157,13 +163,201 @@ def overview(manager: Any) -> Page:
     archived = archived_records(manager)
     archived_rows = [[link(project_url(project["uuid"]), project["name"]), e(str(project.get("completed_at") or "")[:10]),
                       e(repositories(project))] for project in archived]
+    warning_items = "".join(f"<li>{e(warning)}</li>" for warning in warnings)
+    coverage = f'<ul class="notice dashboard-warnings">{warning_items}</ul>' if warnings else ""
     body = ("<h1>Projects</h1>" + search_form("", "all")
-            + "<h2>Coordinator slots</h2>"
-            + table(("Slot", "Project", "State", "Repositories", "Owner", "Pending operation"), rows)
+            + '<h2 id="dashboard-title" tabindex="-1">Coordinator slots</h2>'
+            + '<p id="dashboard-status" role="status"></p><div data-attention="/attention">'
+            + coverage + table(("Slot", "Project", "State", "Repositories", "Owner", "Pending operation"), rows) + "</div>"
             + paused_section
             + f"<h2>Archived projects ({len(archived)})</h2>"
             + table(("Project", "Completed", "Repositories"), archived_rows, "No archived projects."))
     return Page("Projects", body)
+
+
+def observed_time(value: Any, *, age: bool = False) -> str:
+    if not value:
+        return ""
+    try:
+        instant = datetime.fromisoformat(str(value)).astimezone(UTC)
+    except ValueError:
+        return e(value)
+    absolute = f'{instant:%Y-%m-%d %H:%M:%S} UTC'
+    label = absolute
+    if age:
+        seconds = max(0, int((datetime.now(UTC) - instant).total_seconds()))
+        for interval, unit in ((86400, "d"), (3600, "h"), (60, "m"), (1, "s")):
+            if seconds >= interval or interval == 1:
+                label = f"{seconds // interval}{unit} ago"
+                break
+    return f'<time datetime="{e(instant.isoformat())}" title="{absolute}">{label}</time>'
+
+
+def review_snapshot(uuid: str, review: dict[str, Any]) -> str:
+    target = " / ".join(str(review[key]) for key in ("repo", "branch") if review.get(key))
+    status = review.get("status") or "unknown"
+    bits = [e(status)]
+    if review.get("run_id"):
+        run_id = str(review["run_id"])
+        bits.append(link(project_url(uuid, "/reviews#review-" + quote(run_id, safe="")), run_id))
+    for label, key in (("Reviewed", "reviewed"), ("Current", "head")):
+        if review.get(key):
+            bits.append(f'{label} <code>{e(str(review[key])[:12])}</code>')
+    if review.get("coverage"):
+        bits.append(e(review["coverage"]))
+    if review.get("time"):
+        bits.append(observed_time(review["time"]))
+    return f'<strong>{e(target or "Review")}</strong> · ' + " · ".join(bits)
+
+
+def pr_signals(record: dict[str, Any]) -> list[tuple[str, str]]:
+    if record.get("checking"):
+        return [("working", "Checking pull requests…")]
+    state, checks = record.get("state"), record.get("checks")
+    latest = record.get("latest") or {}
+    signals = []
+    if state == "OPEN":
+        if record.get("check_failure") or checks == "failed":
+            signals.append(("attention", "CI failed"))
+        if record.get("conflict"):
+            signals.append(("attention", "Merge conflict"))
+        if record.get("review_decision") == "CHANGES_REQUESTED":
+            signals.append(("attention", "Changes requested"))
+        if checks == "pending":
+            signals.append(("working", "Required checks pending"))
+    if state == "MERGED" and record.get("member"):
+        signals.append(("follow_up", "Live member merged"))
+    if state == "CLOSED" and "state" in latest:
+        signals.append(("follow_up", "Pull request closed"))
+    if state == "MERGED" and "state" in latest and not record.get("member"):
+        signals.append(("follow_up", "Pull request merged"))
+    if checks == "passed" and not record.get("warning") and "checks" in latest:
+        signals.append(("follow_up", "Reported required checks passed"))
+    if "review" in latest:
+        signals.append(("follow_up", "New review"))
+    if "comment" in latest:
+        signals.append(("follow_up", "New comment"))
+    return signals
+
+
+def event_value(value: Any) -> str:
+    if isinstance(value, dict):
+        return e(value.get("timestamp") or value.get("id") or "observed")
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    return e(value if value is not None else "unavailable")
+
+
+def pr_evidence(record: dict[str, Any], signals: list[tuple[str, str]]) -> str:
+    target = " / ".join(str(record[key]) for key in ("repo", "branch") if record.get(key))
+    number = f'#{record["number"]}' if record.get("number") else ""
+    label = " ".join(part for part in (target, number) if part) or "Pull request"
+    url = record.get("url")
+    heading = link(url, label) if isinstance(url, str) and PULL_URL.fullmatch(url) else e(label)
+    details = [e(text) for _, text in signals]
+    if record.get("state"):
+        details.insert(0, e(str(record["state"]).capitalize()))
+    if record.get("checks") == "passed" and not record.get("warning") and "checks" not in (record.get("latest") or {}):
+        details.append("Reported required checks passed")
+    if record.get("warning"):
+        details.append("<strong>Unknown</strong> · " + e(record["warning"]))
+    if record.get("observed_at"):
+        stale = "Last verified " if record.get("warning") else "Observed "
+        details.append(stale + observed_time(record["observed_at"], age=True))
+    changes = []
+    for key, change in (record.get("latest") or {}).items():
+        if isinstance(change, (list, tuple)) and len(change) == 2:
+            name = e(key.replace("_", " ").capitalize())
+            changes.append(f"{name} {event_value(change[0])} → {event_value(change[1])}")
+    if changes:
+        changed = "Latest change"
+        if record.get("changed_at"):
+            changed += " " + observed_time(record["changed_at"])
+        details.append(changed + " · " + ", ".join(changes))
+    if record.get("suggestion"):
+        details.append(e(record["suggestion"]))
+    return f"<li><strong>{heading}</strong>" + (" · " + " · ".join(details) if details else "") + "</li>"
+
+
+def attention_page(manager: Any, projects: list[dict[str, Any]], evidence: dict[str, dict[str, Any]],
+                   observations: list[dict[str, Any]], registry_warnings: list[str],
+                   monitor_warnings: list[str], observed_at: str) -> Page:
+    slots = {project["slot"]: project for project in projects}
+    by_project: dict[str, list[dict[str, Any]]] = {}
+    for record in observations:
+        by_project.setdefault(record.get("project", ""), []).append(record)
+    sections: dict[str, list[str]] = {key: [] for key in ATTENTION_GROUPS}
+    for slot in SLOT_NAMES:
+        project = slots.get(slot)
+        if project is None:
+            empty = "Unknown · Slot assignment could not be verified" if registry_warnings else "Free slot"
+            sections["attention" if registry_warnings else "idle"].append(
+                f'<li class="dashboard-free" data-slot="{slot}"><strong>{slot}</strong> <span>{empty}</span></li>')
+            continue
+        uuid = project["uuid"]
+        local = evidence.get(uuid, {"unknown": ["Local scan deferred."]})
+        if monitor_warnings and project.get("state") == "active" and project.get("repos") and uuid not in by_project:
+            local = {**local, "unknown": [*local.get("unknown", []), "PR observations unavailable."]}
+        levels = {key: list(local.get(key, [])) for key in ("attention", "follow_up", "working", "unknown", "info")}
+        command = pending_command(manager, project)
+        if command and "Pending operation" not in levels["attention"]:
+            levels["attention"].append("Pending operation")
+        pulls = []
+        for record in by_project.get(uuid, []):
+            signals = pr_signals(record)
+            if signals or any(record.get(key) for key in ("warning", "state", "latest", "suggestion")):
+                pulls.append(pr_evidence(record, signals))
+            for key, text in signals:
+                levels.setdefault(key, []).append(text)
+        unknown = levels["unknown"] or any(record.get("warning") for record in by_project.get(uuid, []))
+        group = next((key for key in ("attention", "follow_up", "working") if levels[key]),
+                     "attention" if unknown else "idle")
+        action = ("Human" if local.get("human") else "Owner") if group in ("attention", "follow_up") else ""
+        reasons = [(key, text) for key in ("attention", "follow_up", "working", "unknown", "info")
+                   for text in dict.fromkeys(local.get(key, []))]
+        if group == "idle":
+            reasons.insert(0, ("info", "Assigned · No current signal"))
+        reason_items = "".join(
+            f'<li class="dashboard-reason-{key}">'
+            + ("<strong>Unknown</strong> · " if key == "unknown" else "") + f"{e(text)}</li>"
+            for key, text in reasons)
+        reasons_html = f'<ul class="dashboard-reasons">{reason_items}</ul>' if reason_items else ""
+        if command:
+            reasons_html += f'<p class="dashboard-command">Pending operation <code>{e(command)}</code></p>'
+        reviews = "".join(f"<li>{review_snapshot(uuid, review)}</li>" for review in local.get("reviews", []))
+        counts = local.get("task_counts") or {}
+        counts_label = " · ".join(f"{count} {state.replace('_', ' ')}" for state, count in counts.items())
+        board = link(project_url(uuid, "/board#unanswered"), "Board")
+        review_link = link(project_url(uuid, "/reviews"), "Reviews")
+        metadata = [e(f"Owner {owner_label(project)}")]
+        if counts_label:
+            metadata.append(e(counts_label))
+        elif local.get("board_observed_at"):
+            metadata.append("0 tasks")
+        if local.get("last_activity"):
+            metadata.append("Last board activity " + observed_time(local["last_activity"], age=True) + " (advisory)")
+        entries_html = (f'<ul class="dashboard-pulls">{"".join(pulls)}</ul>' if pulls else "")
+        entries_html += f'<ul class="dashboard-reviews">{reviews}</ul>' if reviews else ""
+        badge = f'<span class="badge">{action}</span>' if action else ""
+        sections[group].append(
+            f'<li class="dashboard-card" data-slot="{slot}"><article>'
+            f'<header><h4><span class="dashboard-slot">{slot}</span> '
+            f'{link(project_url(uuid), project["name"])}</h4>{badge}</header>'
+            f'<p class="dashboard-meta muted">{" · ".join(metadata)}</p>'
+            f'{reasons_html}{entries_html}<nav aria-label="{e(project["name"])} evidence">{board} {review_link}</nav>'
+            '</article></li>')
+    groups = []
+    for key, title in ATTENTION_GROUPS.items():
+        cards = sections[key]
+        groups.append(f'<section class="dashboard-group dashboard-{key}"><h3>{title}'
+                      f'<span class="dashboard-count">{len(cards)}</span></h3>'
+                      + (f'<ul class="dashboard-cards">{"".join(cards)}</ul>' if cards else "") + '</section>')
+    warnings = "".join(f"<li><strong>Unknown</strong> · {e(warning)}</li>"
+                       for warning in [*registry_warnings, *monitor_warnings])
+    clock = observed_time(observed_at).replace("<time ", "<time data-observed ", 1)
+    heading = f'<p class="dashboard-updated muted">Local scan {clock}</p>'
+    heading += f'<ul class="notice dashboard-warnings">{warnings}</ul>' if warnings else ""
+    return Page("Coordinator slots", heading + "".join(groups), fragment=True)
 
 
 def find_project(manager: Any, uuid: str) -> dict[str, Any] | None:
@@ -365,13 +559,18 @@ def board_page(manager: Any, project: dict[str, Any]) -> Page:
         return Page(f"{project['name']} board", nav + body)
     from ..tasks import Tasks
     try:
-        with BOARD_LOCK:
+        with attention.BOARD_LOCK:
             board = manager.board_for(project)
             snapshot = board.read(tail=BOARD_TAIL)
             tasks = Tasks(board, project).read()["tasks"]
             agents = board.agents()["agents"]
     except (BlackboardError, ProjectError, sqlite3.Error, OSError, ValueError) as error:
         return Page(f"{project['name']} board", nav + f'<p class="error">Board unavailable: {e(error)}</p>')
+    try:
+        with attention.BOARD_LOCK:
+            unanswered = board.unanswered(monotonic() + 5)
+    except (BlackboardError, ProjectError, sqlite3.Error, OSError, ValueError, TimeoutError):
+        unanswered = None
     titles = {task["id"]: task["title"] for task in tasks}
     task_rows = []
     for task in tasks:
@@ -383,6 +582,11 @@ def board_page(manager: Any, project: dict[str, Any]) -> Page:
     agent_rows = [[e(agent["agent"]), e(agent["verdict"]), e(f"{agent['idle_seconds']} s"), e(agent["last_write"]["time"]),
                    e(", ".join(task["title"] for task in agent["in_progress"])),
                    e(len(agent["unanswered_questions"]))] for agent in agents]
+    questions = ([[e(question["id"]), e(question["author"]), e(question["recipient"]),
+                   observed_time(question["created_at"]), e(titles.get(question.get("task_id"), "")),
+                   e(question.get("body"))] for question in unanswered] if unanswered is not None else [])
+    question_body = (table(("ID", "From", "To", "Asked", "Task", "Question"), questions, "No unanswered questions.")
+                     if unanswered is not None else '<p class="notice">Unknown · Unanswered questions unavailable.</p>')
     posts = []
     texts = [snapshot["overview"]["body"]]
     for entry in reversed(snapshot["entries"]):
@@ -396,6 +600,7 @@ def board_page(manager: Any, project: dict[str, Any]) -> Page:
             + "<h2>Overview</h2>" + markdown(snapshot["overview"]["body"])
             + "<h2>Tasks</h2>" + table(("Task", "ID", "State", "Assignee", "Priority", "Blockers", "Held", "Settlement"), task_rows)
             + "<h2>Agents</h2>" + table(("Agent", "Verdict", "Idle", "Last write", "In progress", "Unanswered questions"), agent_rows)
+            + '<h2 id="unanswered">Unanswered questions</h2>' + question_body
             + f"<h2>Recent posts (last {BOARD_TAIL}, newest first)</h2>" + ("".join(posts) or '<p class="muted">No posts.</p>'))
     return Page(f"{project['name']} board", body, mermaid=any(map(has_mermaid, texts)))
 
@@ -427,11 +632,17 @@ def reviews_page(manager: Any, project: dict[str, Any]) -> Page:
     for row in reversed(run_rows(saved, unsaved_runs(project))):
         kind = str(row["kind"]) + (f"/{row['focus']}" if row["focus"] else "")
         is_saved = row["saved"]
-        rows.append([f"<code>{e(row['id'])}</code>", e(kind), e(row["started"]), e(row["coverage"]), e(row["status"]),
+        rows.append([f'<code id="review-{e(row["id"])}">{e(row["id"])}</code>', e(kind), e(row["started"]), e(row["coverage"]), e(row["status"]),
                      "saved" if is_saved else f'unsaved<br><code class="muted">{e(row["path"])}</code>',
                      reviewer_links(directory, project["uuid"], records[row["id"]], github_base)
                      if is_saved and directory else ""])
-    body = (project_nav(project, "Reviews")
+    summary = ""
+    if not project.get("_archived") and project.get("state") == "active" and project.get("slot") in SLOT_NAMES:
+        review_data = attention.scan(manager, [project], monotonic() + 5).get(project["uuid"], {})
+        reviews = "".join(f"<li>{review_snapshot(project['uuid'], review)}</li>" for review in review_data.get("reviews", []))
+        summary = ('<h2>Committed review snapshots</h2>' + (f"<ul>{reviews}</ul>" if reviews else
+                   '<p class="muted">No branch snapshot available.</p>'))
+    body = (project_nav(project, "Reviews") + summary
             + table(("Run", "Kind", "Started", "Reviewers", "Status", "Saved", "Outputs"), rows, "No review runs found."))
     return Page(f"{project['name']} reviews", body)
 

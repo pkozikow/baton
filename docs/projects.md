@@ -16,6 +16,53 @@ and releases the slot; `baton abandon` closes the project's PRs first. A
 and per-entry `subplan_path` and PR bases. Never reconstruct registered paths from
 branch names.
 
+## Watching pull requests
+
+```sh
+baton watch --selector PROJECT
+baton watch --all --notify
+baton watch --selector PROJECT --wait --timeout 300 --json
+```
+
+Choose one active project by name, UUID or slot, or follow all active projects.
+A selector stays tied to the original UUID across renames and slot changes.
+Each invocation reports a baseline, then changes for up to 600 seconds. Set
+`--timeout` to a positive duration up to 3600 seconds. With `--wait`, an existing
+failure appears in the baseline. The command returns after the first round
+with a subsequent PR change. Check the baseline if you need to act immediately.
+A newly available source establishes its own baseline. Lookup errors and
+recoveries alone never satisfy a wait.
+
+`--json` writes one versioned JSON object per line. Read `type` for baseline,
+change, degraded, recovered, warning or summary. Branch records include the
+project UUID, repository, member and branch. Changes map fields to pairs of
+previous and new values. Inspect warnings and the final summary for incomplete
+coverage. Exit 0 means ordinary completion or a matching change, 1 means no
+usable observations or loss of the selected project, 2 means invalid arguments
+and 3 means a wait expired without a change.
+
+Both web and terminal use authenticated `gh` reads on GitHub.com. Each process
+starts at most one monitoring round per minute, spending up to 15 seconds and
+30 GitHub calls per round, five seconds per call. Larger sets rotate across
+rounds. Failed targets retry in normal rotation. An explicit rate-limit error
+pauses remote polling for five minutes. Check the PR directly if coverage is
+incomplete or the reported status is stale.
+
+Baton follows one same-repository PR per live code branch. Discovery considers
+up to 20 candidates for the branch. It checks PR state, head, base, conflict,
+review decision, latest submitted review and conversation comment, CI failures
+and up to 100 check contexts on the verified head. Passing means the reported
+required checks all succeeded. Additional checks may still appear. A push or
+retarget resets check comparisons. Polling can miss short-lived changes.
+
+Add `--notify` to either command to request at most one native desktop summary
+per changed round. macOS uses `osascript` and Linux uses `notify-send` when
+available. A desktop session and permission to display alerts are needed.
+A detected delivery failure disables further attempts in that process.
+Independent processes can duplicate notifications. No state survives restart.
+No agent wakes automatically. Inspect the evidence and follow existing approval,
+publication and member retirement rules.
+
 ## Project discovery
 
 See [Find and revisit projects](../README.md#find-and-revisit-projects) for

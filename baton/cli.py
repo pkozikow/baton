@@ -267,6 +267,7 @@ def build_parser() -> argparse.ArgumentParser:
             query.add_argument("--blocked", action="store_true")
             query.add_argument("--held", action="store_true",
                                help="Tasks held after a failed settlement until the parent assigns or cancels them")
+    commands.add_parser("watch", help="Monitor active project pull requests for changes")
     commands.add_parser("web", help="Serve a local, read-only web UI over project status and saved artifacts")
     for command in (status, rename, abandon, cleanup):
         selection = command.add_mutually_exclusive_group()
@@ -292,6 +293,9 @@ def main() -> int:
     if sys.argv[1:2] == ["gdoc"]:
         from .gdoc import main as gdoc_main
         return gdoc_main(sys.argv[2:])
+    if sys.argv[1:2] == ["watch"]:
+        from .watch import main as watch_main
+        return watch_main(sys.argv[2:])
     if sys.argv[1:2] == ["web"]:
         # Read-only: dispatched before the registry load below, which could repair the layout.
         from .web.server import main as web_main

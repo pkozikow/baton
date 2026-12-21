@@ -8,7 +8,7 @@ import shlex
 import shutil
 import subprocess
 import sys
-from typing import Any
+from typing import Any, Callable
 
 from .errors import ProjectError, NativeOperationPending
 from .gitutil import git, inside, require_agent_write_path
@@ -35,6 +35,64 @@ def gdoc_links(directory: Path) -> list[dict[str, str]]:
                 for link in links]
     except (OSError, ValueError, KeyError, TypeError):
         return []
+
+
+def ancestor_status(path: Path, ancestor: str, head: str) -> int:
+    return subprocess.run(["git", "-C", str(path), "merge-base", "--is-ancestor", ancestor, head],
+                          capture_output=True).returncode
+
+
+def comparison_bases(repo: dict[str, Any], *, allow_missing: bool = False, resume: str | None = None,
+                     read: Callable[[Path], str | bytes] = Path.read_text,
+                     ancestor: Callable[[Path, str, str], int] = ancestor_status
+                     ) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    default = repo["base_ref"].removeprefix("refs/remotes/origin/").removeprefix("refs/heads/")
+    previous_branches: dict[str, str] = {}
+    retired = {entry["branch"] for entry in entries(repo, include_retired=True)
+               if entry.get("retirement_state") == "retired"}
+    retired_predecessors: set[str] = set()
+    errors = []
+    error = stack_error = None
+    try:
+        for _record, _scope, current in registered_stacks(repo, allow_missing=allow_missing, resume=resume, read=read):
+            if current is None:
+                continue
+            previous = current["trunk"]["branch"]
+            retired_predecessor = False
+            for member in current["branches"]:
+                name = member["branch"]
+                if name in retired:
+                    retired_predecessor = True
+                elif retired_predecessor:
+                    retired_predecessors.add(name)
+                previous_branches[name] = previous
+                if not (member.get("pullRequest") or {}).get("merged"):
+                    previous = name
+    except NativeOperationPending as caught:
+        # Registration guarantees independent members belong to no native stack.
+        stack_error = f"{repo['id']}: {caught}"
+        errors.append(stack_error)
+    except (ProjectError, OSError, ValueError, RecursionError) as caught:
+        error = f"{repo['id']}: {caught}"
+        errors.append(error)
+    bases = {}
+    for entry in entries(repo):
+        name = entry["branch"]
+        root = entry_stack_root(repo, entry)
+        base = previous_branches.get(name, default)
+        ref = entry["base_ref"] if base == default else f"refs/heads/{base}"
+        entry_error = error or (stack_error if root else None)
+        needs_rebase = None if entry_error else False
+        if entry_error is None and root and (base != default or name in retired_predecessors):
+            # A retired squash-merged predecessor also requires rebasing onto the default tip.
+            contained = ancestor(Path(entry["source"]), ref, f"refs/heads/{name}")
+            needs_rebase = {0: False, 1: True}.get(contained)
+            if needs_rebase is None:
+                entry_error = f"{repo['id']}: cannot compare {name} with its predecessor {base}"
+                errors.append(entry_error)
+        bases[name] = {"pr_base": base, "base_ref": ref, "base_reliable": entry_error is None,
+                       "base_error": entry_error, "needs_rebase": needs_rebase}
+    return bases, errors
 
 
 class StatusMixin(ManagerCore):
@@ -109,11 +167,9 @@ class StatusMixin(ManagerCore):
         result: list[dict[str, Any]] = []
         retired: list[dict[str, Any]] = []
         for repo in project["repos"]:
-            retired_branches: set[str] = set()
             for entry in entries(repo, include_retired=True):
                 if entry.get("retirement_state") != "retired":
                     continue
-                retired_branches.add(entry["branch"])
                 retired.append({
                     "repo": repo["id"], "member": member_name(entry), "link": link_name(entry),
                     "branch": entry["branch"], "path": entry["path"],
@@ -123,55 +179,17 @@ class StatusMixin(ManagerCore):
                     "retirement": entry.get("retirement"), "cleanup_sha": entry.get("cleanup_sha"),
                     "backup_ref": entry.get("backup_ref"), "step": entry["step"],
                 })
-            default = repo["base_ref"].removeprefix("refs/remotes/origin/").removeprefix("refs/heads/")
-            bases: dict[str, str] = {}
-            retired_predecessors: set[str] = set()
-            error = stack_error = None
-            try:
-                for _record, _scope, current in registered_stacks(repo, allow_missing=project["state"] == "cleaning",
-                                                                  resume=resume):
-                    if current is None:
-                        continue
-                    previous = current["trunk"]["branch"]
-                    retired_predecessor = False
-                    for member in current["branches"]:
-                        if member["branch"] in retired_branches:
-                            retired_predecessor = True
-                        elif retired_predecessor:
-                            retired_predecessors.add(member["branch"])
-                        bases[member["branch"]] = previous
-                        if not (member.get("pullRequest") or {}).get("merged"):
-                            previous = member["branch"]
-            except NativeOperationPending as caught:
-                # Registration guarantees independent members belong to no native stack, so their base still holds.
-                stack_error = f"{repo['id']}: {caught}"
-                errors.append(stack_error)
-            except (ProjectError, OSError, ValueError) as caught:
-                error = f"{repo['id']}: {caught}"
-                errors.append(error)
+            bases, base_errors = comparison_bases(repo, allow_missing=project["state"] == "cleaning", resume=resume)
+            errors.extend(base_errors)
             for entry in entries(repo):
                 root = entry_stack_root(repo, entry)
-                base = bases.get(entry["branch"], default)
-                entry_error = error or (stack_error if root else None)
-                needs_rebase = None if entry_error else False
-                if entry_error is None and root and (base != default or entry["branch"] in retired_predecessors):
-                    # A retired squash-merged predecessor also requires rebasing onto its new default-branch tip.
-                    comparison = entry["base_ref"] if base == default else f"refs/heads/{base}"
-                    contained = subprocess.run(["git", "-C", entry["source"], "merge-base", "--is-ancestor",
-                                                comparison, f"refs/heads/{entry['branch']}"],
-                                               capture_output=True).returncode
-                    needs_rebase = {0: False, 1: True}.get(contained)
-                    if needs_rebase is None:
-                        entry_error = f"{repo['id']}: cannot compare {entry['branch']} with its predecessor {base}"
-                        errors.append(entry_error)
                 result.append({
                     "repo": repo["id"], "member": member_name(entry), "link": link_name(entry),
                     "branch": entry["branch"], "path": entry["path"],
                     "subplan_path": str(subplan_directory(self.artifact_directory(project), repo["id"],
                                                           entry["branch"], project["branch_prefix"]) / "plan.md"),
                     "workflow": "native_stack" if root else "independent", "stack_root": root,
-                    "pr_base": base, "base_ref": entry["base_ref"] if base == default else f"refs/heads/{base}",
-                    "base_reliable": entry_error is None, "base_error": entry_error, "needs_rebase": needs_rebase,
+                    **bases[entry["branch"]],
                     "step": entry["step"],
                 })
         here = [e for e in result if inside(cwd, Path(e["path"]))]

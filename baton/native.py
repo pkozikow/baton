@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from .errors import ProjectError, NativeOperationPending
 from .gitutil import git
@@ -142,7 +142,7 @@ def native_lock(repo: dict[str, Any], *, create: bool = False) -> Iterator[None]
         yield
 
 
-def native_catalog(repo: dict[str, Any]) -> list[dict[str, Any]]:
+def native_catalog(repo: dict[str, Any], *, read: Callable[[Path], str | bytes] = Path.read_text) -> list[dict[str, Any]]:
     # Reading the shared catalog avoids view's network refresh and cache writes in dry runs.
     directory = Path(repo["common_dir"])
     for kind in ("rebase", "modify", "migration"):
@@ -150,7 +150,10 @@ def native_catalog(repo: dict[str, Any]) -> list[dict[str, Any]]:
         if journal.exists():
             raise NativeOperationPending(f"Finish or abort the native gh stack {kind} operation in {repo['id']} first.")
     catalog = directory / "gh-stack"
-    data = json.loads(catalog.read_text()) if catalog.exists() else {"stacks": []}
+    try:
+        data = json.loads(read(catalog))
+    except FileNotFoundError:
+        data = {"stacks": []}
     if not isinstance(data, dict) or not isinstance(data.get("stacks"), list):
         raise ProjectError("Invalid native stack catalog; inspect gh stack view before changing the project.")
     version = data.get("schemaVersion", 1)
@@ -162,7 +165,8 @@ def native_catalog(repo: dict[str, Any]) -> list[dict[str, Any]]:
     if any(not isinstance(s, dict) or not isinstance(s.get("trunk"), dict)
            or not isinstance(s["trunk"].get("branch"), str) or not s["trunk"]["branch"]
            or not isinstance(s.get("branches"), list) or not s["branches"]
-           or any(not isinstance(b, dict) or not isinstance(b.get("branch"), str) for b in s["branches"])
+           or any(not isinstance(b, dict) or not isinstance(b.get("branch"), str)
+                  or b.get("pullRequest") is not None and not isinstance(b["pullRequest"], dict) for b in s["branches"])
            for s in stacks):
         raise ProjectError("Invalid native stack branches; inspect gh stack view before changing the project.")
     return stacks
@@ -185,8 +189,9 @@ def native_stack(repo: dict[str, Any], required: bool = True) -> dict[str, Any] 
 
 
 def registered_stacks(repo: dict[str, Any], allow_missing: bool = False, relaxed_root: str | None = None,
-                      resume: str | None = None) -> list[tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]]:
-    catalog = native_catalog(repo)
+                      resume: str | None = None, *, read: Callable[[Path], str | bytes] = Path.read_text
+                      ) -> list[tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]]:
+    catalog = native_catalog(repo, read=read)
     owned = {entry["branch"] for entry in entries(repo, include_retired=True)}
     used: set[int] = set()
     result = []

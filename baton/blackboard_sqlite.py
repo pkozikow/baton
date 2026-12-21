@@ -82,9 +82,31 @@ def settlements_by_task(entries: Iterable[dict[str, Any]]) -> dict[str, dict[str
     return result
 
 
-def latest_settlements(connection: sqlite3.Connection, task_id: str | None = None) -> dict[str, dict[str, Any]]:
-    query = "SELECT * FROM entries WHERE kind=?" + (" AND task_id=?" if task_id is not None else "") + " ORDER BY rowid"
-    return settlements_by_task(dict(row) for row in connection.execute(query, (SETTLEMENT,) if task_id is None else (SETTLEMENT, task_id)))
+def latest_settlements(connection: sqlite3.Connection, task_id: str | None = None, *,
+                       task_ids: list[str] | None = None) -> dict[str, dict[str, Any]]:
+    query = "SELECT * FROM entries WHERE kind=?"
+    args = [SETTLEMENT]
+    if task_id is not None:
+        query += " AND task_id=?"
+        args.append(task_id)
+    if task_ids is not None:
+        if not task_ids:
+            return {}
+        placeholders = ", ".join("?" for _ in task_ids)
+        query += f" AND task_id IN ({placeholders})"
+        args.extend(task_ids)
+    return settlements_by_task(dict(row) for row in connection.execute(query + " ORDER BY rowid", args))
+
+
+def unanswered_questions(connection: sqlite3.Connection, limit: int = -1, *,
+                         include_body: bool = False, recipient: str | None = None) -> list[dict[str, Any]]:
+    body = ", substr(body, 1, 1000) AS body" if include_body else ""
+    addressed = " AND recipient=?" if recipient is not None else ""
+    parameters = (limit,) if recipient is None else (recipient, limit)
+    # NOT IN evaluates the unindexed parent_id scan once rather than once per question.
+    return [dict(row) for row in connection.execute(f"""SELECT id,author,recipient,created_at,task_id{body} FROM entries
+        WHERE kind='question'{addressed} AND id NOT IN (SELECT parent_id FROM entries WHERE parent_id IS NOT NULL)
+        ORDER BY rowid LIMIT ?""", parameters)]
 
 
 def initial_overview(project: str) -> str:
@@ -131,18 +153,39 @@ class SQLiteBlackboard(Blackboard):
             if self._regular(Path(str(self.path) + suffix), missing=True) is not None:
                 raise BlackboardError("SQLite destination has sidecars; recover or move them before publishing a database.")
 
-    def _connect(self, *, create: bool = False, readonly: bool = False) -> sqlite3.Connection:
+    def _connect(self, *, create: bool = False, readonly: bool = False, timeout: float = 5) -> sqlite3.Connection:
         self._safe_database(missing=create)
         before = self._regular(self.path, missing=create)
-        connection = sqlite3.connect(self.path.as_uri() + ("?mode=ro" if readonly else "?mode=rwc" if create else "?mode=rw"), uri=True, timeout=5)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys=ON")
-        after = self._regular(self.path)
-        if before and (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+        connection = sqlite3.connect(self.path.as_uri() + ("?mode=ro" if readonly else "?mode=rwc" if create else "?mode=rw"), uri=True, timeout=timeout)
+        try:
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA foreign_keys=ON")
+            after = self._regular(self.path)
+            if before and (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+                raise BlackboardError("Blackboard database identity changed while opening.")
+            self._safe_database()
+        except BaseException:
             connection.close()
-            raise BlackboardError("Blackboard database identity changed while opening.")
-        self._safe_database()
+            raise
         return connection
+
+    @contextlib.contextmanager
+    def observation(self, deadline: float) -> Iterator[sqlite3.Connection]:
+        """Read a verified WAL snapshot without waiting for a live worker."""
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Blackboard observation budget expired.")
+        with self._locked(read_only=True, blocking=False) as handle:
+            self._verified(handle, ("active", "finalized"), limit=1024 * 1024)
+            with contextlib.closing(self._connect(readonly=True, timeout=0)) as connection:
+                connection.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 2 * 1024 * 1024)
+                connection.set_progress_handler(lambda: time.monotonic() >= deadline, 100)
+                connection.execute("BEGIN")
+                self._metadata(connection)
+                yield connection
+
+    def unanswered(self, deadline: float) -> list[dict[str, Any]]:
+        with self.observation(deadline) as connection:
+            return unanswered_questions(connection, include_body=True)
 
     def _metadata(self, connection: sqlite3.Connection) -> dict[str, Any]:
         try:
@@ -498,9 +541,7 @@ class SQLiteBlackboard(Blackboard):
                     JOIN (SELECT MAX(seq) AS seq FROM events WHERE actor!='framework' GROUP BY actor) l ON e.seq=l.seq ORDER BY e.actor""").fetchall()
                 tasks = {row["id"]: dict(row) for row in connection.execute("SELECT id,title,state,assignee,version FROM tasks")}
                 settlements = latest_settlements(connection)
-                # NOT IN evaluates the unindexed parent_id scan once rather than once per question.
-                questions = connection.execute("""SELECT id,author,recipient,created_at,task_id FROM entries WHERE kind='question'
-                    AND id NOT IN (SELECT parent_id FROM entries WHERE parent_id IS NOT NULL) ORDER BY rowid""").fetchall()
+                questions = unanswered_questions(connection)
         now = datetime.now(timezone.utc)
         agents = []
         for actor, seq, written, kind, after in writes:

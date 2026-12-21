@@ -14,7 +14,7 @@ import re
 import shutil
 import stat
 import sys
-from typing import Any
+from typing import Any, Callable
 
 from .artifacts import open_artifact, read_artifact, unsafe_artifact_path
 from .errors import NoProject, ProjectError
@@ -35,7 +35,7 @@ def temporary_root() -> Path:
     return Path(os.environ.get("TMPDIR") or "/tmp")
 
 
-def process_alive(pid: Any, started: Any) -> bool:
+def process_alive(pid: Any, started: Any, *, start: Callable[[int], str | None] = process_start) -> bool:
     if type(pid) is not int or pid <= 0:
         return False
     try:
@@ -47,13 +47,13 @@ def process_alive(pid: Any, started: Any) -> bool:
     if not isinstance(started, str):
         return True
     # The PID exists; when ps cannot tell its start time, err on the side of a live run.
-    current = process_start(pid)
+    current = start(pid)
     return current is None or current == started
 
 
-def effective_status(record: dict[str, Any]) -> str:
+def effective_status(record: dict[str, Any], *, start: Callable[[int], str | None] = process_start) -> str:
     status = str(record.get("status"))
-    if status == "running" and not process_alive(record.get("pid"), record.get("pid_start")):
+    if status == "running" and not process_alive(record.get("pid"), record.get("pid_start"), start=start):
         return "interrupted"
     return status
 
