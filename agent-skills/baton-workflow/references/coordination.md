@@ -2,7 +2,7 @@
 
 Worker dispatch and Review-only specialists are standalone sections: reading them
 requires neither project startup nor an ownership claim. The remaining sections
-apply to active-project owners and branch/mutating workers.
+apply to active-project owners, branch workers and execution validators.
 
 ## Worker dispatch
 

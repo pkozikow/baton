@@ -4,7 +4,7 @@
 
 When the user asks to find a Baton project from a description, start with
 `baton search 'keyword "exact phrase"' --json` from the current directory.
-No active project, coordinator slot, ownership claim, or new project is required.
+Discovery requires no project, slot or ownership claim.
 Search uses literal case-insensitive terms, all required within one project;
 quoted phrases can span wrapped lines. Refine focused keywords rather than
 passing an entire natural-language request unchanged. Default results cover
@@ -149,7 +149,7 @@ PR, local files blocking fast-forward or commits outside the artifacts root.
 Only when the user authorizes a new project, run
 `baton create follow-up --selector p1 --from FULL_UUID` using the archived predecessor's
 exact UUID and the intended target slot. Omit `--selector` when already in that
-coordinator slot. The command derives `original-followup`, then `original-followup2` and so on
+slot. The command derives `original-followup`, then `original-followup2` and so on
 from saved lineage metadata, even after a follow-up rename. Active names and
 previous-name collisions require resolution, never silently skip numbers.
 The verified recorded source checkouts supply freshly fetched current defaults;

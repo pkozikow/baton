@@ -115,7 +115,7 @@ For native stacks, the parent publishes the group: run `gh stack submit --auto`
 (it pushes every branch and opens draft PRs on the right bases) from a member
 checkout of the group, after rebasing any child with `needs_rebase` and running
 the repo's pre-push checks in every member checkout, diffing against that
-member's `pr_base`, including repository-required note/archive guards. A PR
+member's `base_ref`, including repository-required note/archive guards. A PR
 subagent may then only set titles/descriptions with `gh pr edit`. Give it the
 entry's `pr_base` and prohibit repo ship/PR workflows, rebases, merges, pushes
 and `gh pr create`. Never run a repo's own PR/ship workflow on a stack child.

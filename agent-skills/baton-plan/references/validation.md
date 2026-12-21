@@ -110,7 +110,7 @@ when a shared decoder changes, even if the parser diff is empty.
 ## Artifacts
 
 In projects use `Path(master_path).parent / "validation"` from status; never write
-in coordinator slots. Outside the framework, use `validation/` beside the existing
+in slots or coordinators. Outside the framework, use `validation/` beside the existing
 baton-plan artifact plan; never implicitly create a project.
 
 Give each worker/assignment a scoped subtree for reusable custom harnesses,
