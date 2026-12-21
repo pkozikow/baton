@@ -99,10 +99,12 @@ def latest_settlements(connection: sqlite3.Connection, task_id: str | None = Non
 
 
 def unanswered_questions(connection: sqlite3.Connection, limit: int = -1, *,
-                         include_body: bool = False, recipient: str | None = None) -> list[dict[str, Any]]:
-    body = ", substr(body, 1, 1000) AS body" if include_body else ""
+                         body_limit: int = 0, recipient: str | None = None) -> list[dict[str, Any]]:
+    body = ", CASE WHEN row_number() OVER (ORDER BY rowid) <= ? THEN substr(body, 1, 1000) END AS body" if body_limit else ""
     addressed = " AND recipient=?" if recipient is not None else ""
     parameters = (limit,) if recipient is None else (recipient, limit)
+    if body_limit:
+        parameters = (body_limit, *parameters)
     # NOT IN evaluates the unindexed parent_id scan once rather than once per question.
     return [dict(row) for row in connection.execute(f"""SELECT id,author,recipient,created_at,task_id{body} FROM entries
         WHERE kind='question'{addressed} AND id NOT IN (SELECT parent_id FROM entries WHERE parent_id IS NOT NULL)
@@ -182,10 +184,6 @@ class SQLiteBlackboard(Blackboard):
                 connection.execute("BEGIN")
                 self._metadata(connection)
                 yield connection
-
-    def unanswered(self, deadline: float) -> list[dict[str, Any]]:
-        with self.observation(deadline) as connection:
-            return unanswered_questions(connection, include_body=True)
 
     def _metadata(self, connection: sqlite3.Connection) -> dict[str, Any]:
         try:
@@ -528,7 +526,7 @@ class SQLiteBlackboard(Blackboard):
             posted(question)
         return {**self.wait(reply_to=question["id"], timeout=timeout, poll_interval=poll_interval), "question": question}
 
-    def agents(self, quiet_after: float = 900) -> dict[str, Any]:
+    def agents(self, quiet_after: float = 900, *, question_limit: int = 0) -> dict[str, Any]:
         if not 0 <= quiet_after < float("inf"):
             raise BlackboardError("--quiet-after must be nonnegative.")
         with self._locked(read_only=True) as handle:
@@ -541,7 +539,7 @@ class SQLiteBlackboard(Blackboard):
                     JOIN (SELECT MAX(seq) AS seq FROM events WHERE actor!='framework' GROUP BY actor) l ON e.seq=l.seq ORDER BY e.actor""").fetchall()
                 tasks = {row["id"]: dict(row) for row in connection.execute("SELECT id,title,state,assignee,version FROM tasks")}
                 settlements = latest_settlements(connection)
-                questions = unanswered_questions(connection)
+                questions = unanswered_questions(connection, body_limit=question_limit)
         now = datetime.now(timezone.utc)
         agents = []
         for actor, seq, written, kind, after in writes:
@@ -559,8 +557,12 @@ class SQLiteBlackboard(Blackboard):
                            "last_write": {"time": written, "sequence": seq, "event": kind,
                                           "kind": json.loads(after)["kind"] if kind == "entry" else None},
                            "in_progress": in_progress, "settlements": settled, "unanswered_questions": waiting})
-        return {"json_version": 1, "generation": self.generation, "now": now.isoformat(timespec="seconds"),
-                "quiet_after": quiet_after, "agents": agents}
+        result = {"json_version": 1, "generation": self.generation, "now": now.isoformat(timespec="seconds"),
+                  "quiet_after": quiet_after, "agents": agents}
+        if question_limit:
+            result["questions"] = questions[:question_limit]
+            result["more_questions"] = len(questions) > question_limit
+        return result
 
     @staticmethod
     def entry_markdown(entry: dict[str, Any]) -> str:

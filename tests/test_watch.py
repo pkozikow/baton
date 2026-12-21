@@ -81,7 +81,7 @@ esac
         def observe():
             rows, warnings = monitor.poll([self.project], time.monotonic() + 5)
             self.assertEqual(warnings, [])
-            return rows[0]
+            return next(iter(rows.values()))
 
         self.assertEqual(observe()["changes"], {})
         self.assertFalse(self.sent.exists())
@@ -96,7 +96,7 @@ esac
         self.assertTrue(row["recovered"])
         self.assertEqual(row["changes"]["checks"], ["failed", "passed"])
         self.assertEqual(self.sent.read_text().splitlines(), ["sent", "sent"])
-        self.assertFalse(watch.Monitor(False).poll([self.project], time.monotonic() + 5)[0][0]["changes"])
+        self.assertFalse(next(iter(watch.Monitor(False).poll([self.project], time.monotonic() + 5)[0].values()))["changes"])
 
     def test_missing_and_invalid_registry(self):
         manager = Manager()
@@ -115,7 +115,7 @@ esac
         replacement = {**self.project, "uuid": "a"*32}
         self.record.unlink()
         self.record.with_name(replacement["uuid"] + ".json").write_text(json.dumps(replacement))
-        self.assertEqual(watch.Monitor(True).poll([self.project], time.monotonic() + 3)[0], [])
+        self.assertEqual(watch.Monitor(True).poll([self.project], time.monotonic() + 3)[0], {})
         self.assertFalse(self.sent.exists())
 
     def test_web_poll_shared_and_no_notification_on_baseline(self):
@@ -175,9 +175,28 @@ esac
         discovery.write_text("invalid")
         monitor.poll([self.project], time.monotonic() + 3)
         self.respond("SUCCESS")
-        self.assertTrue(monitor.poll([self.project], time.monotonic() + 3)[0][0]["recovered"])
+        self.assertTrue(next(iter(monitor.poll([self.project], time.monotonic() + 3)[0].values()))["recovered"])
         discovery.write_text(json.dumps({"errors": [{"type": "RATE_LIMITED"}]}))
         monitor.poll([self.project], time.monotonic() + 3)
         before = self.calls.read_text()
         self.assertTrue(monitor.poll([self.project], time.monotonic() + 3)[1])
         self.assertEqual(before, self.calls.read_text())
+
+    def test_transient_origin_recheck_preserves_last_observation(self):
+        monitor = watch.Monitor(False)
+        monitor.poll([self.project], time.monotonic() + 5)
+        self.respond("FAILURE")
+        with patch.object(watch, "_origin", side_effect=["github.com/baton/example", watch.ProjectError("timeout")]):
+            rows, _ = monitor.poll([self.project], time.monotonic() + 5)
+        self.assertFalse(next(iter(rows.values()))["usable"])
+        rows, _ = monitor.poll([self.project], time.monotonic() + 5)
+        self.assertEqual(next(iter(rows.values()))["changes"]["checks"], ["pending", "failed"])
+
+    def test_replaced_source_never_queries_github(self):
+        replacement = self.make_repo("replacement")
+        self.git(replacement, "remote", "set-url", "origin", "https://github.com/baton/example.git")
+        self.project["repos"][0]["source"] = str(replacement)
+        self.record.write_text(json.dumps(self.project))
+        rows, _ = watch.Monitor(False).poll([self.project], time.monotonic() + 3)
+        self.assertFalse(next(iter(rows.values()))["usable"])
+        self.assertFalse(self.calls.exists())

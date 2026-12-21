@@ -44,7 +44,7 @@ def ancestor_status(path: Path, ancestor: str, head: str) -> int:
 
 def comparison_bases(repo: dict[str, Any], *, allow_missing: bool = False, resume: str | None = None,
                      read: Callable[[Path], str | bytes] = Path.read_text,
-                     ancestor: Callable[[Path, str, str], int] = ancestor_status
+                     ancestor: Callable[[Path, str, str], int] | None = ancestor_status
                      ) -> tuple[dict[str, dict[str, Any]], list[str]]:
     default = repo["base_ref"].removeprefix("refs/remotes/origin/").removeprefix("refs/heads/")
     previous_branches: dict[str, str] = {}
@@ -83,7 +83,7 @@ def comparison_bases(repo: dict[str, Any], *, allow_missing: bool = False, resum
         ref = entry["base_ref"] if base == default else f"refs/heads/{base}"
         entry_error = error or (stack_error if root else None)
         needs_rebase = None if entry_error else False
-        if entry_error is None and root and (base != default or name in retired_predecessors):
+        if ancestor is not None and entry_error is None and root and (base != default or name in retired_predecessors):
             # A retired squash-merged predecessor also requires rebasing onto the default tip.
             contained = ancestor(Path(entry["source"]), ref, f"refs/heads/{name}")
             needs_rebase = {0: False, 1: True}.get(contained)

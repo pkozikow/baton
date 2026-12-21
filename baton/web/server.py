@@ -157,7 +157,7 @@ class Dashboard:
                 return views.Page("Coordinator slots", "Dashboard is stopping.", 503, fragment=True)
             if self.local is None or monotonic() >= self.share_until:
                 self.local = self.scan()
-                self.share_until = monotonic() + 1
+                self.share_until = monotonic() + 15
             local = self.local
             if local.available:
                 observations, warnings = self.monitor.snapshot(local.projects, start=not head)
@@ -179,7 +179,9 @@ def route(path: str, query: dict[str, list[str]]) -> views.Page:
         manager = RequestManager(deadline)
         try:
             warnings = watch.load_projects(manager, deadline)
-        except ProjectError:
+        except ProjectError as error:
+            if "Conflicting" in str(error):
+                return views.error_page(503, "Project registry conflict", str(error))
             return views.not_initialized()
         return views.overview(manager, warnings)
     manager = RequestManager()

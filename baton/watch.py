@@ -17,6 +17,7 @@ from typing import Any
 
 from .artifacts import read_artifact
 from .errors import ProjectError
+from .gitutil import common_dir
 from .manager import Manager
 from .manifest import entries, member_name
 from .native import github_repository_for_remote
@@ -51,8 +52,8 @@ def _git(source: Path, deadline: float, *args: str) -> str:
 
 def load_projects(manager: Manager, deadline: float) -> list[str]:
     """Load an existing registry without taking a repair path, including on concurrent removal."""
-    common = _git(manager.repo, deadline, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    directory = registry_directory(Path(common)) / "v2" / "projects"
+    common = common_dir(manager.repo, read_git=lambda path, *args: _git(path, deadline, *args))
+    directory = registry_directory(common) / "v2" / "projects"
     records = []
     warnings = []
     try:
@@ -102,7 +103,11 @@ def _targets(projects: list[Record]) -> dict[tuple, Record]:
     return result
 
 
-def _origin(source: Path, deadline: float) -> str:
+def _origin(repo: Record, deadline: float) -> str:
+    source = Path(repo["source"])
+    common = common_dir(source, read_git=lambda path, *args: _git(path, deadline, *args))
+    if common != Path(repo["common_dir"]):
+        raise ProjectError("Source checkout identity changed.")
     remote = _git(source, deadline, "config", "--get", "remote.origin.url")
     repository = github_repository_for_remote(remote)
     if repository is None:
@@ -143,7 +148,28 @@ class Monitor:
         self.active: set[str] | None = None
         self.limited_until = 0.0
 
-    def poll(self, projects: list[Record], deadline: float) -> tuple[list[Record], list[str]]:
+    def _observe(self, key: tuple, target: Record, deadline: float,
+                 limited: threading.Event) -> tuple[str | None, Tracker | None, Record]:
+        repo = target["manifest"]
+        try:
+            if limited.is_set() or time.monotonic() >= deadline:
+                raise ProjectError("Lookup deferred")
+            repository = _origin(repo, deadline)
+            branch = target["branch"]
+            base, tip = branch_status(repo, deadline, branch)[branch]
+            if limited.is_set():
+                raise ProjectError("GitHub rate limit reached.")
+            tracker = copy.deepcopy(self.trackers.get((*key, repository))) or Tracker()
+            sample = tracker.sample(dict(target, source=Path(repo["source"]), repository=repository,
+                                         base=base, tip=tip), deadline)
+            if sample["rate_limited"]:
+                limited.set()
+            return repository, tracker, sample
+        except (OSError, KeyError, TypeError, ValueError, AttributeError, ProjectError) as error:
+            return None, None, {"warning": str(error) if isinstance(error, ProjectError)
+                                else "Branch unavailable", "usable": False}
+
+    def poll(self, projects: list[Record], deadline: float) -> tuple[dict[tuple, Record], list[str]]:
         targets = _targets(projects)
         keys = sorted(targets, key=str)
         start = self.offset % max(1, len(keys))
@@ -153,75 +179,44 @@ class Monitor:
             order = []
             warnings.append("GitHub rate limit reached.")
         # Reserve time for the membership check even if GitHub hangs.
-        work_until = deadline - min(1.0, max(0.0, deadline - time.monotonic()) / 5)
-        sources: dict[tuple, tuple[str, dict] | str] = {}
-        pending = {}
-        attempts = {}
-        staged = {}
-        with ThreadPoolExecutor(max_workers=5) as pool:
-            for key in order:
-                if time.monotonic() >= work_until:
-                    break
-                target = targets[key]
-                repo = target["manifest"]
-                source = Path(repo["source"])
-                group = key[:3]
-                if group not in sources:
-                    try:
-                        sources[group] = (_origin(source, work_until), branch_status(repo, work_until))
-                    except (OSError, KeyError, TypeError, ValueError, ProjectError, subprocess.TimeoutExpired):
-                        sources[group] = "Source checkout or GitHub origin unavailable."
-                metadata = sources[group]
-                if isinstance(metadata, str):
-                    attempts[key] = {"warning": metadata, "usable": False, "changes": {}}
-                    continue
-                repository, branches = metadata
-                base, tip = branches.get(target["branch"], (None, None))
-                tracker_key = (*key, repository)
-                tracker = copy.deepcopy(self.trackers.get(tracker_key)) or Tracker()
-                staged[tracker_key] = tracker
-                pending[key] = pool.submit(tracker.sample, dict(target, source=source, repository=repository,
-                                                                base=base, tip=tip), work_until)
-            for key, future in pending.items():
-                attempts[key] = future.result()
-        self.offset = start + (min(len(attempts), 5) if time.monotonic() >= work_until else len(attempts))
+        work_until = deadline - min(2.0, max(0.0, deadline - time.monotonic()) / 4)
+        limited = threading.Event()
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            pending = {k: pool.submit(self._observe, k, targets[k], work_until, limited) for k in order}
+            attempts = {k: future.result() for k, future in pending.items()}
+        if limited.is_set():
+            self.limited_until = time.monotonic() + 300
+        self.offset = start + (min(len(order), 6) if time.monotonic() >= work_until else len(order))
         current = Manager()
         registry_warnings = load_projects(current, deadline)
         warnings.extend(registry_warnings)
-        self.active = None if registry_warnings else {p["uuid"] for p in current.state["projects"].values()
-                                                       if p["state"] == "active"}
-        live = _targets(list(current.state["projects"].values()))
-        live = {k: v for k, v in live.items() if k in targets}
+        registered = list(current.state["projects"].values())
+        self.active = None if registry_warnings else {p["uuid"] for p in registered if p.get("slot")}
+        live = {k: v for k, v in _targets(registered).items() if k in targets}
         valid = {}
-        for group, metadata in sources.items():
-            if isinstance(metadata, str):
-                continue
-            try:
-                valid[group] = _origin(Path(group[2]), deadline)
-            except ProjectError:
-                valid[group] = None
+        for key, (repository, _, _) in attempts.items():
+            if repository and key in live and key[:3] not in valid:
+                try:
+                    valid[key[:3]] = _origin(live[key]["manifest"], deadline)
+                except ProjectError:
+                    valid[key[:3]] = None
+
         now = timestamp()
         rows = {}
         changed = []
         for key, target in live.items():
             previous = self.rows.get(key, {})
-            metadata = sources.get(key[:3])
-            sample = attempts.get(key)
-            if sample is not None and isinstance(metadata, tuple):
-                if valid.get(key[:3]) != metadata[0] or targets[key]["manifest"] != target["manifest"]:
-                    self.trackers.pop((*key, metadata[0]), None)
-                    previous = {}
-                    sample = None
-                else:
-                    self.trackers[(*key, metadata[0])] = staged[(*key, metadata[0])]
-                if sample and sample.get("rate_limited"):
-                    self.limited_until = time.monotonic() + 300
-            if sample is None:
-                sample = dict(warning="Lookup deferred", changes={}, usable=False)
-            info = {k: v for k, v in target.items() if k != "manifest"}
-            if isinstance(metadata, tuple) and previous.get("repository") != metadata[0]:
+            repository, tracker, sample = attempts.get(key, (None, None, {"warning": "Lookup deferred"}))
+            verified = valid.get(key[:3])
+            if verified and previous.get("repository") != verified:
                 previous = {}
-            info["repository"] = metadata[0] if isinstance(metadata, tuple) else previous.get("repository")
+            if tracker is not None:
+                if verified != repository or targets[key]["manifest"] != target["manifest"]:
+                    sample = {"warning": "Could not verify the current branch identity."}
+                else:
+                    self.trackers[(*key, repository)] = tracker
+            info = {k: v for k, v in target.items() if k != "manifest"}
+            info["repository"] = verified or previous.get("repository")
             if sample.get("usable"):
                 row = dict(info, **sample, observed_at=now)
                 if sample.get("number") == previous.get("number"):
@@ -237,13 +232,13 @@ class Monitor:
             rows[key] = row
         self.rows = rows
         self.trackers = {k: v for k, v in self.trackers.items() if k[:-1] in live
-                         and (k[:3] not in valid or valid[k[:3]] == k[-1])}
+                         and (not valid.get(k[:3]) or valid[k[:3]] == k[-1])}
         if changed and self.notify:
             warning = _notify(changed, deadline)
             if warning:
                 warnings.append(warning)
                 self.notify = False
-        return list(rows.values()), warnings
+        return rows, warnings
 
 
 class WebMonitor:
@@ -280,10 +275,11 @@ class WebMonitor:
 
     def _refresh(self, projects: list[Record], deadline: float) -> None:
         try:
-            _, warnings = self.monitor.poll(projects, deadline)
-            rows = self.monitor.rows
+            rows, warnings = self.monitor.poll(projects, deadline)
         except (OSError, ProjectError, ValueError):
-            rows, warnings = {}, ["PR refresh unavailable."]
+            warnings = ["PR refresh unavailable."]
+            rows = {k: dict(row, stale=True, usable=False, suggestion=None, warning=warnings[0])
+                    for k, row in self.rows.items()}
         with self.lock:
             self.rows, self.warnings = rows, warnings
 
@@ -354,7 +350,7 @@ def watch(args: argparse.Namespace, stopped: threading.Event) -> int:
                         selected = manager.project(args.selector)["uuid"]
                     except ProjectError as error:
                         return finish(1, str(error))
-                projects = [p for p in projects if p["uuid"] == selected and p["state"] == "active"]
+                projects = [p for p in projects if p["uuid"] == selected and p.get("slot")]
                 if not projects and not warnings:
                     return finish(1, "Selected project is no longer active.")
                 if not projects:
@@ -364,26 +360,27 @@ def watch(args: argparse.Namespace, stopped: threading.Event) -> int:
             if selected and monitor.active is not None and selected not in monitor.active:
                 return finish(1, "Selected project is no longer active.")
         except (ProjectError, OSError, ValueError) as error:
-            rows, warnings = [], [str(error)]
+            rows, warnings = {}, [str(error)]
         for warning in warnings:
             if warning not in old_warnings:
                 _print("warning", {"message": warning}, args.json)
         old_warnings = warnings
         changed = False
         seen.intersection_update(monitor.rows)
-        for key, row in zip(monitor.rows, rows):
+        for key, row in rows.items():
             if row["changes"]:
                 kind = "change"
                 changed = True
-            elif key not in seen:
+            elif key not in seen and row["usable"]:
                 kind = "baseline"
             elif row["degraded"] or row["recovered"]:
                 kind = "degraded" if row["degraded"] else "recovered"
             else:
                 continue
             _print(kind, row, args.json)
-            seen.add(key)
-        usable |= any(row["usable"] for row in rows)
+            if row["usable"]:
+                seen.add(key)
+        usable |= any(row["usable"] for row in rows.values())
         if args.wait and changed:
             return finish(0, "PR change observed.")
         stopped.wait(max(0.0, min(deadline, started + INTERVAL) - time.monotonic()))

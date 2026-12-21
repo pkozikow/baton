@@ -33,7 +33,7 @@ still refresh on reload. Tabs share local scans and one PR monitor per server.
 
 Unknown or stale evidence can mean a busy board, missing registry data, an
 incomplete scan or an unavailable lookup. Board links include unanswered questions
-older than the recent post list. The Reviews page compares local committed HEAD
+older than the recent post list, up to 200 questions. The Reviews page compares local committed HEAD
 and merge base with the latest completed general implementation review for that
 checkout and branch with at least one successful reviewer. Check coverage separately.
 No fetch occurs. A matching snapshot says nothing about uncommitted files or approval.
@@ -100,7 +100,9 @@ not subject to [runtime write protection](installation.md#runtime-write-protecti
 
 ## Safety model
 
-The UI is meant for the local user only and has no authentication.
+Use the dashboard only on a trusted single-user host. It has no authentication.
+Other local users can read project files, questions and PR details that the
+launching user's GitHub account can access.
 
 - Requests whose `Host` header is not `127.0.0.1:PORT` are refused, which stops
   DNS rebinding. When a browser sends `Sec-Fetch-Site`, only `same-origin` and

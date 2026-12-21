@@ -116,7 +116,9 @@ def _records(directories: list[Path]) -> list[tuple[Path, dict[str, Any]]]:
     found = []
     for directory in directories:
         try:
-            found.append((directory, read_record(directory / RECORD)))
+            data = read_artifact(directory, PurePosixPath(RECORD), limit=RECORD_LIMIT)
+            if len(data) <= RECORD_LIMIT:
+                found.append((directory, validate_record(json.loads(data), directory / RECORD)))
         except (OSError, ValueError):
             continue
     return found
@@ -135,7 +137,8 @@ def unsaved_runs(project: dict[str, Any] | None) -> list[tuple[Path, dict[str, A
     # Another local user can create directories in a shared temporary root; only the caller's own runs count.
     directories = sorted(path for kind in RUN_DIRECTORY_KINDS for path in root.glob(f"{kind}.*") if _own_directory(path))
     return [(directory, record) for directory, record in _records(directories)
-            if project is None or (record.get("project") or {}).get("uuid") == project["uuid"]]
+            if project is None or (isinstance(record.get("project"), dict)
+                                   and record["project"].get("uuid") == project["uuid"])]
 
 
 def _saved(saved_root: Path | None) -> list[tuple[Path, dict[str, Any]]]:

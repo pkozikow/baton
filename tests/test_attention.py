@@ -69,7 +69,7 @@ class AttentionTest(unittest.TestCase):
         first = self.sample()
         self.assertTrue(first["human"])
         self.assertEqual(len(first["attention"]), 2)
-        self.assertEqual(self.board.unanswered(time.monotonic() + 1)[0]["body"], "Review this decision")
+        self.assertEqual(self.board.agents(question_limit=1)["questions"][0]["body"], "Review this decision")
 
         expected = self.board.read(tail=0)["sequence"]
         with attention.BOARD_LOCK:
@@ -182,3 +182,14 @@ class AttentionTest(unittest.TestCase):
         result = self.sample()
         self.assertIn(f"Rebase needed · alpha/{child}", result["attention"])
         self.assertEqual(result["reviews"][-1]["status"], "unknown")
+
+    def test_partial_history_never_reports_superseded_failure_or_drift(self):
+        self.review("older", status="failed")
+        self.review("recent", project=None)
+        with patch.object(attention, "_RUN_SCAN_LIMIT", 1):
+            for _ in range(2):
+                sample = self.sample()
+                self.assertFalse(sample["attention"])
+                self.assertEqual(sample["reviews"][0]["status"], "unknown")
+        self.assertEqual(self.sample()["reviews"][0]["status"], "same committed snapshot")
+        self.assertTrue(self.sample({**self.project, "blackboard": {"generation": []}})["unknown"])

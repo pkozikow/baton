@@ -101,7 +101,7 @@ def _graphql(target: dict[str, Any], query: str, deadline: float, **variables: s
     rate_limited = (
         isinstance(errors, list) and any(isinstance(error, dict) and error.get("type") == "RATE_LIMITED"
                                          for error in errors)
-        or code != 0 and "rate limit exceeded" in str(response.get("message", "")).lower()
+        or code != 0 and "rate limit" in str(response.get("message", "")).lower()
     )
     if rate_limited:
         raise Unavailable("GitHub PR lookup rate limited", rate_limited=True)
@@ -255,9 +255,8 @@ class Tracker:
 
     def __init__(self) -> None:
         self._pull: Pull | None = None
-        self._empty = False
+        self._previous_ids: set[str] | None = None
         self._fields: dict[str, Any] = {}
-        self._degraded = False
 
     def sample(self, target: dict[str, Any], deadline: float) -> dict[str, Any]:
         changes: dict[str, list[Any]] = {}
@@ -281,10 +280,7 @@ class Tracker:
             "suggestion": suggestion,
             "rate_limited": rate_limited,
             "stale": bool(self._fields) and degraded,
-            "degraded": degraded and not self._degraded,
-            "recovered": self._degraded and not degraded,
         }
-        self._degraded = degraded
         return result
 
     def _select(self, pulls: list[Pull], open_pulls: list[Pull], complete: bool,
@@ -304,6 +300,8 @@ class Tracker:
             return known
         if self._pull:
             raise Unavailable("Previously observed PR missing from discovery")
+        if target["base"] is None:
+            raise Unavailable("Expected PR base unavailable")
         if not complete or open_pulls:
             raise Unavailable("PR selection could not be verified")
         terminal = [p for p in pulls if p.state != "OPEN" and p.head == target["tip"]]
@@ -333,7 +331,7 @@ class Tracker:
         open_pulls = [p for p in pulls if p.state == "OPEN"]
         chosen = self._select(pulls, open_pulls, complete, target, warnings)
         if chosen is None:
-            self._empty = True
+            self._previous_ids = {p.id for p in pulls}
             return {}, None
 
         data = _graphql(target, DETAIL, deadline, id=chosen.id)
@@ -350,9 +348,9 @@ class Tracker:
         fields = _details(node, chosen.head, warnings)
         fields.update(number=chosen.number, url=f"https://github.com/{repository}/pull/{chosen.number}",
                       state=chosen.state, head=chosen.head, base=chosen.base)
-        changes = self._compare(fields, new_pr=new_pr, reset_checks=reset_checks)
+        changes = self._compare(fields, new_pr=new_pr, reset_checks=reset_checks, pull_id=chosen.id)
         self._pull = chosen
-        self._empty = False
+        self._previous_ids = None
         suggestion = None
         if (complete and not open_pulls and not retargeted and chosen.state == "MERGED"
                 and chosen.head == target["tip"] and chosen.base == target["base"] and target["member"]):
@@ -360,10 +358,11 @@ class Tracker:
                                      "--selector", target["project"], "--dry-run"])
         return changes, suggestion
 
-    def _compare(self, fields: dict[str, Any], *, new_pr: bool, reset_checks: bool) -> dict[str, list[Any]]:
+    def _compare(self, fields: dict[str, Any], *, new_pr: bool, reset_checks: bool, pull_id: str) -> dict[str, list[Any]]:
         changes: dict[str, list[Any]] = {}
         if new_pr:
-            if self._empty or (self._pull is not None and fields["state"] == "OPEN"):
+            if ((self._previous_ids is not None and pull_id not in self._previous_ids)
+                    or (self._pull is not None and fields["state"] == "OPEN")):
                 changes["state"] = [None, fields["state"]]
             self._fields = fields
             return changes

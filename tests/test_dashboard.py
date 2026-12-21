@@ -120,3 +120,7 @@ class DashboardTest(unittest.TestCase):
         self.assertTrue(all(f"/project/{self.uuid}" in page for page in pages))
         self.assertEqual(len(calls), 1)
         self.assertGreater(calls[0], 4)
+
+    def test_out_of_range_local_time(self):
+        raw = "0001-01-01T00:00:00+01:00"
+        self.assertEqual(views.observed_time(raw), raw)

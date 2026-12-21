@@ -17,7 +17,6 @@ from blackboard import BlackboardError
 from ..artifacts import open_artifact, read_artifact, unsafe_artifact_path
 from ..blackboard_sqlite import SQLiteBlackboard, unanswered_questions
 from ..errors import ProjectError
-from ..gitutil import worktree_on_branch
 from ..manifest import entries
 from ..review_records import (RECORD, RECORD_LIMIT, RUN_DIRECTORY_KINDS, coverage, effective_status,
                               temporary_root, validate_record)
@@ -29,7 +28,6 @@ BOARD_LOCK = threading.Lock()
 _CACHE_LOCK = threading.Lock()
 _BOARD_CACHE: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {}
 _CACHE_LIMIT = 20
-_RUN_OFFSETS: dict[tuple[Path, bool], int] = {}
 _BOARD_ROW_LIMIT = 200
 _FILE_SCAN_LIMIT = 4096
 _RUN_SCAN_LIMIT = 256
@@ -56,7 +54,7 @@ def _git(path: Path, deadline: float, *args: str) -> tuple[int, str]:
     return _call(["env", "GIT_NO_LAZY_FETCH=1", "git", *args], path, deadline)
 
 
-def _base_status(repo: dict[str, Any], deadline: float) -> dict[str, dict[str, Any]]:
+def _base_status(repo: dict[str, Any], deadline: float, *, check_ancestry: bool = True) -> dict[str, dict[str, Any]]:
     def read(path: Path) -> bytes:
         if time.monotonic() >= deadline:
             raise TimeoutError("Stack comparison budget expired.")
@@ -70,35 +68,36 @@ def _base_status(repo: dict[str, Any], deadline: float) -> dict[str, dict[str, A
     def ancestor(path: Path, base: str, head: str) -> int:
         return _git(path, deadline, "merge-base", "--is-ancestor", base, head)[0]
 
-    return comparison_bases(repo, read=read, ancestor=ancestor)[0]
+    return comparison_bases(repo, read=read, ancestor=ancestor if check_ancestry else None)[0]
 
 
 def _head(repo: dict[str, Any], entry: dict[str, Any], deadline: float) -> str | None:
     path = Path(entry["path"])
 
-    def read_git(directory: Path, *args: str) -> str:
-        code, output = _git(directory, deadline, *args)
-        if code:
-            raise ProjectError("Cannot verify registered worktree.")
-        return output
-
     try:
-        common = Path(repo["common_dir"])
-        if not path.is_absolute() or unsafe_artifact_path(path) or not worktree_on_branch(
-                path, common, entry["branch"], read_git=read_git):
+        if not path.is_absolute() or unsafe_artifact_path(path):
             return None
-        sha = read_git(path, "rev-parse", "--verify", "HEAD^{commit}")
+        code, output = _git(path, deadline, "rev-parse", "--path-format=absolute", "--git-common-dir",
+                            "--show-toplevel", "HEAD", "--symbolic-full-name", "HEAD")
+        if code:
+            return None
+        common, root, sha, ref = output.splitlines()
+        if (Path(common).resolve() != Path(repo["common_dir"]) or Path(root).resolve() != path.resolve()
+                or ref != f"refs/heads/{entry['branch']}"):
+            return None
         return sha if _OID.fullmatch(sha) else None
-    except (ProjectError, OSError, ValueError):
+    except (OSError, ValueError):
         return None
 
 
-def branch_status(repo: dict[str, Any], deadline: float) -> dict[str, tuple[str | None, str | None]]:
+def branch_status(repo: dict[str, Any], deadline: float, only: str | None = None) -> dict[str, tuple[str | None, str | None]]:
     """Expected PR base and verified local tip for each live branch."""
-    bases = _base_status(repo, deadline)
+    bases = _base_status(repo, deadline, check_ancestry=False)
     branches = {}
     for entry in entries(repo):
         branch = entry["branch"]
+        if only is not None and only != branch:
+            continue
         base = bases[branch]
         branches[branch] = base["pr_base"] if base["base_reliable"] else None, _head(repo, entry, deadline)
     return branches
@@ -119,7 +118,7 @@ def _board_evidence(board: SQLiteBlackboard, deadline: float) -> dict[str, Any]:
         try:
             counts, tasks, partial = task_observation(connection, _BOARD_ROW_LIMIT)
         except (sqlite3.DataError, sqlite3.OperationalError, RecursionError):
-            counts, tasks, partial = {}, [], True
+            counts, tasks, partial = None, [], True
         try:
             last = connection.execute(
                 "SELECT time FROM events WHERE actor != 'framework' ORDER BY seq DESC LIMIT 1").fetchone()
@@ -150,7 +149,7 @@ def _board_evidence(board: SQLiteBlackboard, deadline: float) -> dict[str, Any]:
 
 def _board(manager: Any, project: dict[str, Any], deadline: float, result: dict[str, Any]) -> None:
     info = project.get("blackboard")
-    if not info:
+    if not isinstance(info, dict) or not isinstance(info.get("generation"), str):
         result["unknown"].append(f"Board unavailable · {result['observed_at']}")
         return
     uuid = project["uuid"]
@@ -216,15 +215,19 @@ def _read_run(directory: int, name: str, owner: int) -> dict[str, Any]:
         if len(data) > RECORD_LIMIT:
             raise ValueError("Review record exceeds the read limit.")
         record = validate_record(json.loads(data), Path(name) / RECORD)
-        details = {key: record.get(key)
-                   for key in ("id", "repository", "branch", "kind", "focus", "status", "started", "finished",
-                               "base_ref", "head_sha", "merge_base", "pid_start", "plan")}
-        if any(value is not None and (not isinstance(value, str) or len(value) > 4096) for value in details.values()):
-            raise ValueError("Malformed review metadata.")
-        return {**details, "uuid": _project_uuid(record), "pid": record.get("pid") if type(record.get("pid")) is int else None,
-                "coverage": coverage(record), "successful": any(r.get("status") == "succeeded" for r in record["reviewers"])}
+        return review_metadata(record)
     finally:
         os.close(run)
+
+
+def review_metadata(record: dict[str, Any]) -> dict[str, Any]:
+    details = {key: record.get(key)
+               for key in ("id", "repository", "branch", "kind", "focus", "status", "started", "finished",
+                           "base_ref", "head_sha", "merge_base", "pid_start", "plan")}
+    if any(value is not None and (not isinstance(value, str) or len(value) > 4096) for value in details.values()):
+        raise ValueError("Malformed review metadata.")
+    return {**details, "uuid": _project_uuid(record), "pid": record.get("pid") if type(record.get("pid")) is int else None,
+            "coverage": coverage(record), "successful": any(r.get("status") == "succeeded" for r in record["reviewers"])}
 
 
 def _run_records(root: Path, *, saved: bool, deadline: float) -> tuple[list[dict[str, Any]], bool]:
@@ -242,14 +245,11 @@ def _run_records(root: Path, *, saved: bool, deadline: float) -> tuple[list[dict
     found = []
     partial = False
     owner = os.getuid()
-    key = root, saved
-    with _CACHE_LOCK:
-        offset = _RUN_OFFSETS.pop(key, 0)
     try:
         with os.scandir(fd) as stream:
             names = []
-            for index, entry in enumerate(stream):
-                if index >= _FILE_SCAN_LIMIT or time.monotonic() >= deadline:
+            for entry in stream:
+                if len(names) >= _FILE_SCAN_LIMIT or time.monotonic() >= deadline:
                     partial = True
                     break
                 candidate = (not entry.name.startswith(".") if saved else
@@ -264,26 +264,19 @@ def _run_records(root: Path, *, saved: bool, deadline: float) -> tuple[list[dict
                 partial = True
             # Saved directory names include the run timestamp.
             names.sort(reverse=True)
-            if offset >= len(names):
-                offset = 0
-            visited = 0
-            for name in names[offset:offset + _RUN_SCAN_LIMIT]:
+            for name in names[:_RUN_SCAN_LIMIT]:
                 if time.monotonic() >= deadline:
                     partial = True
                     break
-                visited += 1
                 try:
                     record = _read_run(fd, name, owner)
                     if saved and record["id"] != name:
                         raise ValueError("Saved record ID differs from its directory.")
                     found.append(record)
+                except FileNotFoundError:
+                    partial |= saved
                 except (OSError, ValueError, RecursionError):
                     partial = True
-            if 0 < offset + visited < len(names):
-                with _CACHE_LOCK:
-                    _RUN_OFFSETS[key] = offset + visited
-                    if len(_RUN_OFFSETS) > _CACHE_LIMIT:
-                        del _RUN_OFFSETS[next(iter(_RUN_OFFSETS))]
     except OSError:
         partial = True
     finally:
@@ -378,7 +371,7 @@ def _freshness(repo: dict[str, Any], entry: dict[str, Any], base: dict[str, Any]
         current.update(run_id=run["id"], coverage=run["coverage"],
                        reviewed=recorded_head[:12] if isinstance(recorded_head, str) and _OID.fullmatch(recorded_head) else None,
                        time=recorded_start if isinstance(recorded_start, str) else None)
-    if not head or not base["base_reliable"] or base["needs_rebase"] or time.monotonic() >= deadline:
+    if partial or not head or not base["base_reliable"] or base["needs_rebase"] or time.monotonic() >= deadline:
         return current
     path = Path(entry["path"])
     code, merge_base = _git(path, deadline, "merge-base", base["base_ref"], head)
@@ -426,32 +419,37 @@ def scan(manager: Any, projects: list[dict[str, Any]], deadline: float) -> dict[
                                             deadline=min(deadline, time.monotonic() + _CHILD_TIMEOUT))
         runs = {record["id"]: record for record in temporary_by_project[uuid]}
         for record in saved:
-            if record["uuid"] == uuid:
+            if record["uuid"] in (None, uuid):
                 runs[record["id"]] = record
             else:
                 saved_partial = True
         partial = temp_partial or saved_partial
         if partial:
             result["unknown"].append(f"Review run scan incomplete · {result['observed_at']}")
-        branches = {(entry["path"], entry["branch"]) for repo in project["repos"] for entry in entries(repo)}
-        snapshots = _review_attempts(list(runs.values()), branches, deadline, result)
-        for repo in project["repos"]:
-            bases = _base_status(repo, deadline)
-            for entry in entries(repo):
-                branch = entry["branch"]
-                base = bases[branch]
-                label = f"{repo['id']}/{branch}"
-                if base["needs_rebase"]:
-                    result["attention"].append(f"Rebase needed · {label}")
-                if not base["base_reliable"]:
-                    if time.monotonic() < deadline:
-                        result["attention"].append(f"Base unavailable · {label}")
-                    result["unknown"].append(f"Base comparison unavailable · {label} · {result['observed_at']}")
-                run = snapshots.get((entry["path"], branch))
-                row = _freshness(repo, entry, base, _head(repo, entry, deadline), run, deadline, partial)
-                result["reviews"].append(row)
-                if row["status"] in ("new commits", "base or history changed"):
-                    result["follow_up"].append(f"Review snapshot · {row['status']} · {label}")
-                elif row["status"] == "unknown":
-                    result["unknown"].append(f"Review freshness unavailable · {label} · {result['observed_at']}")
+        add_reviews(project, result, list(runs.values()), deadline, partial)
     return results
+
+
+def add_reviews(project: dict[str, Any], result: dict[str, Any], runs: list[dict[str, Any]],
+                deadline: float, partial: bool) -> None:
+    branches = {(entry["path"], entry["branch"]) for repo in project["repos"] for entry in entries(repo)}
+    snapshots = {} if partial else _review_attempts(runs, branches, deadline, result)
+    for repo in project["repos"]:
+        bases = _base_status(repo, deadline)
+        for entry in entries(repo):
+            branch = entry["branch"]
+            base = bases[branch]
+            label = f"{repo['id']}/{branch}"
+            if base["needs_rebase"]:
+                result["attention"].append(f"Rebase needed · {label}")
+            if not base["base_reliable"]:
+                if time.monotonic() < deadline:
+                    result["attention"].append(f"Base unavailable · {label}")
+                result["unknown"].append(f"Base comparison unavailable · {label} · {result['observed_at']}")
+            run = snapshots.get((entry["path"], branch))
+            row = _freshness(repo, entry, base, _head(repo, entry, deadline), run, deadline, partial)
+            result["reviews"].append(row)
+            if row["status"] in ("new commits", "base or history changed"):
+                result["follow_up"].append(f"Review snapshot · {row['status']} · {label}")
+            elif row["status"] == "unknown":
+                result["unknown"].append(f"Review freshness unavailable · {label} · {result['observed_at']}")

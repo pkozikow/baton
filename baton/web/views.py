@@ -180,7 +180,7 @@ def observed_time(value: Any, *, age: bool = False) -> str:
         return ""
     try:
         instant = datetime.fromisoformat(str(value)).astimezone(UTC)
-    except ValueError:
+    except (ValueError, OverflowError, OSError):
         return e(value)
     absolute = f'{instant:%Y-%m-%d %H:%M:%S} UTC'
     label = absolute
@@ -332,7 +332,7 @@ def attention_page(manager: Any, projects: list[dict[str, Any]], evidence: dict[
         metadata = [e(f"Owner {owner_label(project)}")]
         if counts_label:
             metadata.append(e(counts_label))
-        elif local.get("board_observed_at"):
+        elif local.get("board_observed_at") and local.get("task_counts") is not None:
             metadata.append("0 tasks")
         if local.get("last_activity"):
             metadata.append("Last board activity " + observed_time(local["last_activity"], age=True) + " (advisory)")
@@ -563,14 +563,11 @@ def board_page(manager: Any, project: dict[str, Any]) -> Page:
             board = manager.board_for(project)
             snapshot = board.read(tail=BOARD_TAIL)
             tasks = Tasks(board, project).read()["tasks"]
-            agents = board.agents()["agents"]
+            activity = board.agents(question_limit=200)
+            agents = activity["agents"]
+            unanswered = activity["questions"]
     except (BlackboardError, ProjectError, sqlite3.Error, OSError, ValueError) as error:
         return Page(f"{project['name']} board", nav + f'<p class="error">Board unavailable: {e(error)}</p>')
-    try:
-        with attention.BOARD_LOCK:
-            unanswered = board.unanswered(monotonic() + 5)
-    except (BlackboardError, ProjectError, sqlite3.Error, OSError, ValueError, TimeoutError):
-        unanswered = None
     titles = {task["id"]: task["title"] for task in tasks}
     task_rows = []
     for task in tasks:
@@ -582,11 +579,12 @@ def board_page(manager: Any, project: dict[str, Any]) -> Page:
     agent_rows = [[e(agent["agent"]), e(agent["verdict"]), e(f"{agent['idle_seconds']} s"), e(agent["last_write"]["time"]),
                    e(", ".join(task["title"] for task in agent["in_progress"])),
                    e(len(agent["unanswered_questions"]))] for agent in agents]
-    questions = ([[e(question["id"]), e(question["author"]), e(question["recipient"]),
+    questions = [[e(question["id"]), e(question["author"]), e(question["recipient"]),
                    observed_time(question["created_at"]), e(titles.get(question.get("task_id"), "")),
-                   e(question.get("body"))] for question in unanswered] if unanswered is not None else [])
-    question_body = (table(("ID", "From", "To", "Asked", "Task", "Question"), questions, "No unanswered questions.")
-                     if unanswered is not None else '<p class="notice">Unknown · Unanswered questions unavailable.</p>')
+                   e(question.get("body"))] for question in unanswered]
+    question_body = table(("ID", "From", "To", "Asked", "Task", "Question"), questions, "No unanswered questions.")
+    if activity["more_questions"]:
+        question_body += '<p class="notice">Showing the first 200 unanswered questions.</p>'
     posts = []
     texts = [snapshot["overview"]["body"]]
     for entry in reversed(snapshot["entries"]):
@@ -629,7 +627,8 @@ def reviews_page(manager: Any, project: dict[str, Any]) -> Page:
     github_base = artifact_github_base(project, directory) if saved else None
     records = {record["id"]: record for _path, record in saved}
     rows = []
-    for row in reversed(run_rows(saved, unsaved_runs(project))):
+    unsaved = unsaved_runs(project)
+    for row in reversed(run_rows(saved, unsaved)):
         kind = str(row["kind"]) + (f"/{row['focus']}" if row["focus"] else "")
         is_saved = row["saved"]
         rows.append([f'<code id="review-{e(row["id"])}">{e(row["id"])}</code>', e(kind), e(row["started"]), e(row["coverage"]), e(row["status"]),
@@ -638,7 +637,14 @@ def reviews_page(manager: Any, project: dict[str, Any]) -> Page:
                      if is_saved and directory else ""])
     summary = ""
     if not project.get("_archived") and project.get("state") == "active" and project.get("slot") in SLOT_NAMES:
-        review_data = attention.scan(manager, [project], monotonic() + 5).get(project["uuid"], {})
+        review_data = attention._empty_summary(datetime.now(UTC).isoformat())
+        unique = {record["id"]: record for _, record in [*unsaved, *saved]}
+        try:
+            runs = [attention.review_metadata(record) for record in unique.values()]
+        except ValueError:
+            runs = []
+        matching = [r for r in runs if r["uuid"] in (None, project["uuid"])]
+        attention.add_reviews(project, review_data, matching, monotonic() + 5, len(matching) != len(unique))
         reviews = "".join(f"<li>{review_snapshot(project['uuid'], review)}</li>" for review in review_data.get("reviews", []))
         summary = ('<h2>Committed review snapshots</h2>' + (f"<ul>{reviews}</ul>" if reviews else
                    '<p class="muted">No branch snapshot available.</p>'))

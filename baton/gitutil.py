@@ -94,11 +94,10 @@ def inside(path: Path, root: Path) -> bool:
     return path == root or root in path.parents
 
 
-def worktree_on_branch(path: Path, common: Path, name: str, *, read_git: Callable[..., str] = git) -> bool:
+def worktree_on_branch(path: Path, common: Path, name: str) -> bool:
     """Whether path is the root of a worktree of that repository, checked out on that branch."""
-    return (not path.is_symlink() and path.is_dir() and common_dir(path, read_git=read_git) == common
-            and Path(read_git(path, "rev-parse", "--show-toplevel")).resolve() == path.resolve()
-            and read_git(path, "branch", "--show-current") == name)
+    return (not path.is_symlink() and path.is_dir() and common_dir(path) == common
+            and Path(git(path, "rev-parse", "--show-toplevel")).resolve() == path.resolve() and branch(path) == name)
 
 
 def require_agent_write_path(path: Path) -> None:
