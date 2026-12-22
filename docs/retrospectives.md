@@ -5,6 +5,8 @@ with the bundled `baton-retro` skill. When the owner's provider has no native fo
 (agy, Cursor), it starts a fresh session instead. The fresh prompt says that no owner
 history is available. Active interactive sessions also inspect the live board and
 worktree notes, whether fresh or forked. Archived projects use saved evidence.
+[OpenCode](configuration.md#opencode) forks active sessions and starts fresh in
+the artifact directory for archived retrospectives.
 Baton infers the active project from a registered branch. Pass `--selector` to
 choose another project or an archive.
 

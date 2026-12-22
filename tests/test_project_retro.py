@@ -81,6 +81,21 @@ class ProjectRetroTest(unittest.TestCase):
         for value in ("inherited", "Git history", "fork of the project's owner session"):
             self.assertNotIn(value, preamble)
 
+    def test_opencode_retro_forks_only_in_active_coordinator(self) -> None:
+        self.start_project()
+        self.claim(provider="opencode", session_id=fixtures.OPENCODE_SESSION_ID)
+        log = self.fake_agents()
+        self.cli("retro", "--selector", "example")
+        lookup, active = map(json.loads, log.read_text().splitlines())
+        self.assertEqual(lookup["args"][:2], ["api", "session.get"])
+        self.assertEqual(active["args"][:-1], ["mini", "--session", fixtures.OPENCODE_SESSION_ID, "--fork", "--prompt"])
+        self.assertIn("retrospective fork", active["args"][-1])
+        self.cli("cleanup", "example")
+        self.cli("retro", "--selector", "example")
+        archived = json.loads(log.read_text().splitlines()[-1])
+        self.assertEqual(archived["args"][:-1], [archived["cwd"], "--prompt"])
+        self.assertIn("no owner history", archived["args"][-1])
+
     def test_agy_retro_starts_fresh_session_without_owner_history(self) -> None:
         self.check_fresh_retro("agy")
 

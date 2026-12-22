@@ -203,7 +203,7 @@ class SessionsMixin(ManagerCore):
             "You are a retrospective fork of the project's owner session, not the owner. "
             if forked else
             "You are a fresh retrospective session for this project, not the owner. The owner's provider cannot "
-            "fork its session, so you have no owner history. "
+            "fork its session here, so you have no owner history. "
         )
         return (
             "Use $baton-retro to conduct the retrospective now. " + session +
@@ -232,13 +232,15 @@ class SessionsMixin(ManagerCore):
         self.validate_retro_directory(project)
         owner = self.retro_owner(project)
         provider = PROVIDERS[owner["provider"]]
-        prompt = self.retro_prompt(project, forked=provider.supports_fork)
-        if project.get("state") != "archived":
+        archived = project.get("state") == "archived"
+        forked = provider.supports_archived_fork if archived else provider.supports_fork
+        prompt = self.retro_prompt(project, forked=forked)
+        if not archived:
             return self.launch_owner(self.selector_for(project), "fork", prompt=prompt)
         directory = self.artifact_directory(project)
         if not directory.is_dir() or directory.is_symlink():
             raise ProjectError(f"Archived artifact directory is unavailable or unsafe: {directory}")
-        command = (provider.fork(owner["session_id"], directory, prompt) if provider.supports_fork
+        command = (provider.fork(owner["session_id"], directory, prompt) if forked
                    else provider.start(directory, prompt))
         return subprocess.run(command, cwd=directory, env=scrubbed_environment()).returncode
 
@@ -369,7 +371,7 @@ class SessionsMixin(ManagerCore):
         directory = self.artifact_directory(project)
         session = (
             "You are an exploratory fork with inherited owner history, not the owner. " if forked else
-            "You are a fresh exploratory session, not the owner. The owner's provider cannot fork, "
+            "You are a fresh exploratory session, not the owner. The owner's provider cannot fork here, "
             "so you have no owner history; rely on saved artifacts. "
         )
         return (
@@ -425,8 +427,8 @@ class SessionsMixin(ManagerCore):
             owner = self.retro_owner(project, context="exploratory session")
             source = self.archived_fork_source(project)
             provider = get_provider(owner["provider"])
-            prompt = prompt or self.archived_fork_prompt(project, forked=provider.supports_fork)
-            command = (provider.fork(owner["session_id"], source, prompt) if provider.supports_fork
+            prompt = prompt or self.archived_fork_prompt(project, forked=provider.supports_archived_fork)
+            command = (provider.fork(owner["session_id"], source, prompt) if provider.supports_archived_fork
                        else provider.start(source, prompt))
             return subprocess.run(command, cwd=source, env=scrubbed_environment()).returncode
         self.require_unpaused(project)
@@ -463,6 +465,8 @@ class SessionsMixin(ManagerCore):
                     "unless the user explicitly authorizes changes. Read the project's project.json and agent "
                     "instructions before any authorized work. Wait for the user's questions."
                 )
+            if provider.fork_requires_same_directory:
+                provider.verify_resume(session_id, coordinator)
             command = (provider.fork(session_id, coordinator, prompt) if provider.supports_fork
                        else provider.start(coordinator, prompt))
         return subprocess.run(command, cwd=coordinator, env=scrubbed_environment(

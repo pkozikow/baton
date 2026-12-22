@@ -326,7 +326,9 @@ or full UUID. `claim`, `resume` and implicit branch inference remain active-only
 A closed-project fork uses the first repository's recorded source checkout. A missing/replaced
 source or absent owner fails clearly; Baton does not create a worktree, switch
 branches, reopen the project, or fall back to its old coordinator slot. The source
-checkout may have changed since closure: use saved artifacts and inherited owner
+checkout may have changed since closure. [OpenCode](configuration.md#opencode)
+starts fresh here because its forks keep the original coordinator location.
+Use saved artifacts and any inherited owner
 history as historical evidence. The fork prompt includes the frozen identity and
 artifact paths, and grants no ownership or authority to direct workers. Native
 provider/session failures propagate without resuming the owner as a substitute.
