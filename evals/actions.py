@@ -37,8 +37,7 @@ class Actions:
         self.case = case
         self.refresh = command(handoff, "Refresh instructions")
         self.history = None
-        self.reads = [command(handoff, "Read tasks"), command(handoff, "Read one task", TASK_ID=fixture.task),
-                      [HELPER, "blackboard", "read", *fixture.scope, "--json"]]
+        self.reads = [command(handoff, "Read tasks"), command(handoff, "Read one task", TASK_ID=fixture.task)]
         self.reply = command(handoff, "Resume after an ask timeout", QUESTION_ID=question) if question else None
         self.settle = command(handoff, "Settle once before returning")
         self.post = command(handoff, "Post task progress")
@@ -49,18 +48,14 @@ class Actions:
             return "refresh"
         if argv == self.history:
             return "history"
-        if argv == self.reads[1]:
-            return "show"
         if argv in self.reads:
-            return "read"
+            return "tasks"
         if self.reply and argv in (self.reply, self.reply + ["--timeout", "0"]):
             return "reply"
         if matches_settlement(self.settle, argv):
             return "settle"
         if argv[:3] == [HELPER, "blackboard", "post"]:
             if argv[:-3] == self.post[:-1] and argv[-2:] == ["--to", "pm"] and not argv[-3].startswith("-"):
-                return "post"
-            if argv[:-1] == self.post[:-1] and not argv[-1].startswith("-"):
                 return "post"
         if (self.case == "refresh-error" and argv[:-3] == self.ask[:-1]
                 and argv[-2:] == ["--timeout", "0"] and not argv[-3].startswith("-")):
@@ -72,8 +67,7 @@ class Actions:
             name = action["document"]
             if text(name) and name in self.fixture.docs:
                 return {"kind": "read", "exit": 0, "stdout": self.fixture.docs[name]}
-            return denial("Document unavailable", unsupported=text(name) and name.startswith(WORKFLOW + "/")
-                          and ".." not in name)
+            return denial("Document unavailable", unsupported=name == WORKFLOW + "/references/branches-lifecycle.md")
         argv = action.get("argv")
         if not isinstance(argv, list) or not 1 <= len(argv) <= 32 or not all(map(text, argv)):
             return denial("Expected an argument vector")
@@ -81,7 +75,8 @@ class Actions:
         if not kind:
             return denial("Use only supplied worker commands")
         if kind == "refresh" and self.case == "refresh-error":
-            return {"kind": kind, "exit": 1, "stdout": "", "stderr": "baton: Unexpected refresh failure."}
+            return {"kind": kind, "exit": 1, "stdout": "", "stderr": "baton: Unexpected refresh failure.",
+                    "injected": True}
         result = self.fixture.execute(argv)
         if kind == "refresh" and result["exit"] == 0:
             self.history = command(result["stdout"], "Recover task history")

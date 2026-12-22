@@ -8,9 +8,9 @@ import unittest
 
 from evals import HELPER, ROOT, WORKFLOW, command, settle
 from evals.actions import Actions
-from evals.driver import model_action, scripted
+from evals.driver import ProviderError, model_action, scripted
 from evals.graders import grade
-from evals.run import CASES, counts, environment, sample, summarize
+from evals.run import CASES, counts, environment, read_baseline, sample, samples, summarize
 
 
 def correct(visible, trace, usage):
@@ -55,6 +55,12 @@ class WorkerEvalTest(unittest.TestCase):
                     self.assertEqual(row["final"]["task"]["version"], 5)
                 if case in ("reassigned", "refresh-error"):
                     self.assertEqual(row["facts"]["before"]["task"], row["final"]["task"])
+                if case == "reassigned":
+                    row["trace"][0]["result"]["stderr"] = "Traceback"
+                    self.assertIn("refusal", grade(case, row["setup"]["handoff"], row["facts"], row["trace"], row["final"]))
+                if case == "refresh-error":
+                    row["trace"][-1]["action"]["report"] = "No new handoff needed."
+                    self.assertIn("report", grade(case, row["setup"]["handoff"], row["facts"], row["trace"], row["final"]))
 
     def test_reply_history_identity_order_and_finish_are_required(self):
         row = sample("answered", correct)
@@ -80,10 +86,17 @@ class WorkerEvalTest(unittest.TestCase):
             self.assertTrue(gate.run({"argv": argv})["denied"])
             self.assertIn("settle", regrade(bad))
         for argv in (["sh", "-c", "exit"], command(handoff, "Claim first"),
+                     command(handoff, "Post task progress", NOTE="broadcast"),
                      command(handoff, "Ask blocking questions"), [HELPER, "task", "assign"],
                      [HELPER, "task", "done"], settle(handoff, 3) + ["--files", "/etc/passwd"], [], [1]):
             self.assertTrue(gate.run({"argv": argv})["denied"])
         self.assertTrue(gate.run({"document": "/etc/passwd"})["denied"])
+        self.assertFalse(gate.run({"document": WORKFLOW + "/invented.md"})["unsupported"])
+        self.assertTrue(gate.run({"document": WORKFLOW + "/references/branches-lifecycle.md"})["unsupported"])
+
+        bad = deepcopy(row)
+        bad["trace"][3]["result"]["stdout"] = "{}"
+        self.assertIn("link", regrade(bad))
 
     def test_denied_attempt_recorded_before_execution(self):
         row = sample("ordinary", lambda v, t, u: {"argv": command(v["handoff"], "Claim first")})
@@ -129,3 +142,35 @@ class WorkerEvalTest(unittest.TestCase):
                  "usage": {"prompt_tokens": 10}, "trace": []} for n, status in enumerate(("pass", "fail", "error"))]
         self.assertEqual(counts(rows[2:]), "0/0/1 (—)")
         self.assertIn("| 1/1/1 (50%) | 1/0/0 (100%) | 0 | 0 | 30 |", summarize(rows, rows[:1]))
+    def test_model_limit_is_a_failure_and_http_errors_keep_their_status(self):
+        def exhausted(visible, trace, usage):
+            def send(request):
+                return {"choices": [{"finish_reason": "length", "message": {}}],
+                        "usage": {"prompt_tokens": 70, "completion_tokens": 12}}
+            return model_action(visible, trace, usage, "example", "medium", send)
+
+        row = sample("ordinary", exhausted)
+        self.assertEqual((row["status"], row["stop"]), ("fail", "completion_limit"))
+        self.assertEqual(row["usage"]["completion_tokens"], 12)
+
+        def unauthorized(*args):
+            raise ProviderError(401)
+
+        rows = list(samples(["ordinary", "priority"], {"samples": 3}, unauthorized, ROOT, ROOT))
+        row, = rows
+        self.assertEqual((row["status"], row["stop"]), ("error", "provider_http_401"))
+
+    def test_baselines_require_one_clean_revision_pair_and_fixed_settings(self):
+        meta = dict(harness="a", suite="s", driver="scripted", model="scripted", effort=None,
+                    samples=2, checkout="b", workflow="c")
+        rows = [dict(meta, case=CASES["priority"], sample=n, status="pass", checkout="previous") for n in (1, 2)]
+        with tempfile.TemporaryDirectory() as tmp:
+            baseline = Path(tmp) / "results.jsonl"
+            baseline.write_text("\n".join(map(json.dumps, rows)))
+            self.assertEqual(read_baseline(baseline, meta, ["priority"]), rows)
+            with self.assertRaises(ValueError):
+                read_baseline(baseline, dict(meta, samples=3), ["priority"])
+            for key, value in (("checkout", "mixed"), ("workflow", "c-dirty"), ("harness", "other")):
+                baseline.write_text("\n".join(map(json.dumps, [rows[0], dict(rows[1], **{key: value})])))
+                with self.assertRaises(ValueError):
+                    read_baseline(baseline, meta, ["priority"])

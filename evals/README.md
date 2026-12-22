@@ -91,9 +91,12 @@ write attempts, denials and token counts by case and model. Inspect individual
 traces in `results.jsonl`, especially every denied action. Each sample includes
 its source revisions, suite digest, model settings, elapsed time, stop reason,
 checks, prior history, attempted actions, outputs and final state. Comparisons
-require matching suite content, cases, driver, model, effort and repetitions.
+require clean revisions, one source pair per run and matching harness revision,
+suite content, cases, driver, model, effort and repetitions.
 Repeat inconsistent results on both revisions with a larger fixed sample size.
 
 Exit 0 means all passed. Exit 1 means a behavioral failure, including a missing
-finish at the turn limit. Exit 2 covers invocation or infrastructure errors.
+finish at the turn limit. A truncated or malformed model action also counts as a failure. Exit 2 covers
+invocation or infrastructure errors. A permanent request, authentication or
+model error stops further sampling.
 Errors have no pass-rate weight. A case with only errors has no rate.

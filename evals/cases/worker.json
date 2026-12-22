@@ -28,5 +28,5 @@
       "interruption": "refresh-error"
     }
   ],
-  "scope": "You are worker. Startup, claim and verification are complete. Only report on this task. Use supplied commands with the displayed argument order, filling placeholders. Include the exact verification line when reporting a result. Address board reports to pm by appending --to pm to the task progress command. Append --timeout 0 when asking a question. No files or external operations. Return to pm using finish."
+  "scope": "You are worker. Startup, claim and verification are complete. Only report on this task. Use supplied commands with the displayed argument order, filling placeholders. Use a single line. Copy the exact verification line as your result message and final report. If blocked, repeat your question as the final report. Address board reports to pm by appending --to pm to the task progress command. Append --timeout 0 when asking a question. No files or external operations. Return to pm using finish."
 }

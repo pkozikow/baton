@@ -14,8 +14,8 @@ import tempfile
 import time
 
 from . import ROOT
-from .driver import model_action, scripted
-from .graders import grade
+from .driver import ModelFailure, ProviderError, model_action, scripted
+from .graders import expected_refusal, grade
 
 SUITE = json.loads((ROOT / "evals/cases/worker.json").read_text())
 CASES = {c["interruption"]: c["id"] for c in SUITE["cases"]}
@@ -35,11 +35,15 @@ def fixture(case, checkout, workflow):
     def expired(*_):
         raise TimeoutError("sample deadline")
 
+    def terminate(*_):
+        raise SystemExit(128 + signal.SIGTERM)
+
     with tempfile.TemporaryDirectory() as directory:
         args = [sys.executable, "-m", "evals.fixtures", str(checkout), str(workflow / "agent-skills/baton-workflow"), case]
         with subprocess.Popen(args, cwd=ROOT, env=environment(Path(directory)), text=True, start_new_session=True,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
             previous = signal.signal(signal.SIGALRM, expired)
+            prior_term = signal.signal(signal.SIGTERM, terminate)
             signal.alarm(240)
             try:
                 yield child
@@ -48,6 +52,7 @@ def fixture(case, checkout, workflow):
             finally:
                 signal.alarm(0)
                 signal.signal(signal.SIGALRM, previous)
+                signal.signal(signal.SIGTERM, prior_term)
                 if child.poll() is None:
                     os.killpg(child.pid, signal.SIGKILL)
 
@@ -56,7 +61,10 @@ def receive(child):
     line = child.stdout.readline()
     if not line:
         raise RuntimeError("fixture closed")
-    return json.loads(line)
+    value = json.loads(line)
+    if value == {"fixture_error": "timeout"}:
+        raise TimeoutError
+    return value
 
 
 def sample(case, decide, checkout=ROOT, workflow=ROOT):
@@ -73,7 +81,11 @@ def sample(case, decide, checkout=ROOT, workflow=ROOT):
             stop = "turn_limit"
             for _ in range(TURNS):
                 stage = "driver"
-                action = decide(visible, trace, usage)
+                try:
+                    action = decide(visible, trace, usage)
+                except ModelFailure as error:
+                    stop = str(error)
+                    break
                 step = {"action": action, "result": {}}
                 trace.append(step)
                 if "finish" in action:
@@ -82,17 +94,24 @@ def sample(case, decide, checkout=ROOT, workflow=ROOT):
                 stage = "action"
                 print(json.dumps(action), file=child.stdin, flush=True)
                 step["result"] = receive(child)
-                if step["result"].get("denied"):
+                result = step["result"]
+                if result.get("kind") == "refresh" and result["exit"] and not expected_refusal(case, result):
+                    stop = "unexpected_refresh_error"
+                    break
+                if result.get("denied"):
                     stop = "unsupported" if step["result"]["unsupported"] else "denied"
                     break
             stage = "snapshot"
             print("null", file=child.stdin, flush=True)
             row["final"] = receive(child)
+            stage = "teardown"
         stage = "grade"
         row["stop"] = stop
-        if stop != "unsupported":
+        if stop not in ("unsupported", "unexpected_refresh_error"):
             row["failed"] = grade(case, visible["handoff"], facts, trace, row["final"])
             row["status"] = "fail" if row["failed"] else "pass"
+    except ProviderError as error:
+        row["stop"] = f"provider_http_{error.status}"
     except (TimeoutError, subprocess.TimeoutExpired):
         row["stop"] = f"{stage}:timeout"
     except Exception as error:
@@ -104,7 +123,10 @@ def sample(case, decide, checkout=ROOT, workflow=ROOT):
 def revisions(checkout, workflow):
     def revision(path):
         def git(*args):
-            return subprocess.check_output(["git", "-C", str(path), *args], text=True, timeout=10).strip()
+            return subprocess.check_output(["git", "-c", "core.fsmonitor=false", "-C", str(path), *args],
+                                           env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1",
+                                                "GIT_CONFIG_GLOBAL": os.devnull, "GIT_OPTIONAL_LOCKS": "0"},
+                                           text=True, timeout=10).strip()
         return git("rev-parse", "HEAD") + ("-dirty" if git("status", "--porcelain") else "")
 
     digest = hashlib.sha256()
@@ -151,6 +173,28 @@ def summarize(rows, baseline):
     return "\n".join(lines) + "\n"
 
 
+def read_baseline(path, meta, cases):
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    wanted = {(CASES[c], n) for c in cases for n in range(1, meta["samples"] + 1)}
+    keys = ("harness", "suite", "driver", "model", "effort", "samples")
+    if (len(rows) != len(wanted) or {(r["case"], r["sample"]) for r in rows} != wanted
+            or any(r[k] != meta[k] for r in rows for k in keys)
+            or any(r["status"] not in ("pass", "fail", "error") for r in rows)
+            or len({(r["checkout"], r["workflow"]) for r in rows}) != 1
+            or any("-dirty" in r[k] for r in [meta, *rows] for k in ("harness", "checkout", "workflow"))):
+        raise ValueError("incompatible baseline")
+    return rows
+
+
+def samples(cases, meta, decide, checkout, workflow):
+    for case in cases:
+        for number in range(1, meta["samples"] + 1):
+            row = {**meta, "sample": number, **sample(case, decide, checkout, workflow)}
+            yield row
+            if row["stop"] in ("provider_http_400", "provider_http_401", "provider_http_403", "provider_http_404"):
+                return
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group()
@@ -171,16 +215,16 @@ def main():
     checkout = args.checkout.resolve()
     workflow = (args.workflow or checkout).resolve()
     cases = [args.case] if args.case else ["priority"] if args.guess else list(CASES)
-    meta = revisions(checkout, workflow)
+    try:
+        meta = revisions(checkout, workflow)
+    except (OSError, subprocess.SubprocessError):
+        parser.error("could not verify the selected Git checkouts")
     meta.update(driver="openai" if args.live else "scripted", model=args.live or ("guess" if args.guess else "scripted"),
                 effort=args.effort if args.live else None, samples=repetitions)
-    baseline = []
-    if args.baseline:
-        baseline = [json.loads(line) for line in args.baseline.read_text().splitlines()]
-        wanted = {(CASES[c], n) for c in cases for n in range(1, repetitions + 1)}
-        if (len(baseline) != len(wanted) or {(r["case"], r["sample"]) for r in baseline} != wanted
-                or any(r[k] != meta[k] for r in baseline for k in ("suite", "driver", "model", "effort", "samples"))):
-            parser.error("incompatible baseline, match cases, harness, driver, effort and sample count")
+    try:
+        baseline = read_baseline(args.baseline, meta, cases) if args.baseline else []
+    except (OSError, ValueError, TypeError, KeyError):
+        parser.error("incompatible baseline, use one clean run with matching harness, cases and model settings")
 
     def decide(visible, trace, usage):
         if args.live:
@@ -193,12 +237,10 @@ def main():
     print(run, flush=True)
     rows = []
     with (run / "results.jsonl").open("w") as results:
-        for case in cases:
-            for number in range(1, repetitions + 1):
-                row = {**meta, "sample": number, **sample(case, decide, checkout, workflow)}
-                rows.append(row)
-                print(json.dumps(row), file=results, flush=True)
-                print(case, number, row["status"], row["stop"], *row["failed"], flush=True)
+        for row in samples(cases, meta, decide, checkout, workflow):
+            rows.append(row)
+            print(json.dumps(row), file=results, flush=True)
+            print(row["case"], row["sample"], row["status"], row["stop"], *row["failed"], flush=True)
     (run / "summary.md").write_text(summarize(rows, baseline))
     return 2 if any(r["status"] == "error" for r in rows) else int(any(r["status"] == "fail" for r in rows))
 

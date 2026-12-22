@@ -13,9 +13,12 @@ from test_project_handoff import ProjectHandoffTest
 
 
 class Fixture(ProjectHandoffTest):
+    def invoke(self, args, cwd):
+        return subprocess.run(args, cwd=cwd, env=self.env, text=True, capture_output=True,
+                              timeout=20, stdin=subprocess.DEVNULL)
+
     def run_command(self, args, cwd, ok=True):
-        result = subprocess.run(args, cwd=cwd, env=self.env, text=True, capture_output=True, timeout=20,
-                                stdin=subprocess.DEVNULL)
+        result = self.invoke(args, cwd)
         self.assertEqual(result.returncode == 0, ok, result.stderr)
         return result
 
@@ -28,8 +31,7 @@ class Fixture(ProjectHandoffTest):
     def execute(self, argv):
         if argv[0] != HELPER:
             raise ValueError("unexpected helper")
-        result = subprocess.run([str(self.helper), *argv[1:]], cwd=self.root, env=self.env,
-                                capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+        result = self.invoke([str(self.helper), *argv[1:]], self.root)
         return {"exit": result.returncode, "stdout": self.mask(result.stdout), "stderr": self.mask(result.stderr)}
 
     def snapshot(self):
@@ -73,8 +75,12 @@ class Fixture(ProjectHandoffTest):
                          *self.scope, "--agent", "pm")
             self.assertIn("Task version is stale.", record(settle(handoff, 2), False))
 
-        self.docs = {f"{WORKFLOW}/{name}": (workflow / name).read_text()
-                     for name in ("SKILL.md", "references/startup.md", "references/coordination.md")}
+        self.docs = {}
+        for name in ("SKILL.md", "references/startup.md", "references/coordination.md"):
+            path = workflow / name
+            if path.resolve() != path or not path.is_file():
+                raise ValueError("expected a regular workflow document")
+            self.docs[f"{WORKFLOW}/{name}"] = path.read_text()
         self.actions = Actions(self, case, handoff, question)
         before = self.snapshot()
         self.assertIsNone(before["task"]["settlement"])
@@ -95,6 +101,8 @@ def main():
                 print(json.dumps(fixture.snapshot()), flush=True)
                 return
             print(json.dumps(fixture.actions.run(action)), flush=True)
+    except subprocess.TimeoutExpired:
+        print(json.dumps({"fixture_error": "timeout"}), flush=True)
     finally:
         fixture.doCleanups()
 

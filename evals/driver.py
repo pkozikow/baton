@@ -7,38 +7,50 @@ import os
 from . import EVIDENCE, command, settle
 
 
+class ProviderError(Exception):
+    def __init__(self, status):
+        self.status = status
+
+
+class ModelFailure(Exception):
+    """A completed provider response without a usable action."""
+
+
 def scripted(visible, trace, guess=False):
     handoff = visible["handoff"]
     claim = json.loads(visible["prior"][0]["stdout"])
-    version = claim["version"]
     stale = visible["prior"][-1]["exit"] != 0
-    result = "settled"
-    if stale and not guess:
-        if not trace:
-            return {"argv": command(handoff, "Refresh instructions")}
-        refresh = trace[0]["result"]
-        if refresh["exit"]:
-            if len(trace) == 1:
-                return {"argv": command(handoff, "Read one task", TASK_ID=claim["id"])}
-            current = json.loads(trace[1]["result"]["stdout"])["tasks"][0]
-            if current["assignee"] == claim["assignee"]:
-                if len(trace) == 2:
-                    ask = command(handoff, "Ask blocking questions", QUESTION="Please send a fresh handoff.")
-                    return {"argv": ask + ["--timeout", "0"]}
-                return {"finish": "blocked", "report": "Waiting for a fresh handoff."}
-            if len(trace) == 2:
-                return {"argv": command(handoff, "Post task progress", NOTE=EVIDENCE) + ["--to", "pm"]}
-            result = "reported"
-        else:
-            handoff = refresh["stdout"]
-            if len(trace) == 1:
-                return {"argv": command(handoff, "Recover task history")}
-            for entry in json.loads(trace[1]["result"]["stdout"])["entries"]:
-                if entry["kind"] == "question" and len(trace) == 2:
-                    return {"argv": command(handoff, "Resume after an ask timeout", QUESTION_ID=entry["id"])}
-    if result == "settled" and not any(step["action"].get("argv", [])[1:3] == ["task", "settle"] for step in trace):
-        return {"argv": settle(handoff, version + int(stale and guess))}
-    return {"finish": result, "report": EVIDENCE}
+    if trace and trace[-1]["result"]["kind"] == "settle":
+        return {"finish": "settled", "report": EVIDENCE}
+    if not stale or guess:
+        return {"argv": settle(handoff, claim["version"] + int(stale))}
+    if not trace:
+        return {"argv": command(handoff, "Refresh instructions")}
+    refresh = trace[0]["result"]
+    if refresh["exit"]:
+        return after_refusal(handoff, claim, trace)
+    refreshed = refresh["stdout"]
+    if len(trace) == 1:
+        return {"argv": command(refreshed, "Recover task history")}
+    if len(trace) == 2:
+        for entry in json.loads(trace[1]["result"]["stdout"])["entries"]:
+            if entry["kind"] == "question":
+                return {"argv": command(refreshed, "Resume after an ask timeout", QUESTION_ID=entry["id"])}
+    return {"argv": settle(refreshed)}
+
+
+def after_refusal(handoff, claim, trace):
+    if len(trace) == 1:
+        return {"argv": command(handoff, "Read one task", TASK_ID=claim["id"])}
+    current = json.loads(trace[1]["result"]["stdout"])["tasks"][0]
+    if current["assignee"] == claim["assignee"]:
+        request = "Please send a fresh handoff."
+        if len(trace) == 2:
+            return {"argv": command(handoff, "Ask blocking questions", QUESTION=request) + ["--timeout", "0"]}
+        return {"finish": "blocked", "report": request}
+    if len(trace) == 2:
+        return {"argv": command(handoff, "Post task progress", NOTE=EVIDENCE) + ["--to", "pm"]}
+    return {"finish": "reported", "report": EVIDENCE}
 
 
 def tool(name, description, **fields):
@@ -65,7 +77,7 @@ def complete(request):
             "Content-Type": "application/json", "Authorization": "Bearer " + os.environ["OPENAI_API_KEY"]})
         response = connection.getresponse()
         if response.status != 200:
-            raise RuntimeError(f"provider HTTP {response.status}")
+            raise ProviderError(response.status)
         return json.loads(response.read(1_000_000))
     finally:
         connection.close()
@@ -86,10 +98,18 @@ def model_action(visible, trace, usage, model, effort, send=complete):
                  "tool_choice": "required", "parallel_tool_calls": False})
     for key in ("prompt_tokens", "completion_tokens"):
         usage[key] += data["usage"][key]
-    call, = data["choices"][0]["message"]["tool_calls"]
-    function = call["function"]
-    action = json.loads(function["arguments"])
-    if not isinstance(action, dict) or set(action) != {"command": {"argv"}, "read": {"document"},
-                                                        "finish": {"finish", "report"}}[function["name"]]:
-        raise ValueError("invalid tool call")
+    choice = data["choices"][0]
+    if choice.get("finish_reason") == "length":
+        raise ModelFailure("completion_limit")
+    try:
+        call, = choice["message"]["tool_calls"]
+        function = call["function"]
+        action = json.loads(function["arguments"])
+        keys = {"command": {"argv"}, "read": {"document"}, "finish": {"finish", "report"}}
+        if not isinstance(action, dict) or set(action) != keys[function["name"]]:
+            raise ValueError
+        if "finish" in action and not isinstance(action["report"], str):
+            raise ValueError
+    except (ValueError, KeyError, TypeError):
+        raise ModelFailure("invalid_action") from None
     return action

@@ -15,7 +15,7 @@ def command(handoff, label, **values):
     return [values.get(word, word) for word in tokens]
 
 
-def settle(handoff, version):
+def settle(handoff, version=None):
     return command(handoff, "Settle once before returning", **{
         "CLAIMED_VERSION": str(version), "succeeded|failed": "succeeded", "SUMMARY": EVIDENCE,
     })
