@@ -205,14 +205,12 @@ rewriting project metadata.
 
 ## Review models
 
-Review models are independent for plans and implementations, with one setting per
-provider. The keys in each saved review-model map define that workflow's default
-reviewer set. Add an entry to enable a provider; remove it with
-`--remove-plan-review-model PROVIDER` or `--remove-implementation-review-model
-PROVIDER` to stop running that provider by default. An empty map selects no
-reviewers. If the entire map is
-absent, Baton uses its built-in defaults. Installation and `baton config init`
-initialize missing maps and preserve existing maps, including removed providers.
+Plans and implementations have independent reviewer sets. Each key in a saved
+review-model map enables one reviewer. A provider name works as a reviewer name
+without any extra configuration. An empty map selects no reviewers. If a map is
+absent, Baton uses the names in `reviewers` when defined, or its built-in defaults
+otherwise. Installation and `baton config init` initialize missing maps and preserve
+existing maps.
 
 ```sh
 baton config set --plan-review-model codex=MODEL_ID \
@@ -225,21 +223,63 @@ baton config show
 
 Removal flags are repeatable. Removing a provider that is absent is a no-op, and
 setting and removing the same provider in one command fails. Removing from a map
-that is not saved yet starts from the built-in defaults, so the removal persists.
+that is not saved yet starts from its current defaults, so the removal persists.
 
 The JSON keys are `plan_review_model` and `implementation_review_model`, each a
-provider-to-model map. `"default"` omits the model flag and lets the provider
-CLI choose. Direct model IDs are passed explicitly. The reserved values `strong`,
+reviewer-to-model map. `"default"` uses the named reviewer's model, falling back
+to the provider CLI's choice for a built-in reviewer. Direct model IDs are passed explicitly. The reserved values `strong`,
 `medium`, and `weak` resolve through that provider's `model_tiers` mapping; an
 unmapped tier fails before any review starts. Mappings are shared by the plan and
 implementation workflows, while their model selections stay independent. A tier
 also carries a [reasoning effort](#tier-reasoning-effort), which the reviewer CLI
 receives with the model.
 
+### Named reviewers
+
+To run multiple models through the same CLI in parallel, give each one a name.
+For example, this configuration runs two OpenCode models on plans and adds
+native Claude to implementation reviews.
+
+```json
+{
+  "reviewers": {
+    "gpt": {"provider": "opencode", "model": "openai/gpt-6.3-astra#high"},
+    "gemini": {"provider": "opencode", "model": "google-vertex/gemini-3.8-flash"}
+  },
+  "plan_review_model": {"gpt": "default", "gemini": "default"},
+  "implementation_review_model": {"gpt": "default", "gemini": "default", "claude": "default"}
+}
+```
+
+Use the provider's model ID or a tier from its `model_tiers`. All reviewers using
+that provider share its tier mappings, effort settings, executable and timeout.
+OpenCode accepts a variant suffix such as `#high`. A model specified for a review
+kind or focus overrides the named model. Names start with a lowercase letter and
+contain up to 48 lowercase letters, digits, underscores or hyphens. A name such as
+`claude` can redirect Claude reviews to OpenCode without changing Claude workers or
+owner sessions. Existing per-kind model overrides still apply to the new provider.
+
+On an initialized installation, explicitly add each new name to the saved maps
+where it should run. For example, to add one plan reviewer and try it alone, run
+
+```sh
+baton config set --reviewer 'gpt=opencode:openai/gpt-6.3-astra#high' --plan-review-model gpt=default
+baton review run --kind plan --reviewers gpt plan.md
+```
+
+Use `--remove-reviewer gpt` to delete the definition. Remove its references from
+saved review maps and focus overrides first or in the same command. Removing the
+last definition leaves an empty reviewer set for workflows without a saved map.
+Run records
+keep the underlying provider and record a distinct reviewer name when different.
+Each reviewer has separate output, logs and retry history.
+
+### Review overrides
+
 Model settings in environment variables do not override this policy.
-`PLAN_REVIEW_REVIEWERS` and `PEER_REVIEW_REVIEWERS` select registered providers
-for one run, independently of the saved default set; providers without a saved
-model use their CLI default. Reviewers run in registry order.
+`PLAN_REVIEW_REVIEWERS` and `PEER_REVIEW_REVIEWERS` select reviewers
+for one run independently of the saved default set. Reviewers without a saved
+selection use their named model or CLI default. Reviewers run in registry order.
 `<PROVIDER>_BIN` overrides executables.
 `PLAN_REVIEW_TIMEOUT_SECS` / `PEER_REVIEW_TIMEOUT_SECS` override the timeout for
 every reviewer, and `PLAN_REVIEW_<PROVIDER>_TIMEOUT_SECS` /
@@ -294,8 +334,8 @@ Precedence:
   run only (catalog names only, nothing saved); then project fields; then global
   fields; then built-in defaults. A project's focus list replaces the global list,
   including `[]`. An explicit focus list runs as given in either mode.
-- **Focused models**, per focus/provider pair: project pair, then global pair,
-  then the provider's normal `implementation_review_model`. Overrides never enable
+- **Focused models**, per focus/reviewer pair: project pair, then global pair,
+  then the reviewer's normal `implementation_review_model`. Overrides never enable
   reviewers or change plan or general review models. Literal model IDs, mapped
   tiers and `default` have their normal meanings, including the effort: an
   override that names a tier uses that tier's effort, and a literal model or

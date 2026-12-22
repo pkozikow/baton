@@ -652,7 +652,7 @@ def reviewer_links(directory: Path, uuid: str, record: dict[str, Any], github_ba
     relative = PurePosixPath("reviews", record["id"])
     items = [artifact_link(file_url(uuid, relative / RECORD), "record", github_base, relative / RECORD)]
     for reviewer in record["reviewers"]:
-        label = f"{reviewer.get('provider')}: {reviewer.get('status')}"
+        label = f"{reviewer.get('name', reviewer.get('provider'))}: {reviewer.get('status')}"
         outputs = []
         for key in ("review", "failed_output"):
             name = PurePosixPath(str(reviewer.get(key) or "")).name

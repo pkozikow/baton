@@ -306,8 +306,8 @@ class ReviewRunnerFixture(unittest.TestCase):
         path = self.root / f"{name}.calls"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
-    def start_opencode(self, *, status: int = 200, body: dict | None = None, disabled: bool = False
-                       ) -> tuple[list[dict], Path]:
+    def start_opencode(self, *, status: int = 200, body: dict | None = None, disabled: bool = False,
+                       barrier: threading.Barrier | None = None) -> tuple[list[dict], Path]:
         calls = []
         paths = []
         config = self.root / "opencode-config"
@@ -346,6 +346,8 @@ class ReviewRunnerFixture(unittest.TestCase):
             def do_POST(self) -> None:
                 calls.append({"path": self.path, "body": json.loads(self.rfile.read(int(self.headers["Content-Length"]))),
                               "authorization": self.headers.get("Authorization"), "preflight": paths.copy()})
+                if barrier is not None:
+                    barrier.wait(timeout=10)
                 self.send_json(status, body if body is not None else {"data": {"text": REVIEW}})
 
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -416,6 +418,34 @@ class PlanReviewGoldenTest(ReviewRunnerFixture):
         self.assertIsNone(entry["attempts"][0]["session_id"])
         self.assertEqual(calls[0]["body"]["model"], {"providerID": "openai", "id": "model", "variant": "high"})
         self.assertEqual(set(self.all_calls()), {"opencode"})
+
+    def test_named_reviewers_keep_separate_skips_and_use_provider_effort(self) -> None:
+        self.env["OPENCODE_BIN"] = str(self.root / "absent-opencode")
+        self.config.write_text(json.dumps({
+            "reviewers": {"first": {"provider": "opencode", "model": "openai/model"},
+                          "second": {"provider": "opencode", "model": "openai/m"},
+                          "native": {"provider": "claude", "model": "medium"}},
+            "model_tiers": {"claude": {"medium": "opus"}},
+            "model_tier_effort": {"claude": {"medium": "low"}},
+        }))
+        result = self.plan_review(reviewers=None)
+        entries = {entry["name"]: entry for entry in self.record(result)["reviewers"]}
+        for name in ("first", "second"):
+            self.assertEqual(entries[name]["failure"], "missing_cli")
+            self.assertIn(f"{name} (missing_cli)", result.stdout)
+        self.assertEqual(entries["native"]["attempts"][0]["reasoning"], "low")
+        self.assertIn("Coverage: 1 of 3", result.stdout)
+
+    def test_reviewers_option_selects_one_named_reviewer(self) -> None:
+        calls, _ = self.start_opencode()
+        self.config.write_text(json.dumps({
+            "reviewers": {"gpt": {"provider": "opencode", "model": "openai/model"},
+                          "second": {"provider": "opencode", "model": "openai/m"}},
+            "plan_review_model": {"gpt": "default", "second": "default"},
+        }))
+        result = self.review("--kind=plan", "--reviewers=second", str(self.plan))
+        self.assertEqual([entry["name"] for entry in self.record(result)["reviewers"]], ["second"])
+        self.assertEqual([call["body"]["model"] for call in calls], [{"providerID": "openai", "id": "m"}])
 
     def test_all_providers_files_arguments_and_stdout(self) -> None:
         # Empty CSV entries are ignored and reviewers run in registry order, not CSV order.
@@ -1170,6 +1200,27 @@ class PeerReviewGoldenTest(ReviewRunnerFixture):
     def peer_review(self, reviewers: str, *args: str, ok: bool = True) -> subprocess.CompletedProcess[str]:
         self.env["PEER_REVIEW_REVIEWERS"] = reviewers
         return self.review("--kind=implementation", *args, *(() if args else ("main",)), cwd=self.repo, ok=ok)
+
+    def test_named_reviewers_share_opencode_in_parallel_alongside_native_claude(self) -> None:
+        self.commit()
+        calls, _ = self.start_opencode(barrier=threading.Barrier(2))
+        self.config.write_text(json.dumps({
+            "reviewers": {"gpt": {"provider": "opencode", "model": "openai/model#high"},
+                          "second": {"provider": "opencode", "model": "openai/m"}},
+            "implementation_review_model": {"gpt": "default", "second": "default", "claude": "default"},
+        }))
+        result = self.peer_review("")
+        self.assertIn("Coverage: 3 of 3 reviewers produced a review", result.stdout)
+        self.assertCountEqual([call["body"]["model"]["id"] for call in calls], ["model", "m"])
+        entries = self.record(result)["reviewers"]
+        self.assertCountEqual([(entry.get("name", entry["provider"]), entry["provider"], entry["model"])
+                               for entry in entries], [("gpt", "opencode", "openai/model#high"),
+                                                       ("second", "opencode", "openai/m"),
+                                                       ("claude", "claude", "default")])
+        for key in ("log", "review"):
+            paths = {Path(entry[key]) for entry in entries}
+            self.assertEqual(len(paths), 3)
+            self.assertTrue(all(path.is_file() for path in paths))
 
     def test_review_covers_the_whole_branch_from_any_subdirectory(self) -> None:
         self.commit({"outside.txt": "outside\n", "inside/change.txt": "inside\n"})

@@ -360,7 +360,7 @@ def show(run: str, selector: str | None, as_json: bool) -> int:
         if reviewer.get("failure"):
             outcome += f" ({reviewer['failure']}" + (f": {reviewer['failure_detail']}" if reviewer.get("failure_detail") else "") + ")"
         duration = reviewer.get("duration_seconds")
-        print(f"  {reviewer.get('provider')} (model {reviewer.get('model')}): {outcome}"
+        print(f"  {reviewer.get('name', reviewer.get('provider'))} (model {reviewer.get('model')}): {outcome}"
               + (f" after {duration}s" if duration is not None else ""))
         if reviewer.get("review"):
             print(f"    review: {_path(reviewer['review'], copy)}")
