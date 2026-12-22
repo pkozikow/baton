@@ -100,17 +100,21 @@ it, report the completed scope and stop. For a closed unmerged PR, stop for
 human disposition and preserve unpublished work.
 
 - On `status` or `matched`, inspect changed and pending rows and carry the
-  latest cursor forward. Before concluding on a `ready` match, make a bounded
-  check of current feedback and confirm each PR's identity, open non-draft
-  state, expected target branch, head SHA and base SHA. Recheck current
-  required CI results and effective policy on those same commits. A check
-  can rerun without changing either SHA. Route newly verified merges and
-  closures through the same lifecycle step. If readiness evidence changed,
-  require a fresh `ready` match. Comments may have been edited since the last
-  event. Record which material findings were addressed, ruled out or handed
-  off to an owner with a next action. Material work left open remains a
-  blocker. Revalidate after a fix. Report readiness as unconfirmed when
-  required CI, policy or feedback coverage is incomplete.
+  latest cursor forward. Before concluding on a `ready` match, use bounded
+  fresh `baton pr status --json` samples and check current feedback for every
+  selected PR. Confirm its identity, open non-draft state, expected target,
+  head SHA and base SHA. Compare the same PR's non-null `checks.revision` in
+  the ready and fresh rows. This opaque value covers the effective policy and
+  required runs on the evaluated commit, including a verified test merge
+  commit when it has reported checks. A rerun or a different evaluated commit
+  can change the revision while head and base stay the same. Require a new
+  `ready` match if readiness evidence changed. If any revision is missing or
+  current CI, policy or feedback coverage is incomplete, report readiness as
+  unconfirmed. Route newly verified merges and closures through the same
+  lifecycle step. Comments may have been edited since the last event. Record
+  which material findings were addressed, ruled out or handed off to an
+  owner with a next action. Material work left open remains a blocker.
+  Revalidate after a fix.
 - On `selection_changed`, refresh membership and filters and take a new
   status baseline without the old cursor. Do the same after PR replacement,
   rebase or retirement. If a requested filter no longer matches, hand back
