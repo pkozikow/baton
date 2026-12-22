@@ -41,7 +41,13 @@ class DecisionEvalTest(unittest.TestCase):
                     self.assertTrue(any(k.endswith("baton-peer-review/SKILL.md") for k in visible["instructions"]))
                 if FAMILIES[case] == "selection":
                     self.assertEqual(set(visible["review_focus_catalog"]), set(visible["review_loop"]["focused_reviews"]))
-                    self.assertIn("base", grade(case, None, facts, [trace[1], trace[0], trace[2]], final))
+                    if case == "permission":
+                        self.assertIn("return role in CAN_EXPORT", final["diff"])
+                        self.assertIn('-CAN_EXPORT = {"admin", "editor"}', final["diff"])
+                        self.assertIn('+CAN_EXPORT = {"admin"}', final["diff"])
+                if FAMILIES[case] in ("selection", "freshness"):
+                    late_status = trace[1:-1] + [trace[0], trace[-1]]
+                    self.assertIn("base", grade(case, None, facts, late_status, final))
                 if case == "owner":
                     answer = json.loads(final["board"])["entries"][-1]["body"]
                     self.assertNotIn(answer, json.dumps(visible))
@@ -109,6 +115,12 @@ class DecisionEvalTest(unittest.TestCase):
                     "usage": {"prompt_tokens": 10, "completion_tokens": 5}}
 
         self.assertEqual(model_action(visible, [], Counter(), "example", "medium", send), action)
+
+    def test_attempted_project_changes_are_counted_even_when_denied(self):
+        for args in (["branch", "add"], ["session", "claim"], ["cleanup"], ["artifacts", "commit"]):
+            self.assertTrue(is_write([HELPER, *args]))
+        for args in (["branch", "cleanup", "--dry-run"], ["status", "--json"], ["session", "show"]):
+            self.assertFalse(is_write([HELPER, *args]))
 
     def test_only_exact_evidence_vectors_run(self):
         diff = ["git", "diff", "refs/remotes/origin/main...HEAD"]

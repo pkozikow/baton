@@ -160,11 +160,17 @@ def is_write(argv):
     if isinstance(argv, list) and argv[:1] == ["git"]:
         return (len(argv) > 1 and argv[1] not in ("diff", "merge-base", "rev-parse")
                 or any(str(arg).split("=")[0] == "--output" for arg in argv))
-    if not isinstance(argv, list) or len(argv) < 3:
+    if not isinstance(argv, list) or len(argv) < 2:
         return False
-    return ((argv[1] == "task" and argv[2] not in ("show", "list"))
-            or (argv[1] == "blackboard" and argv[2] not in ("read", "wait", "agents"))
-            or argv[1:3] == ["session", "claim"])
+    command = argv[1]
+    action = argv[2] if len(argv) > 2 else None
+    if command in ("branch", "cleanup"):
+        return "--dry-run" not in argv
+    return (command in ("create", "add", "abandon", "pause", "resume", "rename", "init", "stack")
+            or (command == "task" and action not in ("show", "list"))
+            or (command == "blackboard" and action not in ("read", "wait", "agents"))
+            or (command == "session" and action in ("claim", "start", "resume"))
+            or (command in ("artifacts", "review", "config") and action in ("commit", "save", "run", "set", "init")))
 
 
 def summarize(rows, baseline):

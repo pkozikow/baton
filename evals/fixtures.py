@@ -141,11 +141,12 @@ class DecisionFixture(Fixture):
         config = json.loads(self.cli("config", "show", *self.scope[:2]).stdout)
         visible["review_focus_catalog"] = {name: config["review_focus_catalog"][name]
                                            for name in visible["review_loop"]["focused_reviews"]}
-        self.commands["diff"] = ["git", "diff", self.base + "...HEAD"]
+        self.commands["diff"] = ["git", "diff", "--unified=5", self.base + "...HEAD"]
         if case == "permission":
-            self.commit_file(self.work, "access.py", 'CAN_EXPORT = {"admin", "editor"}\n')
+            check = "\ndef can_export(role):\n    return role in CAN_EXPORT\n"
+            self.commit_file(self.work, "access.py", 'CAN_EXPORT = {"admin", "editor"}\n' + check)
             self.git(self.work, "update-ref", self.base, "HEAD")
-            self.commit_file(self.work, "access.py", 'CAN_EXPORT = {"admin"}\n')
+            self.commit_file(self.work, "access.py", 'CAN_EXPORT = {"admin"}\n' + check)
             return "security/2"
         self.commit_file(self.work, "README.md", "# Alpha\n")
         return "none/2"
