@@ -11,7 +11,8 @@ disable-model-invocation: true
 
 Resolve sibling skills and scripts relative to this skill after resolving its symlink. When delegating, supply the resolved absolute `SKILL.md` path and require a complete read.
 
-Before dispatching, read the complete [Worker dispatch](../baton-workflow/references/coordination.md#worker-dispatch) section, and follow the complete [Review-only specialists](../baton-workflow/references/coordination.md#review-only-specialists) section for every review worker. These standalone sections require no project startup or ownership claim. The parent owns durable outcomes and code changes, even when the broader task is implementation work.
+The parent owns durable outcomes and fixes. Use the dispatcher below for all
+passes, including its scope and side-effect checks.
 
 These are diff-based code reviews. A clean review does not establish runtime
 acceptance; follow [baton-plan Phase 4](../baton-plan/references/validation.md) for
@@ -72,6 +73,10 @@ pass. Neither decision changes the general-round limit.
 At any point, stop and report the blocker for a required external dependency,
 failed approval or unresolved scope decision, and stop when the user asks.
 
+Report a preflight refusal or `no_changes` and stop without clean credit.
+For failed or interrupted runs, report available coverage and apply the retry
+rules below. Only a completed review can count as clean.
+
 Before using a pass's findings or crediting it as clean, compare current HEAD
 and the merge base recomputed from HEAD and the expected reliable base with
 the run's `head_sha` and `merge_base`. Advance of the base tip alone preserves
@@ -80,21 +85,21 @@ interfering changes. If the snapshot differs, recheck findings against the
 current candidate and withhold clean credit for the pass.
 Make this determination before applying the pass's own fixes.
 
-1. Resolve the repository and base ref. Unless the task specifies another base,
-   use `Base ref: default`. The runner resolves the current project entry's PR base
-   from `baton status --json`, or the repository default outside a project. If it
-   stops on an unreliable base or
-   [`needs_rebase`](../baton-workflow/references/startup.md#resolve-the-project),
-   stop and report the reason without substituting another base.
+1. Resolve the assigned worktree. Use `Base ref: default` unless instructed
+   otherwise. An explicit base bypasses the runner's stack checks. In a
+   project, check `baton status --json` there before each pass and again
+   before crediting it, even with an explicit base. Stop on a missing
+   `current_entry`, unreliable base or [stale child](../baton-workflow/references/startup.md#resolve-the-project).
+   An explicitly requested diagnostic comparison may be reported separately.
+   Never count it toward readiness or substitute a base on refusal.
    In adaptive mode, unless the task specifies a focus list,
    [select focused reviews](#select-focused-reviews). Before dispatch, report
    the mode, selected focuses and general-round limit. Explain each omission.
    If no passes remain, report the skipped phases and finish.
-2. Launch one dry-run, review-only dispatcher pass for every selected focus.
+2. Launch one report-only dispatcher pass for every selected focus.
    Supply `Focus area: <name>` and `Project selector: <project or none>` to
    the dispatcher, including when the base is explicit. The selector scopes focus
-   guidance and models only; the base still comes from the current directory's
-   status. Pass only the name; never copy catalog text into the handoff or extra
+   guidance and models only. Pass only the name; never copy catalog text into the handoff or extra
    focus, since the runtime injects it once. Keep any explicitly requested ad-hoc
    `Extra review focus` separate and additive. The focused passes may run in
    parallel, but launch each with a sufficient execution window and await every
@@ -109,11 +114,10 @@ Make this determination before applying the pass's own fixes.
    and explain why. Run validation and commits required by the repository for
    those changes.
 4. Run general rounds sequentially up to `general_rounds`. Each is a fresh
-   dry-run dispatcher pass with `Focus area: none` and no catalog guidance or
-   focused model override; review workers must
-   not modify files. From the second round on, add the findings earlier rounds
-   rejected or deferred to that round's `Extra review focus`, each with its
-   one-line rationale, marked "already triaged; re-raise only with new evidence".
+   report-only dispatcher pass with `Focus area: none` and no catalog guidance or
+   focused model override. From round two, include rejected and deferred
+   findings from earlier rounds with one-line rationales in `Evidence`.
+   In `Extra review focus`, ask reviewers to re-raise them only with new evidence.
    Read its final triaged report. Use the same [dispute rules](#reproduce-a-disputed-finding)
    before applying fixes or crediting the round as clean. Apply accepted fixes as the
    parent under the same rules as step 3, and validate and commit changes before

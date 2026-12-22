@@ -85,12 +85,14 @@ The predecessor's worker hands off that readiness checkpoint, the parent runs
 worktree. Child planning can proceed earlier using planned names and paths,
 even if the predecessor needs a rebase:
 commit the planned subplan from the coordinator with the planned handoff's
-command, not from the predecessor's inspection worktree, and refresh the handoff
-once the parent creates the child.
+command, never from the predecessor's inspection worktree. After creating the
+child, the parent issues a new `--member` handoff for the implementation task.
+The old refresh command is only for planning before registration.
 Name known first members with `branch init` before writing the master
 worktree table, subplans, or spawning workers; never while agents work in that
 checkout, because it moves the worktree. When a single-branch project grows,
 wait for or stop the active worker first and give any replacement the new path.
+
 ## Publishing PRs
 
 Publish draft PRs only within authorized implementation work. Use the PR state
@@ -99,25 +101,28 @@ is marked ready for review. If execution validation is pending, label it clearly
 Merge readiness requires applicable independent validation evidence, with
 material failures and required coverage gaps resolved.
 
+Follow repository conventions and include the issue link when available.
 Make each PR description stand on its own, including each PR in a stack.
 Explain what changes relative to its base and why. Replace plan shorthand
 such as “passed Gate 2” with the behavior checked and the result. Readers
 must be able to understand the PR without the plan or any Baton project artifact.
 
-Independent branches use a PR subagent following repository conventions against
-the entry's `pr_base`.
+Only the project parent dispatches PR creation. For each independent branch,
+it assigns a PR subagent the committed candidate and entry's `pr_base`.
+Outside Baton projects, the main agent dispatches the PR subagent using the
+agreed base. Branch implementers end at candidate handoff.
 For native stacks, the parent publishes the group: run `gh stack submit --auto`
 (it pushes every branch and opens draft PRs on the right bases) from a member
 checkout of the group, after rebasing any child with `needs_rebase` and running
 the repo's pre-push checks in every member checkout, diffing against that
-member's `pr_base`, including repository-required note/archive guards. A PR
+member's `base_ref`, including repository-required note/archive guards. A PR
 subagent may then only set titles/descriptions with `gh pr edit`. Give it the
 entry's `pr_base` and prohibit repo ship/PR workflows, rebases, merges, pushes
 and `gh pr create`. Never run a repo's own PR/ship workflow on a stack child.
 
 ## Whole-project cleanup
 
-On the user's request to close a project, run `baton retro [--selector <project>]` and await the owner-session fork completely. It reads the complete sibling [baton-retro skill](../../baton-retro/SKILL.md), writes `retro.md`, and archives relevant repository notes. The retro agent owns the final artifact and decides whether to delegate sections; it never claims ownership. For an unowned project or work outside the framework, read that skill completely and invoke it directly rather than inventing an owner session. Collect final handoffs and stop or join all workers, reviews, and services before handing off cleanup. Never return with a launched review pending.
+On the user's request to close a project, run `baton retro [--selector <project>]` and await the retrospective session completely (a fork or a fresh session). It reads the complete sibling [baton-retro skill](../../baton-retro/SKILL.md), writes `retro.md`, and archives relevant repository notes. The retro agent owns the final artifact and decides whether to delegate sections; it never claims ownership. For an unowned project or work outside the framework, read that skill completely and invoke it directly rather than inventing an owner session. Collect final handoffs and stop or join all workers, reviews, and services before handing off cleanup. Never return with a launched review pending.
 
 `baton session start` and `baton session resume` keep the owner lease until the
 session exits. For a stable-coordinator project, destructive cleanup (including

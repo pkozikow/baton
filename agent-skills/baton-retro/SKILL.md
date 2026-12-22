@@ -4,7 +4,7 @@ description: >-
   Conduct an evidence-based project retrospective, writing or updating retro.md
   with framework, local environment, and per-repository lessons, and archive
   relevant repository notes before cleanup.
-argument-hint: "[project-name-or-plan-path]"
+argument-hint: "[project-name | UUID | plan-path]"
 disable-model-invocation: true
 ---
 
@@ -14,43 +14,38 @@ Resolve sibling skills and scripts relative to this skill after resolving its sy
 
 ## Establish Scope
 
-`baton retro` starts a retrospective fork of the project's owner session
-and explicitly invokes this skill. When the owner's provider cannot fork, it
-starts a fresh session instead: you then have no owner history and rely only on
-saved evidence, and the launch prompt says so. The launch prompt supplies the selected
-project name, UUID, owner record, and absolute `retro.md` output path. Its
-authorization covers the retrospective, relevant note archival, and committing
-those artifacts. You are not the owner: inherited history does not confer
-ownership. Never claim or replace the owner, change repository code or project
-topology, run cleanup, or direct implementation workers as part of this task.
-Recommend follow-up work instead.
+Never claim or replace the owner, change repository code or topology, run
+cleanup, or direct implementation workers. Recommend follow-up work instead.
+A fork inherits owner history without ownership. A fresh session has no owner
+history. Both follow the same access rules below.
 
-Use the supplied full UUID selector, not the inherited working directory or a
-reusable project name. For interactive invocations, `baton retro show --selector
-<full-uuid> --json` returns the selected identity, frozen manifest, artifact path,
-and archive status. Verify its UUID, owner, and artifact path against the launch
-prompt before any artifact write or commit. Unattended invocations use the supplied
-`identity.json` instead; do not run `retro show`, `status`, or other framework
-metadata commands. Stop on disagreement; never redirect into a reused slot.
+- **When `baton retro` launches this skill**, use the full UUID in the prompt. Interactive
+  runs verify the UUID, owner and artifact path against
+  `baton retro show --selector <full-uuid> --json` before writing. Unattended
+  runs use the supplied `identity.json` and never run framework metadata commands.
+- **When invoked directly**, resolve an explicit name or UUID with
+  `baton retro show --selector PROJECT --json` first. Pin the returned `uuid`,
+  `owner`, `artifacts_path`, `retro_path` and `archived` flag. Use a supplied plan
+  path or project directory directly. Only when no target was supplied, use
+  `baton status --json` for the current UUID and `master_path`. Outside a project
+  (exit 3), use an explicit path or a known non-Baton project's
+  `<artifacts_root>/<project>/plan.md` from `baton config show --section paths`.
+  Ask if ambiguous. Never fall back to the current project when a target fails.
+  Report missing identity fields without guessing.
 
-For an active interactive invocation, also read `baton status <selector>
---json` for current worktree/base information. Archived projects use the supplied
-frozen manifest instead: their coordinator and code worktree paths can have been
-reused, so never call status on their slot, read current notes from those paths,
-or recreate the project. Use inherited owner history (forks only), saved plans,
-archived notes, recorded review/test evidence, and the saved board. Report missing
-pre-cleanup evidence honestly.
+Stop on identity disagreement. Use the full UUID for subsequent selectors.
+Active interactive runs use `baton status --selector <full-uuid> --json` for
+current worktrees and bases, read the live board and archive relevant notes.
+Archived runs use the frozen manifest and saved evidence. Never inspect a reused
+slot or worktree, run status on it, or recreate the project. Report gaps.
 
 An **unattended invocation** runs in a private temporary workspace holding
 `identity.json` and copies of the saved evidence (plans, notes and the board's
-Markdown export). Read the supplied identity snapshot and only that copied
-evidence. The CLI blocks writes, so do not create or modify files, run artifact
-commits, or run shell commands the launch prompt rules out: the trusted framework
-verifies and publishes the draft without overwriting an existing final file, then
-commits it. Include the full project UUID in Outcome. Do not ask for input; record
-uncertainties. Unattended runs use saved evidence and do not archive notes from
-current repository checkouts. Await any analytical subagents and integrate their
-results before returning.
+Markdown export). Limit file reads to this workspace. Never create or modify
+files, run artifact commits or use commands the prompt rules out. Baton verifies
+the UUID, publishes the draft without overwriting an existing file and commits it.
+Include the full project UUID in Outcome. Record uncertainties without asking for
+input.
 
 For unattended invocations only, print the complete draft exactly once between these standalone marker lines:
 
@@ -63,8 +58,6 @@ BATON_RETRO_DRAFT_END
 Do not repeat the markers in explanations or print multiple drafts. The framework
 recovers the draft from this output; report any refused tool call outside the
 marker block and continue to respect the supplied boundary.
-
-For direct explicit skill use without a launch prompt, use a supplied plan path or project directory. Otherwise run `baton status --json` (exit 3 outside a project) and take the name, UUID, owner, and `master_path` from it. Outside the framework, use an explicit path or `<artifacts_root>/<project>/plan.md`, taking `paths.artifacts_root` from `baton config show --section paths` (environment overrides are included); ask if the project is ambiguous. Do not invent a plan or infer ownership from conversation history. Report missing identity fields honestly.
 
 ## Gather Evidence and Choose the Work Split
 
@@ -87,10 +80,9 @@ generation. Never commit the live blackboard.
 Use inherited owner context (forks only) alongside relevant commits, diffs, test/CI results,
 review findings, and recorded user corrections or debugging attempts. Cover
 every participating repository and relevant branch, including retired members.
-Inspect another ref with Git rather than switching primary or managed
-worktrees. If status reports `base_reliable: false`, report `base_error` and do
-not invent a comparison base; continue only evidence gathering that does not
-depend on that base. State evidence gaps, such as worker conversations absent
+In active interactive runs, inspect other refs with Git without switching
+worktrees. If status reports `base_reliable: false`, report `base_error` and
+continue only evidence gathering that does not depend on that base. State evidence gaps, such as worker conversations absent
 from the owner's history, rather than treating silence as success.
 
 Decide whether to analyze the project yourself or delegate sections to
@@ -168,7 +160,8 @@ For active interactive invocations, before cleanup removes ignored worktree file
 2. Inspect all files, including ignored and untracked files. Select files cited
    by the plan/work, matching the project or issue, or materially informing its
    research, decisions, implementation, or debugging. Exclude unrelated
-   research, indexes, and temporary files.
+   research, indexes, and temporary files. Never copy sensitive content or
+   expose a sensitive path.
 3. Copy relevant files into `<project-dir>/<note-dir>/`, preserving paths relative
    to the source note directory and their modification times (`cp -p`). When
    sources or an existing archive conflict at one path, keep the newest by
@@ -177,14 +170,24 @@ For active interactive invocations, before cleanup removes ignored worktree file
    archive and report the conflict. Verify copies
    match their sources. Never move, delete or modify source notes, or remove
    older archived files merely because they are not selected now.
-4. Keep existing lines in `<project-dir>/archive-skipped.txt` and add every
-   reviewed source file deliberately not copied, including irrelevant files,
-   indexes, temporary files, and losing conflicting versions. Use one
-   checkout-relative path per line, e.g. `notes/research/other.md`.
-   Cleanup checks each ignored note for either identical archived content or
-   this skip record. Review sensitive files without copying their contents;
-   only record their path when it is safe to do so, and report any remaining
-   archival blocker. Do not silently discard evidence or bypass checks.
+4. For deliberately excluded ignored notes, including private notes and
+   losing versions, use the standard skip record. No separate digest
+   classification is needed. Never skip a note that still needs preservation.
+   If the path reveals sensitive data, a rule forbids the metadata, or the
+   file is itself a short secret such as a PIN, omit the record.
+
+   For each permitted skip in a registered worktree, append one JSON array per line to
+   `<project-dir>/archive-skipped.txt`. Use the exact `repo` and `branch`
+   from that status entry, checkout-relative path and lowercase SHA-256
+   hex digest of the reviewed bytes, in that order. For example, generate
+   the line in Python with
+   `json.dumps([repo, branch, relative, hashlib.sha256(reviewed_bytes).hexdigest()])`.
+   Keep previous records. A bare path, another checkout or changed contents
+   require a fresh review. Never record unsafe paths.
+5. If a registered worktree has an ignored note that can neither be archived
+   nor skipped, report the affected checkout without sharing private details.
+   Ask the user to secure the note outside the worktree before removing the
+   original. Continue archiving other notes.
 
 Do not create an empty archive directory when nothing is relevant. Report
 missing retired worktrees or other evidence that could not be inspected.

@@ -76,6 +76,8 @@ class ProjectRetroTest(unittest.TestCase):
         for value in ("$baton-retro", "fresh retrospective session", "no owner history", "not the owner",
                       self.project()["uuid"], str(Path(self.project()["artifacts_path"]) / "retro.md")):
             self.assertIn(value, preamble)
+        self.assertIn("Read the live board and inspect worktree notes", preamble)
+        self.assertNotIn("rely only on", preamble)
         for value in ("inherited", "Git history", "fork of the project's owner session"):
             self.assertNotIn(value, preamble)
 

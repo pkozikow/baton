@@ -9,151 +9,58 @@ disable-model-invocation: true
 
 # Plan
 
-Use this skill only when asked to create, validate, refine or implement a plan, or
-validate its implementation.
+Run only the requested phases. Bare `/baton-plan validate` checks plan readiness
+even after implementation. `/baton-plan validate implementation` selects Phase 4.
+Phase 4 also follows Phase 3 automatically.
 
-The workflow has four phases:
+Resolve siblings from this skill's real path. When delegating, supply the
+resolved absolute `SKILL.md` path and require a complete read. Routing or
+delegation by another skill counts as explicit invocation.
 
-1. **Create**: clarify requirements, write or update the plan, validate it with plan reviewers, and commit meaningful plan updates.
-2. **Assess plan readiness**: judge whether an existing plan is ready to implement, calling out only issues that would materially block or derail implementation.
-3. **Implement**: make the code changes from a ready plan, run focused checks and code review, and commit a candidate.
-4. **Validate implementation**: independent workers exercise acceptance and operational risks, report findings to implementers, and recheck fixes.
+## Scope
 
-Bare `/baton-plan validate` always assesses plan readiness, even when implementation
-already exists. Only explicit implementation wording, such as
-`/baton-plan validate implementation`, selects Phase 4. Phase 4 follows Phase 3 automatically.
-
-Resolve sibling skills and scripts relative to this skill after resolving its symlink. When delegating, supply the resolved absolute `SKILL.md` path and require a complete read. Explicit invocation includes routing or delegation by another skill.
-
-## Plan Scope
-
-If the project uses, or is expected to use, more than one branch in total
-(across all participating repositories, e.g. one branch in each of two repos),
-read [references/multi-branch.md](references/multi-branch.md) completely before
-planning, validation, or implementation. It defines the master
-plan, branch subplans, ownership, and separate review cycles.
-For single-branch planning, omit the multi-branch reference; framework startup still applies.
-
-## Shared Conventions
-
-- **Project name**: inside the project framework, use `name` from
-  `baton status --json` (it exits 3 with empty stdout outside a project).
-  Outside the framework, agree on a project name with the user or use the current branch, removing a configured branch prefix only when known.
-- Assume the repository is already on the intended branch.
-- Use `master_path` and each entry's `subplan_path` from baton status as the durable plan paths. The durable plan is the working plan. Outside the framework, use a user-supplied path or `<artifacts_root>/<project>/plan.md`, taking `artifacts_root` from `baton config show --section paths` (environment overrides are included).
-- Commit plans, architecture briefs, subplans and retros with `baton artifacts commit [--selector <project>] -m <message> <path>...`, using absolute paths. Branch workers commit only their own subplan paths; the parent owns the master and architecture brief. Outside the framework, follow the artifact repository's commit instructions.
-- In framework projects, read [baton-workflow](../baton-workflow/SKILL.md) and its role-required references. They own identity, paths, artifact safety, board/task handoffs, settlement and lifecycle operations. Branch workers retain the full task protocol; plan reviewers use the review-only scope below.
-- Before dispatching, read the complete [Worker dispatch](../baton-workflow/references/coordination.md#worker-dispatch) section, which also applies outside projects without startup or an ownership claim.
-- If the plan file already exists, edit it instead of starting from scratch.
-- Keep plans brief. Focus on what changes, why, and where; avoid excessive implementation detail.
-- Plan proportional validation: acceptance criteria, affected workflows, existing tools,
-  test conditions, relevant baselines/regression budgets, required resources/access,
-  and branch versus combined coverage. Lifecycle, startup, repeated work, concurrency
-  and resource changes need operational criteria. See
-  [validation](references/validation.md) when defining execution QA.
-- Start from the smallest sufficient solution. Include extra features, metrics, persistence, or rollout complexity only when explicitly required. Before adding a new abstraction, service, persistence, configuration option, or rollout stage, name the current requirement that needs it and check the repository for existing code to reuse. Record this in a line or two, not an alternatives document.
-- Assume a single-stage deploy unless the requirements imply otherwise; clarify any need for a more complicated rollout.
-- Locate referenced specs from the user or repository guidance and check consistency. Do not edit them unless authorized.
+- Use `baton status --json`. In a project, read the complete
+  [workflow](../baton-workflow/SKILL.md) and the references for your role.
+  Take `name`, `master_path`, `subplan_path` and worktrees from status.
+  Follow [artifact safety](../baton-workflow/references/startup.md#worktree-and-artifact-safety)
+  before using or editing existing files, including linked Docs.
+- Only exit 3 outside a project permits standalone work. Use the supplied
+  plan path or `<artifacts_root>/<project>/plan.md` from
+  `baton config show --section paths`. Agree on a name or use the branch,
+  removing only a known prefix. Follow the artifact repository's commit rules.
+- **Assigned execution validators** go directly to [Phase 4](#phase-4-validate-implementation)
+  after startup, including in multi-branch projects.
+- For more than one existing or planned branch across all repositories, read
+  [multi-branch coordination](references/multi-branch.md) completely before
+  planning, assessing readiness, implementing or coordinating QA.
+- Before dispatching, read [Worker dispatch](../baton-workflow/references/coordination.md#worker-dispatch)
+  completely, including outside projects.
 
 ## Phase 1: Create
 
-Ask focused questions only when missing information affects scope or acceptance. Otherwise state useful assumptions and proceed; ask further questions only when new blockers emerge.
-
-Include an issue link when supplied by the user or required by repository guidance. Use the repository's issue-tracking tools only when available and authorized; planning does not require a particular tracker. Preserve any repository-owned plan frontmatter and template.
-
-For engineering work, use the applicable parts of
-[implementation guidance](references/implementation.md#choose-evidence-before-editing)
-to plan the pre-change evidence. Distinguish observations already made from
-checks still due.
-
-When drafting or refining the plan:
-
-- Write or update the durable plan path and, for the project-level plan, its architecture brief.
-- Check any referenced spec for conflicts.
-- After the initial draft or a large revision, dispatch a plan review worker as described below, with `Reviewers: configured` and the durable plan path.
-- Apply its triaged findings as described below.
-- Commit after every meaningful plan update. Include any corresponding architecture brief changes in the same commit.
-- After the initial version and every meaningful update, give an update proportional to the scope and decisions that need attention.
-
-### Design comparison on request
-
-Only on user request, compare two independently drafted designs at most once
-per plan. Give the proposers the same constraints and criteria. Have someone
-who proposed neither design evaluate both, using the planner if independent.
-Follow the [read-only specialist rules](../baton-workflow/references/coordination.md#review-only-specialists).
-Limit the work to analysis without recursive planning. Set a deadline and
-await all workers and processes. If incomplete, report the limitation and
-continue ordinary planning. Record the decisive trade-off and carry the chosen
-design through normal plan review.
-
-### Architecture brief
-
-Write or update one `architecture.md` in the same directory as the durable
-project-level plan and link to it from the plan. In multi-branch projects, the
-brief belongs alongside the master. Branch workers report changes that affect
-the brief to the parent.
-
-Write for readers who are unfamiliar with the project. Explain what changes and
-why, and aim for at most two rendered pages including diagrams. Use fenced
-`mermaid` diagrams to show the relevant system components and how data moves
-between them. Show services, databases, queues and worker fleets where they
-are relevant. Show the affected data model and relationships, and label key
-interactions with API endpoints or event contracts. Summarize important request,
-response or event semantics in prose or a compact table when needed.
-
-For changes to an existing system, distinguish the current and proposed
-architecture and focus on what changes between them. For new systems, show the
-proposed design. Describe the system using domain and component names. Keep
-code paths, classes, functions and other implementation details in the plan.
-Keep the brief aligned with accepted design changes, including after plan review.
-
-### Plan review delegation
-
-Read the complete [baton-peer-review](../baton-peer-review/SKILL.md) and dispatch
-through it with `Kind: plan`, the absolute repository and plan paths,
-`Reviewers: configured`, relevant requirements/constraints as `Extra review focus`,
-authorized read scope and final-report requirements. It owns worker dispatch, the
-executor handoff and saving the run.
-
-Use the worker's final triaged report to update the plan; keep raw output and triage in the worker. Do not run the runner or read its raw review artifacts in the main agent unless the worker's report is obviously incomplete. Report failures or partial coverage (N of M reviewers) honestly; do not silently take over a failed worker or run a second triage pass.
-
-### Applying review findings (main agent)
-
-- Consult the user before accepting feedback that adds non-trivial scope, or a simplification that reverses a design decision the user made.
-- Apply accepted changes to the plan.
-- An accepted significant complexity finding blocks readiness, even when the plan is implementable as written, until the plan is simplified or the user explicitly keeps the complexity and the plan records why.
+Read [planning](references/planning.md) completely for drafting, refinement,
+the project architecture brief, plan review and applying findings.
 
 ## Phase 2: Assess plan readiness
 
-If asked to validate an existing plan that you did not create, study it from the perspective of the engineer about to implement it.
+Assess the plan as the engineer about to implement it. Report briefly in this order.
 
-Focus on:
+1. `Ready` or `Not ready`.
+2. Material blockers, including contradictions, ambiguous requirements,
+   missing acceptance coverage or substantial avoidable complexity with a
+   concrete simpler solution. Explicitly say if the plan is implementable
+   despite a complexity blocker.
+3. Non-blocking ambiguities.
+4. Assumptions to carry into implementation.
 
-- blocking errors
-- contradictory steps
-- ambiguous requirements or acceptance criteria
-- avoidable complexity that a better approach could eliminate
-
-Rules:
-
-- Only issues that materially block or derail implementation determine readiness. Missing validation that materially prevents establishing acceptance is a readiness issue.
-- Substantial avoidable complexity, where a concrete simpler approach meets the same requirements, is a blocking issue, not a non-blocking ambiguity.
-- If something is unclear but non-blocking, label it as a lower-priority ambiguity.
-- If the plan is implementable as written, say so explicitly and list assumptions to carry into implementation.
-- Be brief.
-- If the result is `Not ready` and the user provides clarifications, update the plan accordingly.
-
-Output format:
-
-1. `Ready` or `Not ready`
-2. Blocking issues
-3. Non-blocking ambiguities
-4. Assumptions to carry into implementation
+Update a blocked plan when the user clarifies it. Follow Phase 1 for revisions.
 
 ## Phase 3: Implement
 
 - Confirm the plan is ready enough to implement.
-- Sync with the branch's expected PR base (`status --json`; the default branch outside the framework) before starting and after any major milestone. For native stack children, follow the multi-branch reference instead of pulling or merging the default branch.
+- Confirm the assigned branch. Sync with its expected PR base before starting
+  and after major milestones. Use the default branch outside projects. For
+  native stacks, follow the [stack procedure](references/multi-branch.md#stack-children-and-repo-workflows).
 - Before editing, follow the applicable parts of
   [implementation guidance](references/implementation.md) to reuse or collect
   pre-change evidence and verify changes in small units.
@@ -169,20 +76,18 @@ Output format:
   [baton-review-loop](../baton-review-loop/SKILL.md) completely and follow it to run
   the review loop.
 - Run a final format/lint check and fix failures.
-- Commit the candidate and hand it to Phase 4 with exact SHAs,
-  prerequisite/artifact versions, checks run and known issues. Branch implementers
-  hand candidates to the parent rather than starting QA.
-  Apply the [post-loop materiality rule](../baton-review-loop/SKILL.md#handle-changes-after-the-loop)
-  to changes since the reviewed snapshot. Include baseline observations and
-  unresolved material questions in the Phase 4 handoff.
-- Publish a draft PR following repository conventions. For independent branches
-  or work outside the framework, have a subagent create it. In projects, follow
-  [Publishing PRs](../baton-workflow/references/branches-lifecycle.md#publishing-prs).
-  Require a self-contained PR description, including when delegating. Assume
-  the reader has never seen the plan or any Baton project artifact. Explain
-  the problem, the change and how it was checked. Include the issue link when
-  available. Leave draft status out of the description.
+- Commit the candidate. Apply the
+  [post-loop materiality rule](../baton-review-loop/SKILL.md#handle-changes-after-the-loop)
+  to changes since the reviewed snapshot. Hand off exact SHAs, prerequisite
+  and artifact versions, baseline observations, checks run, known issues and
+  unresolved material questions.
+- Branch implementers stop at handoff and settle any assigned task.
+  For authorized implementation work, the project parent (main agent outside
+  projects) handles draft [PR publication](../baton-workflow/references/branches-lifecycle.md#publishing-prs)
+  and starts independent QA.
 
 ## Phase 4: Validate implementation
 
-Read and follow [references/validation.md](references/validation.md) completely.
+Read and follow [validation](references/validation.md) completely. Assigned
+validators execute only their handoff. The parent dispatches validators,
+coordinates fixes and decides readiness.

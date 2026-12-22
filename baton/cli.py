@@ -52,15 +52,15 @@ def task_project_guard(manager: Any, project: dict[str, Any], board: Any,
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="baton", description="Local project coordination across independent Git repositories.")
     commands = parser.add_subparsers(dest="command", required=True)
-    selector_help = "Project UUID, name, or coordinator slot (default: current project)"
+    selector_help = "Project UUID, name, or active slot (default: current project)"
     abandon = commands.add_parser("abandon")
     add = commands.add_parser("add")
     add.add_argument("repos", nargs="+")
     add.add_argument("--selector", help=selector_help)
-    artifacts = commands.add_parser("artifacts", help="Commit project plans, subplans and retros in the shared checkout")
+    artifacts = commands.add_parser("artifacts", help="Commit project artifacts and publish by default")
     artifact_commands = artifacts.add_subparsers(dest="artifacts_action", required=True)
     artifact_commit = artifact_commands.add_parser("commit")
-    artifact_commit.add_argument("--selector", help="Project name or coordinator slot (default: current project)")
+    artifact_commit.add_argument("--selector", help=selector_help)
     artifact_commit.add_argument("-m", "--message", required=True)
     artifact_commit.add_argument("--no-push", action="store_true",
                                  help="Commit locally without syncing with or pushing to origin")
@@ -69,7 +69,7 @@ def build_parser() -> argparse.ArgumentParser:
     board_commands = blackboard.add_subparsers(dest="board_action", required=True)
     for action in ("init", "read", "post", "edit", "update", "export"):
         command = board_commands.add_parser(action)
-        command.add_argument("--selector", help="Project name or coordinator slot (default: current project)")
+        command.add_argument("--selector", help=selector_help)
         if action in ("read", "post", "edit", "update", "export"):
             command.add_argument("--expected-generation", required=action != "read",
                                  help="Fence this agent session to the generation supplied by its parent "
@@ -101,7 +101,7 @@ def build_parser() -> argparse.ArgumentParser:
     for action in ("wait", "ask"):
         command = board_commands.add_parser(action, help="Wait for new matching entries or a reply" if action == "wait"
                                             else "Post a question and wait for its reply")
-        command.add_argument("--selector", help="Project name or coordinator slot (default: current project)")
+        command.add_argument("--selector", help=selector_help)
         command.add_argument("--expected-generation", required=True)
         command.add_argument("--timeout", type=float, default=90.0,
                              help="Seconds before returning timed_out with a resumable cursor (default: 90, "
@@ -123,7 +123,7 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("--to", required=True, help="Agent expected to answer")
             command.add_argument("--task", help="Linked task ID")
     agents = board_commands.add_parser("agents", help="Advisory per-agent activity, tasks, settlements and open questions")
-    agents.add_argument("--selector", help="Project name or coordinator slot (default: current project)")
+    agents.add_argument("--selector", help=selector_help)
     agents.add_argument("--expected-generation", required=True)
     agents.add_argument("--quiet-after", type=float, default=900.0,
                         help="Seconds without a write before an agent is reported quiet (default: 900)")
@@ -134,7 +134,7 @@ def build_parser() -> argparse.ArgumentParser:
         command = branch_commands.add_parser(action)
         command.add_argument("repo")
         command.add_argument("member")
-        command.add_argument("--selector", help="Project name or coordinator slot (default: current project)")
+        command.add_argument("--selector", help=selector_help)
         if action != "init":
             command.add_argument("--after", help="Explicit predecessor in a native stack (default: independent)")
     for action in ("cleanup", "prune"):
@@ -142,7 +142,7 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("repo", nargs="?" if action == "prune" else None)
         if action == "cleanup":
             command.add_argument("member")
-        command.add_argument("--selector", help="Project name or coordinator slot (default: current project)")
+        command.add_argument("--selector", help=selector_help)
         command.add_argument("--dry-run", action="store_true")
     cleanup = commands.add_parser("cleanup")
     cleanup.add_argument("--dry-run", action="store_true")
@@ -167,13 +167,13 @@ def build_parser() -> argparse.ArgumentParser:
     handoff_member.add_argument("--member")
     handoff_member.add_argument("--planned-member", help="Render a plan-only child assignment without registering it")
     handoff.add_argument("--after", help="Registered predecessor for --planned-member (required)")
-    handoff.add_argument("--selector")
-    handoff.add_argument("--task", help="Add claim, ask, resume and settle commands for this task; for the "
-                         "agent's own in-progress task, omit the claim and print its history read and current version")
+    handoff.add_argument("--selector", help=selector_help)
+    handoff.add_argument("--task", help="Include task commands. Any task repository or member must match "
+                         "the assignment. For your own claimed task, resume with history and the current version.")
     commands.add_parser("init")
     commands.add_parser("list")
     open_plan = commands.add_parser("open-plan", help="Open the current project's plan or existing branch subplan in $VISUAL, $EDITOR, or vim")
-    open_plan.add_argument("--selector", help="Project name or coordinator slot (default: current project)")
+    open_plan.add_argument("--selector", help=selector_help)
     path = commands.add_parser("path")
     path.add_argument("selector", nargs="?")
     path.add_argument("repo", nargs="?")
@@ -217,7 +217,7 @@ def build_parser() -> argparse.ArgumentParser:
     stack_commands = stack.add_subparsers(dest="stack_action", required=True)
     stack_status = stack_commands.add_parser("status")
     stack_status.add_argument("repo")
-    stack_status.add_argument("--selector", help="Project name or coordinator slot (default: current project)")
+    stack_status.add_argument("--selector", help=selector_help)
     stack_status.add_argument("--member", help="Select a native stack by one of its registered members")
     status = commands.add_parser("status")
     status.add_argument("--json", action="store_true",

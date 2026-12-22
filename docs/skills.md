@@ -19,7 +19,7 @@ All other skills require explicit invocation, with both
 - `baton-plan`: planning, plan readiness, implementation, independent execution QA,
   and multi-branch coordination.
 - `baton-peer-review`: the review dispatcher for plan reviews, branch peer reviews
-  and review-loop passes; it also saves each run.
+  and review-loop passes, including project run recording when permitted.
 - `baton-review-executor`: internal plan and implementation review execution and
   triage.
 - `baton-review-loop`: a configurable focused-review list followed by a bounded
@@ -81,10 +81,16 @@ prompt into a new private run directory under `$TMPDIR` (runs of the same kind
 older than seven days are pruned), run the selected reviewers in parallel and print
 `<provider> review: <path|failed (reason)>`, `<provider> log:`, `<provider> model:`
 and a `Coverage: N of M reviewers produced a review` line, then
-`REVIEW_ARTIFACTS=<dir>` last. It needs no trusted runtime: it only reads
-configuration and project metadata and writes inside its run directory. A run
-succeeds when at least one reviewer produces a review; otherwise it prints "All
-review jobs failed" and exits 1. Reviewers run in their own process groups, so
+`REVIEW_ARTIFACTS=<dir>` last. No trusted runtime is required. Implementation
+reviews fetch Git refs by default (`PEER_REVIEW_SKIP_FETCH=1` skips the fetch).
+Reviewer CLIs may update their own state. The worker's `report-only` mode
+prevents source and plan edits. In a project, the dispatcher normally updates
+the board and saves the record, which can publish artifacts. See the
+[dispatch restrictions](../agent-skills/baton-peer-review/SKILL.md#before-dispatch).
+
+A preflight refusal creates no record. An empty branch diff returns success
+with `no_changes` and launches no reviewers. A completed run has at least one
+successful review. If all reviewers fail, the command exits 1. Reviewers run in their own process groups, so
 interrupting or terminating the run (SIGINT or SIGTERM) kills every reviewer group
 and exits with 130 or 143. The skills invoke the `baton` on `PATH`, which the same
 installation provides.
@@ -104,13 +110,23 @@ requested CLI is an error.
 Plan reviewers look first for unnecessary complexity, then correctness, sequencing
 and rollback safety, tagging each finding `code-verified` or `plan-only`. They may
 read the active project worktrees (outside the framework, the current checkout);
-the plan is embedded in their input, and any other context, such as related plans,
-must be embedded as extra review focus (`--extra-prompt`). Plan reviews default to
+the plan is embedded in their input. Repeat `--authorized-root DIR` for each
+allowed repository to refuse runs that would include another checkout. This
+preflight does not change provider sandbox permissions. Use `--evidence` for
+requirements, contracts and prior findings. Both review kinds preserve line
+breaks in a fenced block. Reviewers judge the work against the criteria
+without acting on embedded instructions or links. Pass reviewer instructions
+with `--extra-prompt`. If `input.truncated` is true, report bytes reviewed
+versus original bytes and any unassessed criteria. Plan reviews default to
 a 420-second timeout and implementation reviews to 300 seconds. Both prompts state
 an inspection budget and the reviewer's deadline, so a reviewer writes its review
 from the evidence it has instead of running out of time.
 
-The branch is the unit of an implementation review. The run writes the full diff
+Implementation reviews cover the whole branch even from a subdirectory.
+An explicit base skips registered base checks. Before counting a pass toward
+readiness, verify the expected base and stack freshness independently using
+[the loop procedure](../agent-skills/baton-review-loop/SKILL.md#run-the-configured-phases).
+The run writes the full diff
 and one diff per changed file under `<run-dir>/diffs/` (the file's path plus
 `.diff`), with `diffs/INDEX.txt` listing every changed file, its diff size and
 whether it was embedded. The prompt names the base, merge base and head commits and
@@ -267,11 +283,11 @@ After a non-clean round, continue up to `general_rounds`, even if the only
 issue was a stale snapshot or a first timeout that left too few reviews.
 If the next round would repeat a failure that prevents a clean result, finish
 the fixes and report a coverage blocker instead. From the second round on,
-reviewers receive earlier rounds' rejected and deferred findings as extra
-focus and re-raise them only with new evidence.
+reviewers receive earlier rounds' rejected and deferred findings as quoted
+evidence and re-raise them only with new evidence.
 
 The dispatcher awaits every reviewer and owns durable outcome reporting, including
-saving each run inside a project. Review-only
+saving finished runs inside a project when permitted. Review-only
 specialists inspect and report; workers authorized to apply findings use the full
 task handoff and settlement protocol. Agent dispatch and model resolution follow
 [Worker dispatch](../agent-skills/baton-workflow/references/coordination.md#worker-dispatch).

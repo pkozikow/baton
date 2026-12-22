@@ -161,7 +161,7 @@ class RetirementMixin(ManagerCore):
             raise ProjectError(f"Worktree tip differs from its branch: {path}")
         status = git(path, "status", "--porcelain", "--untracked-files=all")
         warnings = [f"Dirty or untracked files in {path}:\n{status}"] if status else []
-        notes = unarchived_notes(path, self.artifact_directory(project))
+        notes = unarchived_notes(entry, self.artifact_directory(project))
         if notes:
             warnings.append(f"Unarchived ignored notes in {path}; read the installed baton-retro skill and archive them first:\n"
                             + "\n".join(notes[:20]) + ("\n..." if len(notes) > 20 else ""))
