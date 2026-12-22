@@ -225,6 +225,19 @@ class SkillsInstallTest(unittest.TestCase):
         for reference in ("coordination.md", "branches-lifecycle.md"):
             self.assertIn("../../baton-catch-up/SKILL.md", (workflow / "references" / reference).read_text())
 
+    def test_installed_babysit_is_explicit_and_managed(self) -> None:
+        target = self.root / "skills"
+        installed = install_skills([target])
+        skill = target / "baton-babysit"
+        self.assertEqual(installed.count(skill), 1)
+        self.assertEqual(skill.resolve(), bundled_skills() / "baton-babysit")
+        self.assertIn("disable-model-invocation: true", (skill / "SKILL.md").read_text())
+        metadata = (skill / "agents/openai.yaml").read_text()
+        self.assertIn("allow_implicit_invocation: false", metadata)
+        self.assertIn("$baton-babysit", metadata)
+        manifest = json.loads((target / MANIFEST).read_text())
+        self.assertEqual(manifest["links"][skill.name], str(skill.resolve()))
+
     def test_installed_workflow_supports_discovery_before_ownership(self) -> None:
         target = self.root / "skills"
         install_skills([target])

@@ -16,6 +16,8 @@ All other skills require explicit invocation, with both
   branch lifecycle, plus project discovery from any directory.
 - [`baton-catch-up`](#project-catch-up): read-only assessment of external changes
   and decisions for the current project.
+- [`baton-babysit`](#monitor-project-pull-requests): owner-led PR monitoring and
+  authorized follow-up.
 - `baton-plan`: planning, plan readiness, implementation, independent execution QA,
   and multi-branch coordination.
 - `baton-peer-review`: the review dispatcher for plan reviews, branch peer reviews
@@ -47,6 +49,15 @@ current progress, recommended artifact updates and outstanding decisions,
 including earlier ones. It flags gaps in the evidence. The assessment leaves
 project state unchanged and defers normal owner duties such as retiring merged
 members until regular work resumes.
+
+## Monitor project pull requests
+
+Invoke `/baton-babysit` explicitly in the project's owner session. It checks
+existing failures and review feedback, monitors PRs for up to 600 seconds by
+default and services project coordination while waiting. It reports pending
+actions and owners when time runs out or a decision is needed. Authorize any
+publication or other PR mutations within their existing workflow rules.
+See [PR status and wait](projects.md#pr-status-and-wait) for the CLI evidence.
 
 ## Evidence during implementation
 
