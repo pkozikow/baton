@@ -336,6 +336,7 @@ raise SystemExit(1 if match == "protect" else 0)
         status = self._json_cli("status", "--selector", "p3")
         self.make_repo("beta")
         self.cli("add", "beta", "--selector", "p3")
+        self.record.with_name("p7.json").write_text("{")
         result = self._json_cli("wait", "--selector", "p3", "--since", status["cursor"], code=1)
         self.assertEqual(result["reason"], "selection_changed")
         self.assertIsNone(result["cursor"])
@@ -403,3 +404,17 @@ raise SystemExit(1 if match == "protect" else 0)
         self._fixture(check="SUCCESS")
         result = self.run_command([*invocation, "4"], projects.SCRIPT.parents[1])
         self.assertEqual(json.loads(result.stdout)["reason"], "matched")
+
+    def test_resuming_does_not_repeat_stable_completion(self):
+        self._fixture(check="SUCCESS")
+        command = [sys.executable, "-c",
+            "import sys; from baton import pr_command; pr_command.INTERVAL=.06; "
+            "raise SystemExit(pr_command.main(sys.argv[1:]))",
+            "wait", "--selector", "p3", "--json", "--timeout", "2.2", "--until"]
+        green = self.run_command([*command, "green"], projects.SCRIPT.parents[1])
+        first = json.loads(green.stdout)
+        self.assertEqual([event["kind"] for event in first["changes"]], ["stable_completion"])
+        resumed = self.run_command([*command, "any-change", "--since", first["cursor"]],
+                                   projects.SCRIPT.parents[1], ok=False)
+        self.assertEqual(resumed.returncode, 3, resumed.stdout + resumed.stderr)
+        self.assertEqual(json.loads(resumed.stdout)["changes"], [])

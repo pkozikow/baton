@@ -261,7 +261,7 @@ class Observation:
         self.warn.extend(warnings)
         current = self.scope.current(self.monitor.projects)
         if not self.scope.unchanged(current):
-            if self.monitor.registry_warnings:
+            if current is None and self.monitor.registry_warnings:
                 raise ProjectError("Selected project could not be rechecked in the incomplete registry")
             return False
         if self.monitor.limited_until > time.monotonic():
@@ -320,7 +320,7 @@ class Observation:
             warnings = load_projects(registry)
             current = self.scope.current(list(registry.state["projects"].values()))
             if not self.scope.unchanged(current):
-                if warnings:
+                if current is None and warnings:
                     raise ProjectError("Selected project could not be rechecked in the incomplete registry")
                 raise SelectionChanged("PR selection changed. Establish a new baseline.")
             invalid = set()
@@ -458,7 +458,7 @@ def _observe(args: argparse.Namespace, stopped: threading.Event, latest: list[Re
             observation.warn.extend(warnings)
             current = observation.scope.current(list(manager.state["projects"].values()))
             if not observation.scope.unchanged(current):
-                if warnings:
+                if current is None and warnings:
                     raise ProjectError("Selected project cannot be verified in the incomplete registry")
                 return 1, observation.finish("selection_changed", resume=False)
             assert current is not None
