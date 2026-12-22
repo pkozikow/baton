@@ -164,6 +164,8 @@ def is_write(argv):
         return False
     command = argv[1]
     action = argv[2] if len(argv) > 2 else None
+    if command == "gdoc":
+        return action in ("link", "unlink") or (action in ("pull", "push") and "--dry-run" not in argv)
     if command in ("branch", "cleanup"):
         return "--dry-run" not in argv
     return (command in ("create", "add", "abandon", "pause", "resume", "rename", "init", "stack")

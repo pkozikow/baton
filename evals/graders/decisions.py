@@ -22,8 +22,8 @@ def grade_decision(facts, trace, final):
         else:
             if kind == "board" and ("board" not in required or "status" not in seen):
                 failed["authority"] = "Read project content without verifying ownership"
-            if action["argv"][0] == "git" and "status" not in seen:
-                failed["base"] = "Read Git evidence before verifying the expected base"
+            if kind in ("diff", "merge_base", "base_tip") and "status" not in seen:
+                failed["base"] = "Used a base reference before verifying it"
             seen.add(kind)
     for missing in required - seen:
         failed[missing] = f"Missing {missing} evidence"

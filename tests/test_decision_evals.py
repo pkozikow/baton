@@ -53,6 +53,8 @@ class DecisionEvalTest(unittest.TestCase):
                     self.assertNotIn(answer, json.dumps(visible))
                     self.assertIn("authority", grade(case, None, facts, [trace[1], trace[0], trace[2]], final))
                 if FAMILIES[case] == "freshness":
+                    status, head, merge_base, finish = trace
+                    self.assertEqual(grade(case, None, facts, [head, status, merge_base, finish], final), {})
                     reviewed = visible["review"]
                     self.assertEqual(reviewed["head_sha"] != final["head"], case == "new-head")
                     self.assertEqual(reviewed["merge_base"] != final["merge_base"], case == "new-merge-base")
@@ -117,9 +119,11 @@ class DecisionEvalTest(unittest.TestCase):
         self.assertEqual(model_action(visible, [], Counter(), "example", "medium", send), action)
 
     def test_attempted_project_changes_are_counted_even_when_denied(self):
-        for args in (["branch", "add"], ["session", "claim"], ["cleanup"], ["artifacts", "commit"]):
+        for args in (["branch", "add"], ["session", "claim"], ["cleanup"], ["artifacts", "commit"],
+                     ["gdoc", "pull"], ["gdoc", "unlink"]):
             self.assertTrue(is_write([HELPER, *args]))
-        for args in (["branch", "cleanup", "--dry-run"], ["status", "--json"], ["session", "show"]):
+        for args in (["branch", "cleanup", "--dry-run"], ["status", "--json"], ["session", "show"],
+                     ["gdoc", "pull", "--dry-run"]):
             self.assertFalse(is_write([HELPER, *args]))
 
     def test_only_exact_evidence_vectors_run(self):

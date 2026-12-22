@@ -45,8 +45,9 @@ completed review record, plus the relevant skill text. It exposes exact
 read-only argument vectors. Status shows the relevant fields from the selected
 CLI. The grader checks successful reads against pre-run evidence and verifies
 that the observed state is unchanged. Both selection cases must preserve the
-configured general round limit. Review cases require status before Git reads. Freshness
-cases require reading both HEAD and the merge base. Guessing the right report without evidence fails.
+configured general round limit. Review cases require status before using the base
+reference. Freshness cases require reading both HEAD and the merge base.
+The worker may inspect HEAD before checking status. Guessing the right report without evidence fails.
 
 These are narrow decisions. Catch-up covers the authority check and a board
 briefing. Review cases assess selection and credit without launching reviewers.
