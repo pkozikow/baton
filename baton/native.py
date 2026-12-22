@@ -18,9 +18,18 @@ def github_repository(source: Path) -> str | None:
     return github_repository_for_remote(git(source, "config", "--get", "remote.origin.url", check=False))
 
 
+GITHUB_OWNER = r"[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?"
+GITHUB_REPO = r"[A-Za-z0-9._-]+?"
+
+
 def github_repository_for_remote(remote: str) -> str | None:
-    match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?", remote)
-    return f"github.com/{match.group(1)}" if match else None
+    match = re.fullmatch(
+        rf"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)({GITHUB_OWNER})/({GITHUB_REPO})(?:\.git)?/?",
+        remote,
+    )
+    if match is None or match.group(2) in (".", ".."):
+        return None
+    return f"github.com/{match.group(1)}/{match.group(2)}"
 
 
 def retirement_pr(source: Path, branch_name: str, sha: str, *, integrated: bool) -> dict[str, Any] | None:

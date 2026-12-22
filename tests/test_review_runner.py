@@ -497,7 +497,8 @@ class PlanReviewGoldenTest(ReviewRunnerFixture):
         claude_session = self.reviewer(result, "claude")["attempts"][0]["session_id"]
         self.assertEqual(calls["claude"][0]["args"], [*CLAUDE_REVIEW_ARGS, "--session-id", claude_session, "--", prompt])
         self.assertEqual(calls["claude"][0]["stdin"], self.plan.read_text())
-        self.assertEqual(calls["cursor"][0]["args"], ["--print", "--output-format", "text", "--mode", "ask", "--trust"])
+        self.assertEqual(calls["cursor"][0]["args"],
+                         ["--print", "--output-format", "text", "--mode", "ask", "--sandbox", "enabled", "--trust"])
         self.assertEqual(calls["cursor"][0]["stdin"], combined_text)
         # Only the encoded input is exposed in AGY's sandbox working directory.
         work = run_dir / "golden-plan-review-agy.work"
@@ -598,7 +599,7 @@ class PlanReviewGoldenTest(ReviewRunnerFixture):
                          ["--model", "opus", "--", (run_dir / "golden-plan-review.prompt.txt").read_text()])
         self.assertEqual(calls["codex"][0]["args"][1:3], ["--model", "vendor/x y"])
         self.assertEqual(calls["agy"][0]["args"][8:10], ["--model", "gem"])
-        self.assertEqual(calls["cursor"][0]["args"][6:], ["--model", "comp"])
+        self.assertEqual(calls["cursor"][0]["args"][8:], ["--model", "comp"])
         self.assertTrue((run_dir / "golden-plan-review-codex-vendor-x-y.md").is_file())
         self.assertIn("codex model: vendor/x y", result.stdout.splitlines())
 
@@ -621,7 +622,7 @@ class PlanReviewGoldenTest(ReviewRunnerFixture):
         # agy's tier has no saved effort, so it gets the default.
         self.assertEqual(calls["agy"][0]["args"][8:12], ["--model", "gem", "--effort", "high"])
         # Cursor has no effort control.
-        self.assertEqual(calls["cursor"][0]["args"][6:], ["--model", "comp"])
+        self.assertEqual(calls["cursor"][0]["args"][8:], ["--model", "comp"])
         self.assertEqual({name: self.reviewer(result, name)["attempts"][0].get("reasoning") for name in calls},
                          {"claude": "xhigh", "codex": "max", "agy": "high", "cursor": None})
 
