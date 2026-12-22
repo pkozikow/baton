@@ -4,6 +4,7 @@ Every page escapes the values it shows with html.escape. Markdown travels escape
 <pre data-markdown> and is rendered in the browser with raw HTML disabled.
 """
 
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import html
@@ -283,6 +284,22 @@ def pr_evidence(record: dict[str, Any], signals: list[tuple[str, str]]) -> str:
     return f"<li><strong>{heading}</strong>" + (" · " + " · ".join(details) if details else "") + "</li>"
 
 
+def slot_summary(levels: dict[str, list[str]], group: str) -> str:
+    signals = levels.get(group) or levels["unknown"]
+    if not signals:
+        return "No current signal"
+    labels = Counter()
+    for signal in signals:
+        label, _, detail = signal.partition(" · ")
+        if label.startswith("Unanswered question from "):
+            label = "Unanswered question"
+        elif label == "Review snapshot" and detail:
+            label = detail.partition(" · ")[0].capitalize()
+        labels[label] += 1
+    items = [label if count == 1 else f"{label} ×{count}" for label, count in labels.items()]
+    return " · ".join(items[:2]) + (f" +{len(items) - 2} more" if len(items) > 2 else "")
+
+
 def attention_page(manager: Any, projects: list[dict[str, Any]], evidence: dict[str, dict[str, Any]],
                    observations: list[dict[str, Any]], registry_warnings: list[str],
                    monitor_warnings: list[str], observed_at: str) -> Page:
@@ -290,13 +307,17 @@ def attention_page(manager: Any, projects: list[dict[str, Any]], evidence: dict[
     by_project: dict[str, list[dict[str, Any]]] = {}
     for record in observations:
         by_project.setdefault(record.get("project", ""), []).append(record)
-    sections: dict[str, list[str]] = {key: [] for key in ATTENTION_GROUPS}
+    totals = Counter()
+    rows = []
     for slot in SLOT_NAMES:
         project = slots.get(slot)
         if project is None:
             empty = "Unknown · Slot assignment could not be verified" if registry_warnings else "Free slot"
-            sections["attention" if registry_warnings else "idle"].append(
-                f'<li class="dashboard-free" data-slot="{slot}"><strong>{slot}</strong> <span>{empty}</span></li>')
+            group = "attention" if registry_warnings else "idle"
+            totals[group] += 1
+            rows.append(f'<tbody data-slot="{slot}" class="dashboard-{group}"><tr>'
+                        f'<th scope="row" title="{ATTENTION_GROUPS[group]}">{slot}</th>'
+                        f'<td colspan="5" class="muted">{empty}</td></tr></tbody>')
             continue
         uuid = project["uuid"]
         local = evidence.get(uuid, {"unknown": ["Local scan deferred."]})
@@ -313,14 +334,14 @@ def attention_page(manager: Any, projects: list[dict[str, Any]], evidence: dict[
                 pulls.append(pr_evidence(record, signals))
             for key, text in signals:
                 levels.setdefault(key, []).append(text)
-        unknown = levels["unknown"] or any(record.get("warning") for record in by_project.get(uuid, []))
+            if record.get("warning"):
+                levels["unknown"].append("PR status unavailable")
         group = next((key for key in ("attention", "follow_up", "working") if levels[key]),
-                     "attention" if unknown else "idle")
+                     "attention" if levels["unknown"] else "idle")
+        totals[group] += 1
         action = ("Human" if local.get("human") else "Owner") if group in ("attention", "follow_up") else ""
         reasons = [(key, text) for key in ("attention", "follow_up", "working", "unknown", "info")
                    for text in dict.fromkeys(local.get(key, []))]
-        if group == "idle":
-            reasons.insert(0, ("info", "Assigned · No current signal"))
         reason_items = "".join(
             f'<li class="dashboard-reason-{key}">'
             + ("<strong>Unknown</strong> · " if key == "unknown" else "") + f"{e(text)}</li>"
@@ -333,35 +354,42 @@ def attention_page(manager: Any, projects: list[dict[str, Any]], evidence: dict[
         counts_label = " · ".join(f"{count} {state.replace('_', ' ')}" for state, count in counts.items())
         board = link(project_url(uuid, "/board#unanswered"), "Board")
         review_link = link(project_url(uuid, "/reviews"), "Reviews")
-        metadata = [e(f"Owner {owner_label(project)}")]
-        if counts_label:
-            metadata.append(e(counts_label))
-        elif local.get("board_observed_at") and local.get("task_counts") is not None:
-            metadata.append("0 tasks")
-        if local.get("last_activity"):
-            metadata.append("Last board activity " + observed_time(local["last_activity"], age=True) + " (advisory)")
+        if not counts_label and local.get("board_observed_at") and local.get("task_counts") is not None:
+            counts_label = "0 tasks"
+        activity = observed_time(local.get("last_activity"), age=True) or "—"
+        metadata = e(f"{owner_label(project)} · {project.get('state')} · {repositories(project)}")
         entries_html = (f'<ul class="dashboard-pulls">{"".join(pulls)}</ul>' if pulls else "")
         entries_html += f'<ul class="dashboard-reviews">{reviews}</ul>' if reviews else ""
         badge = f'<span class="badge">{action}</span>' if action else ""
-        sections[group].append(
-            f'<li class="dashboard-card" data-slot="{slot}"><article>'
-            f'<header><h4><span class="dashboard-slot">{slot}</span> '
-            f'{link(project_url(uuid), project["name"])}</h4>{badge}</header>'
-            f'<p class="dashboard-meta muted">{" · ".join(metadata)}</p>'
-            f'{reasons_html}{entries_html}<nav aria-label="{e(project["name"])} evidence">{board} {review_link}</nav>'
-            '</article></li>')
-    groups = []
-    for key, title in ATTENTION_GROUPS.items():
-        cards = sections[key]
-        groups.append(f'<section class="dashboard-group dashboard-{key}"><h3>{title}'
-                      f'<span class="dashboard-count">{len(cards)}</span></h3>'
-                      + (f'<ul class="dashboard-cards">{"".join(cards)}</ul>' if cards else "") + '</section>')
+        summary = slot_summary(levels, group)
+        status = ATTENTION_GROUPS[group]
+        rows.append(
+            f'<tbody data-slot="{slot}" class="dashboard-{group}"><tr>'
+            f'<th scope="row" title="{status}">{slot}</th>'
+            f'<td class="dashboard-project">{link(project_url(uuid), project["name"])}</td>'
+            f'<td class="dashboard-status"><button type="button" aria-expanded="false" '
+            f'aria-controls="evidence-{uuid}" title="{status} · {e(summary)}">'
+            f'<span class="dashboard-label">{status} · </span>{badge}<span class="dashboard-summary">{e(summary)}</span>'
+            f'</button></td>'
+            f'<td class="dashboard-tasks">{e(counts_label) or "—"}</td>'
+            f'<td class="dashboard-activity">{activity}</td>'
+            f'<td class="dashboard-links">{board} {review_link}</td></tr>'
+            f'<tr id="evidence-{uuid}" hidden><td colspan="6" class="dashboard-details">'
+            f'<p class="muted">{metadata} · {e(counts_label) or "Tasks unknown"} · Last board activity {activity} (advisory)</p>'
+            f'{reasons_html}{entries_html}</td></tr></tbody>')
+    legend = "".join(f'<span class="dashboard-{key}">{title} <b>{totals[key]}</b></span>'
+                     for key, title in ATTENTION_GROUPS.items())
     warnings = "".join(f"<li><strong>Unknown</strong> · {e(warning)}</li>"
                        for warning in [*registry_warnings, *monitor_warnings])
     clock = observed_time(observed_at).replace("<time ", "<time data-observed ", 1)
-    heading = f'<p class="dashboard-updated muted">Local scan {clock}</p>'
+    heading = (f'<div class="dashboard-legend">{legend}'
+               f'<span class="dashboard-updated muted">Local scan {clock}</span></div>')
     heading += f'<ul class="notice dashboard-warnings">{warnings}</ul>' if warnings else ""
-    return Page("Coordinator slots", heading + "".join(groups), fragment=True)
+    grid = ('<table class="dashboard-table" aria-labelledby="dashboard-title"><thead><tr>'
+            '<th>Slot</th><th>Project</th><th>Status</th><th class="dashboard-tasks">Tasks</th>'
+            '<th class="dashboard-activity">Board activity</th><th>Links</th></tr></thead>'
+            + "".join(rows) + "</table>")
+    return Page("Coordinator slots", heading + grid, fragment=True)
 
 
 def find_project(manager: Any, uuid: str) -> dict[str, Any] | None:

@@ -22,6 +22,10 @@ minute when hidden. Browsers can throttle or suspend hidden tabs. Return to the
 page to refresh immediately. Search, paused and archived lists and other pages
 still refresh on reload. Tabs share local scans and one PR monitor per server.
 
+Slots stay in p1–p10 order. The colored marks match the legend above the table.
+Select a status to expand its board signals, PR changes and review snapshots.
+Open rows stay expanded for the same project across automatic refreshes.
+
 - **Needs attention** highlights unanswered questions, held failures, cancelled
   prerequisites, interrupted reviews, pending operations, branch problems and PR
   failures or conflicts. **Human** indicates an unanswered question addressed

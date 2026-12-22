@@ -47,7 +47,7 @@ class DashboardTest(unittest.TestCase):
         self.assertFalse(marker.exists())
         fragment = self.page("/attention")
         self.assertNotIn("<!doctype", fragment)
-        self.assertEqual(sorted(re.findall(r'data-slot="(p\d+)"', fragment)), sorted(views.SLOT_NAMES))
+        self.assertEqual(re.findall(r'data-slot="(p\d+)"', fragment), list(views.SLOT_NAMES))
         self.assertIn(">Human</span>", fragment)
         self.assertIn(f'href="/project/{self.uuid}/board#unanswered"', fragment)
         questions = self.page(f"/project/{self.uuid}/board")
@@ -75,7 +75,15 @@ class DashboardTest(unittest.TestCase):
         ]
         page = views.attention_page(manager, [follow_up, unknown, working, project], evidence, rows, [], [],
                                     "2026-12-21T00:00:00+00:00").body
-        self.assertEqual(re.findall(r'data-slot="(p\d+)"', page), ["p3", "p4", "p1", "p2", *views.SLOT_NAMES[4:]])
+        self.assertEqual(re.findall(r'data-slot="(p\d+)"', page), list(views.SLOT_NAMES))
+        self.assertEqual(re.findall(r'data-slot="p\d+" class="dashboard-(\w+)"', page),
+                         ["follow_up", "working", "attention", "attention", *(["idle"] * 6)])
+        self.assertIn('class="dashboard-legend"', page)
+        self.assertIn('Needs attention <b>2</b>', page)
+        self.assertIn('Idle <b>6</b>', page)
+        self.assertEqual(page.count('aria-expanded="false"'), 4)
+        self.assertIn(f'aria-controls="evidence-{self.uuid}"', page)
+        self.assertIn(f'<tr id="evidence-{self.uuid}" hidden>', page)
         self.assertIn(">Owner</span>", page)
         self.assertNotIn(">Human</span>", page)
         self.assertIn("2 open", page)
@@ -84,6 +92,16 @@ class DashboardTest(unittest.TestCase):
         self.assertIn('&lt;Unknown&gt;', page)
         self.assertIn('href="https://github.com/test/alpha/pull/3"', page)
         self.assertNotIn("javascript:", page)
+        idle = views.attention_page(manager, [project], {self.uuid: {}}, [], [], [], "2026-12-21T00:00:00+00:00")
+        self.assertIn('data-slot="p3" class="dashboard-idle"', idle.body)
+        self.assertIn("No current signal", idle.body)
+        self.assertEqual(idle.body.count("Free slot"), 9)
+
+    def test_summary_groups_repeated_signals_and_limits_the_visible_list(self):
+        reasons = ["Unanswered question from worker to owner · yesterday"] * 4
+        reasons += ["Held task failure · task", "CI failed", "Merge conflict"]
+        self.assertEqual(views.slot_summary({"attention": reasons}, "attention"),
+                         "Unanswered question ×4 · Held task failure +2 more")
 
     def test_attention_refuses_cross_origin_and_never_repairs_staging(self) -> None:
         registry = self.projects / ".git" / "baton"

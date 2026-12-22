@@ -129,8 +129,8 @@ diagrams, the live board and tasks, review runs, search and pull request state.
 baton web --port 0 --open
 ```
 
-The home page groups all ten slots by what needs attention and compares committed
-work with its latest review. Add `--notify` for desktop summaries of PR changes
+The home page shows slots p1 through p10 in order. Expand a status to see what
+needs attention and compare committed work with its latest review. Add `--notify` for desktop summaries of PR changes
 while the dashboard is open. To monitor from a terminal, run
 `baton watch --all --notify` or `baton watch --selector PROJECT --wait --json`.
 

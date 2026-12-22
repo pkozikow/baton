@@ -213,6 +213,18 @@
     let timer, inFlight, lastUpdate;
     let refreshOnReturn = false;
 
+    function expand(button, open) {
+      button.setAttribute('aria-expanded', String(open));
+      button.closest('tr').nextElementSibling.hidden = !open;
+    }
+
+    dashboard.addEventListener('click', event => {
+      const button = event.target.closest('button[aria-controls]');
+      if (button) {
+        expand(button, button.getAttribute('aria-expanded') !== 'true');
+      }
+    });
+
     function schedule() {
       clearTimeout(timer);
       timer = setTimeout(refresh, document.hidden ? 60000 : 15000);
@@ -237,13 +249,20 @@
         if (!observed || controller.signal.aborted || inFlight !== controller) {
           throw new Error('Dashboard fragment unavailable');
         }
+        const expanded = new Set(Array.from(dashboard.querySelectorAll('button[aria-expanded="true"]'),
+          button => button.getAttribute('aria-controls')));
+        for (const button of template.content.querySelectorAll('button[aria-controls]')) {
+          if (expanded.has(button.getAttribute('aria-controls'))) {
+            expand(button, true);
+          }
+        }
         const active = document.activeElement;
         if (dashboard.contains(active)) {
           const slot = active.closest('[data-slot]')?.dataset.slot;
-          const links = Array.from(template.content.querySelectorAll('a'));
-          const next = links.find(link =>
-            link.getAttribute('href') === active.getAttribute('href') &&
-            link.textContent === active.textContent &&
+          const controls = Array.from(template.content.querySelectorAll('a, button'));
+          const key = active.matches('button') ? 'aria-controls' : 'href';
+          const next = controls.find(link =>
+            link.getAttribute(key) === active.getAttribute(key) &&
             link.closest('[data-slot]')?.dataset.slot === slot);
           dashboard.replaceChildren(template.content);
           (next || heading).focus({ preventScroll: true });
