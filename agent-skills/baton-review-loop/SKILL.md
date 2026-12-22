@@ -75,9 +75,10 @@ for this branch and invocation. Capture the initial comparison before any
 dispatch. Before every dispatch refresh the implementation brief and include
 the current finding table in `Evidence`, carrying every prior disposition
 with a one-line reason from the first subsequent pass. Shorten supporting
-excerpts to fit the existing review input budget. If the compact table still
-cannot fit, prioritize open and reopened findings, record omitted history as
-an evidence gap and retain the complete table in the audit record. Report
+excerpts to fit the existing review input budget and the local CLI argument
+limit for `--evidence`. If the compact table still cannot fit, prioritize
+open and reopened findings, record omitted history as an evidence gap and
+retain the complete table in the audit record. Report
 evidence gaps and unembedded diffs under the existing coverage rules. In
 `Extra review focus`, ask reviewers to verify relevant accepted issues and
 to revisit rejected or deferred issues only with new evidence.
@@ -97,8 +98,9 @@ run ID, in existing board notes when authorized and in the final report.
 
 ## Run the Configured Phases
 
-At any point, stop and report the blocker for a required external dependency,
-failed approval or unresolved scope decision, and stop when the user asks.
+At any point, stop when the user asks or when an external dependency, failed
+approval or unresolved scope decision blocks the phase. When a blocker affects
+a single finding, follow the finding-specific stopping rule in step 6.
 
 Report a preflight refusal or `no_changes` and stop without clean credit.
 For failed or interrupted runs, report available coverage and apply the retry
@@ -109,8 +111,10 @@ and the merge base recomputed from HEAD and the expected reliable base with
 the run's `head_sha` and `merge_base`. Advance of the base tip alone preserves
 freshness when the merge base stays the same. Keep the checkout free of
 interfering changes. If the snapshot differs, recheck findings against the
-current candidate and withhold clean credit for the pass.
-Make this determination before applying the pass's own fixes.
+current candidate and withhold clean credit for the pass. Also compare the
+run's head and merge base with the brief. Revalidate findings that relied
+on stale brief evidence against the current candidate before edits. Make
+these determinations before applying the pass's own fixes.
 
 1. Resolve the assigned worktree. Use `Base ref: default` unless instructed
    otherwise. An explicit base bypasses the runner's stack checks. In a
@@ -201,10 +205,10 @@ still count. A probe adds no reviewer or QA coverage.
 
 ## Handle changes after the loop
 
-Whenever the handoff candidate changes, refresh the pinned comparisons,
-apply the growth check and recheck affected accepted findings against the
-final commit. Keep unverified issues open and record the missing check, even
-after QA changes with no passes remaining.
+When the handoff candidate or its merge base changes, refresh the pinned
+comparisons, apply the growth check and recheck affected accepted findings
+against the final commit. Keep unverified issues open and record the missing
+check, even after QA changes with no passes remaining.
 
 For mechanical changes such as formatting, non-behavioral P3 fixes or
 unchanged-patch rebases with unaffected behavior, run affected checks and label
