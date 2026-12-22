@@ -10,7 +10,8 @@ import unittest
 from unittest import mock
 
 from baton.errors import ProjectError
-from baton.gdoc import adopt_text, context, gws, header, image_size, pull_text, read_structure, revision_rejected
+from baton.gdoc import (Block, MERMAID_CONFIG, adopt_text, context, gws, header, image_size, pull_text,
+                        read_structure, render, revision_rejected)
 
 import test_project_manager as fixtures
 from test_project_manager import artifact_path
@@ -299,6 +300,29 @@ class TransformTest(unittest.TestCase):
                                         + block(SECOND, "image=kix.b") + "\n" + block(THIRD, "image=kix.c")))
         # A second adoption leaves one header and the marks as they are.
         self.assertEqual(adopt_text(new, read_structure(doc), DOC), new)
+
+    def test_render_passes_strict_mermaid_config_to_mmdc(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            captured = Path(directory) / "captured-config.json"
+            fake = Path(directory) / "mmdc"
+            fake.write_text(
+                f"#!{sys.executable}\n"
+                "import json, struct, sys, zlib\n"
+                "from pathlib import Path\n"
+                "args = sys.argv[1:]\n"
+                f"Path({str(captured)!r}).write_text(Path(args[args.index('-c') + 1]).read_text())\n"
+                "def chunk(kind, data):\n"
+                "    return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data) & 0xFFFFFFFF)\n"
+                "pixels = zlib.compress(b'\\x00\\xff\\xff\\xff')\n"
+                "Path(args[args.index('-o') + 1]).write_bytes(\n"
+                "    b'\\x89PNG\\r\\n\\x1a\\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0))\n"
+                "    + chunk(b'IDAT', pixels) + chunk(b'IEND', b''))\n"
+            )
+            fake.chmod(0o755)
+            with mock.patch.dict(os.environ, MMDC_BIN=str(fake)):
+                png = render(Block(first=0, fence=0, end=3, source=FIRST))
+            self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+            self.assertEqual(json.loads(captured.read_text()), MERMAID_CONFIG)
 
 
 class GdocCommandTest(unittest.TestCase):

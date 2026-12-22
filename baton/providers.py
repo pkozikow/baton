@@ -560,8 +560,8 @@ class CodexProvider(Provider):
         # read-only rather than workspace-write: workspace-write also allows writes to /tmp. The approval
         # policy goes through exec's --config: exec ignores a top-level -a, and a resolved on-request policy
         # would route escalations to a configured approvals_reviewer instead of denying them.
-        command = [self.executable(), "exec", "--config", 'approval_policy="never"', "-C", str(workspace),
-                   "-s", "read-only"]
+        command = [self.executable(), "exec", "--config", 'approval_policy="never"', *CODEX_NO_PLUGINS,
+                   "-C", str(workspace), "-s", "read-only"]
         if session_id is not None:
             command.append("fork")
         command.append("--skip-git-repo-check")
@@ -1080,7 +1080,7 @@ PROVIDERS: dict[str, Provider] = {
         subagent_guidance="Use the `invoke_subagent` tool to start a fresh subagent."),
     "cursor": CursorProvider(
         # Fresh doctor/review directories need workspace trust even in read-only ask mode.
-        "cursor", "agent", args=("--print", "--output-format", "text", "--mode", "ask", "--trust"),
+        "cursor", "agent", args=("--print", "--output-format", "text", "--mode", "ask", "--sandbox", "enabled", "--trust"),
         prompt_delivery=PROMPT_STDIN, default_enabled=False, read_dir_flag="--add-dir",
         session_env="CURSOR_CONVERSATION_ID",
         skill_dir=".agents/skills",

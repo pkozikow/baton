@@ -310,6 +310,10 @@ class RetroRunnerTest(unittest.TestCase):
         self.assertEqual(result["uuid"], self.project["uuid"])
         self.assertEqual(self.execute("raise Exception('must not launch')")["status"], "complete")
         self.assertEqual(result["attempt"], 1)
+        directory = state_directory(self.layout, self.project)
+        self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+        for path in (directory / "state.json", Path(result["log"]), Path(result["stderr_log"])):
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_conflicting_draft_project_marker_is_not_success(self) -> None:
         text = f"Project UUID: {uuid.uuid4()}\nOwner session: {self.project['uuid']}\n"
@@ -506,7 +510,8 @@ print("BATON_RETRO_DRAFT_BEGIN\\n" + text + "\\nBATON_RETRO_DRAFT_END")
                 args = invocation["args"]
                 self.assertTrue(invocation["stdin"])
                 if provider == "codex":
-                    self.assertEqual(args, ["exec", "--config", 'approval_policy="never"', "-C", invocation["cwd"],
+                    self.assertEqual(args, ["exec", "--config", 'approval_policy="never"', "--config",
+                                            "features.plugins=false", "-C", invocation["cwd"],
                                             "-s", "read-only", "fork", "--skip-git-repo-check",
                                             project["owner"]["session_id"], "-"])
                 else:

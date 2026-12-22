@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, Callable
+from typing import Any, BinaryIO, Callable
 import uuid
 
 from .doctor_freshness import require_trusted_runtime
@@ -233,6 +233,11 @@ def archive_scan(layout: Path, artifact_directory: Callable[[dict[str, Any]], Pa
     return {"candidates": candidates, "skipped": skipped, "errors": errors}
 
 
+def _open_private_log(path: Path) -> BinaryIO:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    return os.fdopen(os.open(path, flags, 0o600), "wb")
+
+
 def _execute(command: list[str], cwd: Path, prompt: str, directory: Path, project: dict[str, Any],
              output: Path, timeout: int, publish: Callable[[Path], None] | None = None,
              environment: dict[str, str] | None = None, *, private_draft: bool = False,
@@ -250,7 +255,7 @@ def _execute(command: list[str], cwd: Path, prompt: str, directory: Path, projec
     try:
         # The draft is recovered from stdout alone: harnesses such as codex exec echo the prompt (which
         # quotes the marker lines) and repeat the final message on stderr.
-        with Path(state["log"]).open("xb") as log, Path(state["stderr_log"]).open("xb") as errors:
+        with _open_private_log(Path(state["log"])) as log, _open_private_log(Path(state["stderr_log"])) as errors:
             def record_child() -> None:
                 # Popen waits for exec, so saving identity before exec closes the orphan-launch gap.
                 state["process_group"] = os.getpid()
@@ -329,7 +334,7 @@ def execute_retro(layout: Path, project: dict[str, Any], output: Path, command: 
     if prompt_delivery not in (PROMPT_ARGV, PROMPT_STDIN):
         raise ProjectError(f"Unknown prompt delivery: {prompt_delivery}")
     directory = state_directory(layout, project)
-    directory.mkdir(parents=True, exist_ok=True)
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     with (directory / "lock").open("a+b") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

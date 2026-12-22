@@ -12,7 +12,7 @@ import test_project_stacks as stack_fixtures
 
 sys.path.insert(0, str(fixtures.SCRIPT.parent.parent))
 from baton.errors import NativeOperationPending, ProjectError
-from baton.native import integrated_stack, merged_pr, native_catalog
+from baton.native import github_repository_for_remote, integrated_stack, merged_pr, native_catalog
 
 
 class NativeCatalogTest(unittest.TestCase):
@@ -86,6 +86,34 @@ class NativeCatalogTest(unittest.TestCase):
         for version in (0, -1, 1.0):
             with self.subTest(version=version):
                 self.assert_rejected_without_writes({"schemaVersion": version, "stacks": [self.stack]})
+
+    def test_github_repository_for_remote_validates_owner_and_repo_segments(self) -> None:
+        valid = {
+            "https://github.com/octocat/hello-world": "github.com/octocat/hello-world",
+            "https://github.com/octocat/hello-world.git": "github.com/octocat/hello-world",
+            "https://github.com/octocat/hello-world/": "github.com/octocat/hello-world",
+            "git@github.com:my-org/.github.git": "github.com/my-org/.github",
+            "ssh://git@github.com/a/repo_1.2.git": "github.com/a/repo_1.2",
+        }
+        for remote, expected in valid.items():
+            with self.subTest(remote=remote):
+                self.assertEqual(github_repository_for_remote(remote), expected)
+        invalid = (
+            "https://github.com/../users",
+            "https://github.com/./users",
+            "https://github.com/octocat/..",
+            "https://github.com/octocat/.",
+            "https://github.com/octocat/..git",
+            "https://github.com/octocat/...git",
+            "https://github.com/-octocat/repo",
+            "https://github.com/octocat-/repo",
+            "https://github.com/octocat/repo/extra",
+            "https://github.com/octocat\u00e9/repo",
+            "https://github.com/octocat/rep\u00f6",
+        )
+        for remote in invalid:
+            with self.subTest(remote=remote):
+                self.assertIsNone(github_repository_for_remote(remote))
 
 
 class PRProofFixture(unittest.TestCase):

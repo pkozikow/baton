@@ -46,6 +46,13 @@ DOC_URL = re.compile(r"https://docs\.google\.com/document/(?:u/\d+/)?d/([\w-]+)(
 REVISION_REJECTED = re.compile(r"The required revision ID '[^'\n]*' does not match the latest revision\.")
 BATCH_TIMEOUT = 60
 RENDER_SCALE = 2
+MERMAID_CONFIG = {
+    "securityLevel": "strict",
+    "htmlLabels": False,
+    "flowchart": {"htmlLabels": False},
+    "secure": ["secure", "securityLevel", "startOnLoad", "maxTextSize", "suppressErrorRendering", "maxEdges",
+               "dompurifyConfig", "htmlLabels", "flowchart"],
+}
 PUSH_RETRY = ("Before retrying, run baton gdoc push --dry-run PATH. Follow the preview and check comments for every "
               "listed target.")
 GWS_HINT = "install the Google Workspace CLI (gws) and sign in with `gws auth login`"
@@ -528,11 +535,15 @@ def create_doc(name: str, content: bytes, content_type: str) -> str:
 
 def render(block: Block) -> bytes:
     with tempfile.TemporaryDirectory(prefix="baton-gdoc-render-") as directory:
-        source, image = Path(directory) / "diagram.mmd", Path(directory) / "diagram.png"
+        source = Path(directory) / "diagram.mmd"
+        image = Path(directory) / "diagram.png"
+        config = Path(directory) / "mermaid.json"
         source.write_text(block.source)
+        config.write_text(json.dumps(MERMAID_CONFIG))
         try:
             result = subprocess.run([tool("mmdc", "MMDC_BIN", MMDC_HINT), "-i", str(source), "-o", str(image),
-                                     "-w", "1600", "-s", str(RENDER_SCALE), "-q"], capture_output=True, text=True, timeout=120)
+                                     "-c", str(config), "-w", "1600", "-s", str(RENDER_SCALE), "-q"],
+                                    capture_output=True, text=True, timeout=120)
         except subprocess.TimeoutExpired as error:
             raise ProjectError(f"mmdc timed out rendering the block at {block.describe()}.") from error
         if result.returncode or not image.is_file():
