@@ -29,7 +29,8 @@ from typing import Any, TextIO
 from . import review_records
 from .configuration import configured_branch_prefix, effective_paths, read_config, read_raw_config
 from .errors import NoProject, ProjectError
-from .providers import (PROVIDERS, REVIEW_KILL_GRACE_SECS, ProcessGroups, Provider, ReviewRequest, _nonempty, process_start,
+from .providers import (PROVIDERS, REVIEW_KILL_GRACE_SECS, REVIEW_TIMEOUT_KEYS, ProcessGroups, Provider, ReviewRequest,
+                        _nonempty, process_start,
                         effective_review_models, kill_groups_on_signals, resolve_review_model,
                         reviewer_providers, reviewer_selection, slugify, tier_effort)
 from .review_records import write_record
@@ -147,8 +148,8 @@ def prepare(kind: str, reviewers_csv: str, environ: Mapping[str, str], warnings:
     """
     settings = KINDS[kind]
     prefix = settings.env_prefix
-    default_timeout = _non_negative(f"{prefix}_TIMEOUT_SECS",
-                                    environ.get(f"{prefix}_TIMEOUT_SECS") or str(settings.default_timeout))
+    variable = f"{prefix}_TIMEOUT_SECS"
+    run_timeout = _non_negative(variable, environ[variable]) if environ.get(variable) else None
     key = f"{kind}_review_model"
     try:
         config = read_config()
@@ -173,7 +174,12 @@ def prepare(kind: str, reviewers_csv: str, environ: Mapping[str, str], warnings:
             continue
         provider = PROVIDERS[harness]
         variable = f"{prefix}_{provider.env_name}_TIMEOUT_SECS"
-        timeout = _non_negative(variable, environ[variable]) if environ.get(variable) else default_timeout
+        definition = config.get("reviewers", {}).get(name, {})
+        timeout = definition.get(REVIEW_TIMEOUT_KEYS[kind], settings.default_timeout)
+        if run_timeout is not None:
+            timeout = run_timeout
+        if environ.get(variable):
+            timeout = _non_negative(variable, environ[variable])
         try:
             selection = selections.get(name, reviewer_selection(config, name))
             model = resolve_review_model(harness, selection, config.get("model_tiers", {}))

@@ -252,7 +252,7 @@ native Claude to implementation reviews.
 ```
 
 Use the provider's model ID or a tier from its `model_tiers`. All reviewers using
-that provider share its tier mappings, effort settings, executable and timeout.
+that provider share its tier mappings, effort settings and executable.
 OpenCode accepts a variant suffix such as `#high`. A model specified for a review
 kind or focus overrides the named model. Names start with a lowercase letter and
 contain up to 48 lowercase letters, digits, underscores or hyphens. A name such as
@@ -273,6 +273,23 @@ last definition leaves an empty reviewer set for workflows without a saved map.
 Run records
 keep the underlying provider and record a distinct reviewer name when different.
 Each reviewer has separate output, logs and retry history.
+
+### Reviewer timeouts
+
+Set either timeout independently on a named reviewer. Values are positive whole
+seconds. Implementation timeouts also apply to focused reviews.
+
+```sh
+baton config set --reviewer-timeout cursor.implementation=420 --reviewer-timeout cursor.plan=480
+baton config set --reviewer-timeout cursor.plan=default
+```
+
+The first command saves `implementation_timeout_seconds` and `plan_timeout_seconds`
+inside `reviewers.cursor`. The second removes only the plan override. Changing a
+reviewer's model or provider preserves both settings. For each review kind, Baton
+uses the provider-specific environment override first, then the run-wide environment
+override, then the saved reviewer timeout. The built-in defaults are 420 seconds
+for plans and 300 seconds for implementations.
 
 ### Review overrides
 

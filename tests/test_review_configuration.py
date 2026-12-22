@@ -38,6 +38,29 @@ class ReviewConfigurationTest(unittest.TestCase):
         self.config.parent.mkdir(parents=True, exist_ok=True)
         self.config.write_text(json.dumps(data))
 
+    def test_reviewer_timeouts_survive_model_changes_and_clear_independently(self) -> None:
+        self.cli("set", "--reviewer", "fast=cursor:first", "--reviewer-timeout", "fast.plan=480",
+                 "--reviewer-timeout", "fast.implementation=360")
+        self.cli("set", "--reviewer", "fast=cursor:second")
+        data = json.loads(self.cli("show").stdout)
+        self.assertEqual(data["reviewers"]["fast"], {"provider": "cursor", "model": "second",
+                                                     "plan_timeout_seconds": 480, "implementation_timeout_seconds": 360})
+        data = json.loads(self.cli("set", "--reviewer-timeout", "fast.plan=default").stdout)
+        self.assertNotIn("plan_timeout_seconds", data["reviewers"]["fast"])
+        self.assertEqual(data["reviewers"]["fast"]["implementation_timeout_seconds"], 360)
+
+    def test_invalid_reviewer_timeouts_fail_before_writing(self) -> None:
+        definition = {"provider": "cursor", "model": "default"}
+        self.save({"reviewers": {"fast": definition}})
+        before = self.config.read_bytes()
+        for value in ("unknown.plan=300", "fast.other=300", "fast.plan=-1", "fast.plan=0", "fast.plan=0.5"):
+            self.cli("set", "--reviewer-timeout", value, ok=False)
+        self.cli("set", "--selector", "p1", "--reviewer-timeout", "fast.plan=300", ok=False)
+        self.assertEqual(self.config.read_bytes(), before)
+        for value in (None, True, "300", -1, 0, 1.5):
+            self.save({"reviewers": {"fast": {**definition, "plan_timeout_seconds": value}}})
+            self.assertIn("plan_timeout_seconds", self.cli("show", ok=False).stderr)
+
     def test_named_reviewers_resolve_defaults_overrides_and_native_workers(self) -> None:
         result = self.cli("set", "--reviewer", "claude=opencode:claude-agent/opus#high",
                           "--reviewer", "gpt=opencode:strong", "--model-tier", "opencode.strong=openai/astra#high",
