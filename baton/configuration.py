@@ -17,7 +17,7 @@ from .gitutil import write_json
 from .review_loop import (REVIEW_LOOP_MODES, effective_review_loop, review_focus_catalog,
                           resolved_focused_review_models, review_project)
 from .providers import (MODEL_OPTIONS, MODEL_TIERS, REVIEW_MODEL_OPTIONS, default_review_models, effective_models,
-                        provider_settings, resolved_models, resolved_worker_efforts, validate_model_tier_effort,
+                        provider_settings, reviewer_providers, resolved_models, resolved_worker_efforts, validate_model_tier_effort,
                         validate_model_tiers, validate_review_models, validate_tier_names)
 
 
@@ -110,8 +110,9 @@ def read_config(*, validate_model_references: bool = True) -> dict[str, Any]:
     validate_repo_aliases(config.get("repo_aliases", {}))
     validate_model_tiers(config.get("model_tiers", {}))
     validate_model_tier_effort(config.get("model_tier_effort", {}))
+    routes = reviewer_providers(config)
     for key in MODEL_OPTIONS:
-        validate_review_models(key, config.get(key, {}))
+        validate_review_models(key, config.get(key, {}), routes if key in REVIEW_MODEL_OPTIONS else None)
         if validate_model_references:
             effective_models(config, key)
     return config
@@ -170,6 +171,9 @@ def main(argv: list[str] | None = None) -> int:
                                                                "resolved_worker_model", "resolved_worker_effort"))
     initializer.add_argument("--preserve-review-loop", action="store_true")
     setter.add_argument("--selector")
+    setter.add_argument("--reviewer", action="append", default=[], metavar="NAME=PROVIDER:MODEL",
+                        help="Define a named reviewer (repeatable)")
+    setter.add_argument("--remove-reviewer", action="append", default=[], metavar="NAME")
     setter.add_argument("--inherit-review-loop", action="store_true")
     setter.add_argument("--focused-review-model", action="append", default=[], metavar="AREA.PROVIDER=MODEL")
     setter.add_argument("--remove-focused-review-model", action="append", default=[], metavar="AREA.PROVIDER")
@@ -205,12 +209,13 @@ def main(argv: list[str] | None = None) -> int:
     for key in PATH_OPTIONS:
         setter.add_argument("--" + key.replace("_", "-"), type=Path)
     for key in MODEL_OPTIONS:
-        setter.add_argument("--" + key.replace("_", "-"), action="append", default=[], metavar="PROVIDER=MODEL",
+        target_name = "PROVIDER" if key == "worker_model" else "REVIEWER"
+        setter.add_argument("--" + key.replace("_", "-"), action="append", default=[], metavar=f"{target_name}=MODEL",
                             help=("Guide owner sessions to use this worker model (repeatable; default gives no guidance)"
                                   if key == "worker_model" else
-                                  "Set a provider review model (repeatable; default uses the provider's own default)"))
-        setter.add_argument("--remove-" + key.replace("_", "-"), action="append", default=[], metavar="PROVIDER",
-                            help="Remove a provider from this model map (repeatable)")
+                                  "Set a reviewer model (repeatable; default uses the named model or CLI default)"))
+        setter.add_argument("--remove-" + key.replace("_", "-"), action="append", default=[], metavar=target_name,
+                            help="Remove an entry from this model map (repeatable)")
     args = parser.parse_args(argv)
     try:
         selector = getattr(args, "selector", None)
@@ -248,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
                 config["review_loop"] = effective_review_loop(config)
             for key in MODEL_OPTIONS:
                 if key in REVIEW_MODEL_OPTIONS:
-                    config.setdefault(key, default_review_models())
+                    config.setdefault(key, default_review_models(config))
                 else:
                     config[key] = default_review_models() | config.get(key, {})
             if json.dumps(config, sort_keys=True) != original:
@@ -262,7 +267,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("--inherit-review-loop requires --selector and is exclusive with review-loop changes")
             if args.clear_focused_review_models and (args.focused_review_model or args.remove_focused_review_model):
                 raise ValueError("--clear-focused-review-models is exclusive with model assignment/removal")
-            if args.selector and (args.repo_alias or args.remove_repo_alias or args.model_tier
+            if args.selector and (args.reviewer or args.remove_reviewer or args.repo_alias or args.remove_repo_alias or args.model_tier
                     or args.remove_model_tier or args.model_tier_effort or args.remove_model_tier_effort
                     or args.branch_prefix is not None or args.dedicated_artifacts_branch is not None
                     or args.artifacts_merge_method is not None
@@ -271,6 +276,22 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("Project --selector accepts only review-loop flags")
             changes = {key: str(getattr(args, key).expanduser().resolve())
                        for key in PATH_OPTIONS if getattr(args, key) is not None}
+            original_routes = reviewer_providers(config)
+            if args.reviewer or args.remove_reviewer:
+                definitions = config.get("reviewers", {})
+                for name in args.remove_reviewer:
+                    definitions.pop(name, None)
+                for assignment in args.reviewer:
+                    name, _, target = assignment.partition("=")
+                    provider, separator, model = target.partition(":")
+                    if not separator:
+                        raise ValueError("--reviewer requires NAME=PROVIDER:MODEL")
+                    if name in args.remove_reviewer:
+                        raise ValueError(f"Cannot set and remove reviewer {name} in one command")
+                    definitions[name] = {"provider": provider, "model": model}
+                if definitions:
+                    config["reviewers"] = definitions
+            routes = reviewer_providers(config)
             model_changes = {}
             model_removals = {}
             for key in MODEL_OPTIONS:
@@ -280,9 +301,10 @@ def main(argv: list[str] | None = None) -> int:
                     if not separator:
                         raise ValueError(f"--{key.replace('_', '-')} must use PROVIDER=MODEL")
                     additions[provider] = model
-                validate_review_models(key, additions)
+                validate_review_models(key, additions, routes if key in REVIEW_MODEL_OPTIONS else None)
                 removals = getattr(args, "remove_" + key)
-                validate_review_models(key, dict.fromkeys(removals, "default"))
+                validate_review_models(key, dict.fromkeys(removals, "default"),
+                                       original_routes | routes if key in REVIEW_MODEL_OPTIONS else None)
                 if set(additions) & set(removals):
                     raise ValueError(f"Cannot set and remove the same provider in {key} in one command")
                 if additions:
@@ -295,7 +317,8 @@ def main(argv: list[str] | None = None) -> int:
             effort_changes, effort_removals = _tier_changes("model_tier_effort", "model-tier-effort", "EFFORT",
                                                             args.model_tier_effort, args.remove_model_tier_effort)
             validate_model_tier_effort(effort_changes)
-            if (not changes and not args.repo_alias and not args.remove_repo_alias and not model_changes
+            if (not changes and not args.reviewer and not args.remove_reviewer
+                    and not args.repo_alias and not args.remove_repo_alias and not model_changes
                     and not model_removals and not tier_changes and not tier_removals and not effort_changes
                     and not effort_removals and args.branch_prefix is None and args.dedicated_artifacts_branch is None
                     and args.artifacts_merge_method is None and not loop_mutation and not args.inherit_review_loop):
@@ -328,7 +351,7 @@ def main(argv: list[str] | None = None) -> int:
             for key in MODEL_OPTIONS:
                 if key in model_changes or key in model_removals:
                     # An absent review map means the defaults, so removal must start from them to stick.
-                    models = config.setdefault(key, default_review_models() if key in REVIEW_MODEL_OPTIONS else {})
+                    models = config.setdefault(key, default_review_models(config) if key in REVIEW_MODEL_OPTIONS else {})
                     for provider in model_removals.get(key, ()):
                         models.pop(provider, None)
                     models.update(model_changes.get(key, {}))
@@ -419,7 +442,8 @@ def main(argv: list[str] | None = None) -> int:
             "branch_prefix": manager.branch_prefix,
             "dedicated_artifacts_branch": manager.dedicated_artifacts_branch,
             "artifacts_merge_method": manager.artifacts_merge_method,
-            "providers": provider_settings(), "model_tiers": config.get("model_tiers", {}),
+            "providers": provider_settings(), "reviewers": config.get("reviewers", {}),
+            "model_tiers": config.get("model_tiers", {}),
             "model_tier_effort": config.get("model_tier_effort", {}),
             "resolved_worker_effort": resolved_worker_efforts(config),
             "review_loop": config.get("review_loop", {}) if preserve else effective_review_loop(config, project),

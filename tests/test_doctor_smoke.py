@@ -96,6 +96,13 @@ class DoctorSmokeTests(unittest.TestCase):
     def calls(self) -> list[dict]:
         return [json.loads(line) for line in self.record.read_text().splitlines()]
 
+    def test_named_reviewers_smoke_test_their_underlying_provider(self) -> None:
+        checks = model_checks({"reviewers": {"first": {"provider": "claude", "model": "opus"},
+                                             "second": {"provider": "claude", "model": "sonnet"}}})
+        self.assertTrue(all(check["status"] == "pass" for check in checks), checks)
+        self.assertCountEqual([(call["provider"], call["args"][call["args"].index("--model") + 1])
+                               for call in self.calls()], [("claude", "opus"), ("claude", "sonnet")])
+
     def test_defaults_use_actual_adapters_without_model_flags(self) -> None:
         os.environ['CODEX_MODEL'] = 'ignored-environment-model'
         checks = model_checks({})
