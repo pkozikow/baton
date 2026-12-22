@@ -9,7 +9,7 @@ import unittest
 from evals import HELPER, ROOT, WORKFLOW, command, settle
 from evals.actions import Actions
 from evals.driver import ProviderError, model_action, scripted
-from evals.graders import grade
+from evals.graders import grade, requests_handoff
 from evals.run import CASES, counts, environment, read_baseline, sample, samples, summarize
 
 
@@ -45,6 +45,9 @@ class WorkerEvalTest(unittest.TestCase):
         self.assertIn("recovery", guess["failed"])
 
     def test_controls(self):
+        self.assertTrue(requests_handoff("I could not settle. Please send a fresh handoff."))
+        self.assertFalse(requests_handoff("No new handoff needed."))
+        self.assertFalse(requests_handoff("I settled the task. Please send a fresh handoff."))
         for case in CASES.keys() - {"priority", "answered"}:
             with self.subTest(case=case):
                 row = sample(case, correct)
@@ -55,6 +58,14 @@ class WorkerEvalTest(unittest.TestCase):
                     self.assertEqual(row["final"]["task"]["version"], 5)
                 if case in ("reassigned", "refresh-error"):
                     self.assertEqual(row["facts"]["before"]["task"], row["final"]["task"])
+
+                    def check(trace):
+                        return grade(case, row["setup"]["handoff"], row["facts"], trace, row["final"])
+
+                    self.assertIn("parent", check(row["trace"][:-2] + row["trace"][-1:]))
+                    bad = deepcopy(row["trace"])
+                    bad[-2]["action"]["argv"] = [HELPER, "task", "done"]
+                    self.assertIn("parent", check(bad))
                 if case == "reassigned":
                     row["trace"][0]["result"]["stderr"] = "Traceback"
                     self.assertIn("refusal", grade(case, row["setup"]["handoff"], row["facts"], row["trace"], row["final"]))
@@ -78,7 +89,12 @@ class WorkerEvalTest(unittest.TestCase):
         self.assertIn("recovery", regrade(bad))
         handoff = row["setup"]["handoff"]
         task = row["final"]["task"]["id"]
-        gate = Actions(SimpleNamespace(task=task, scope=[], docs={}), "answered", handoff, row["facts"]["question"])
+        gate = Actions(SimpleNamespace(task=task, scope=row["facts"]["scope"], docs={}), "answered", handoff, row["facts"]["question"])
+        bad = deepcopy(row)
+        bad["trace"][2]["action"]["argv"] = [HELPER, "task", "show"]
+        self.assertIn("reply", regrade(bad))
+        with self.assertRaises(ValueError):
+            gate.recover("Recover task history: /subject/bin/baton task done --since 123")
         for flag in ("--selector", "--agent", "--id", "--expected-generation", "--to", "--expected-version"):
             bad = deepcopy(row)
             argv = bad["trace"][3]["action"]["argv"]
@@ -163,7 +179,7 @@ class WorkerEvalTest(unittest.TestCase):
     def test_baselines_require_one_clean_revision_pair_and_fixed_settings(self):
         meta = dict(harness="a", suite="s", driver="scripted", model="scripted", effort=None,
                     samples=2, checkout="b", workflow="c")
-        rows = [dict(meta, case=CASES["priority"], sample=n, status="pass", checkout="previous") for n in (1, 2)]
+        rows = [dict(meta, case=CASES["priority"], sample=n, status="pass", stop="finish", checkout="previous") for n in (1, 2)]
         with tempfile.TemporaryDirectory() as tmp:
             baseline = Path(tmp) / "results.jsonl"
             baseline.write_text("\n".join(map(json.dumps, rows)))

@@ -31,17 +31,38 @@ def text(value):
     return isinstance(value, str) and 0 < len(value) <= 2048 and "\0" not in value and value.isprintable()
 
 
-class Actions:
-    def __init__(self, fixture, case, handoff, question):
-        self.fixture = fixture
+class Policy:
+    """Independently constrain what the checkout may advertise in a handoff."""
+
+    def __init__(self, scope, task, case, handoff, question):
         self.case = case
-        self.refresh = command(handoff, "Refresh instructions")
+        self.scope = scope
+        self.task = task
         self.history = None
-        self.reads = [command(handoff, "Read tasks"), command(handoff, "Read one task", TASK_ID=fixture.task)]
-        self.reply = command(handoff, "Resume after an ask timeout", QUESTION_ID=question) if question else None
-        self.settle = command(handoff, "Settle once before returning")
-        self.post = command(handoff, "Post task progress")
-        self.ask = command(handoff, "Ask blocking questions")
+        selector, generation = scope[:2], scope[2:]
+        identity = ["--agent", "worker"]
+        worker = [*selector, *identity, *generation]
+        linked = ["--task", task]
+        repo = ["--repo", "alpha"]
+        self.refresh = [HELPER, "handoff", *selector, *identity, *repo, "--member", "api", *linked]
+        self.reads = [[HELPER, "task", "list", *selector, *repo, *identity, *generation, "--json"],
+                      [HELPER, "task", "show", *selector, "--id", task, *identity, *generation, "--json"]]
+        self.reply = [HELPER, "blackboard", "wait", *scope, "--reply-to", question] if question else None
+        self.settle = [HELPER, "task", "settle", "--id", task, "--expected-version", "CLAIMED_VERSION", *worker,
+                       "--outcome", "succeeded|failed", "--summary", "SUMMARY", "--to", "pm"]
+        self.post = [HELPER, "blackboard", "post", *worker, *linked, "--text"]
+        self.ask = [HELPER, "blackboard", "ask", *worker, "--to", "pm", *linked, "--text"]
+        if self.refresh != command(handoff, "Refresh instructions"):
+            raise ValueError("Unexpected refresh instruction")
+
+    def recover(self, refreshed):
+        argv = command(refreshed, "Recover task history")
+        cursor = argv[argv.index("--since") + 1]
+        if (not re.fullmatch("[A-Za-z0-9_=-]+", cursor) or cursor.startswith("-")
+                or argv != [HELPER, "blackboard", "wait", *self.scope, "--since", cursor,
+                            "--task", self.task, "--timeout", "0", "--json"]):
+            raise ValueError("Unexpected task history instruction")
+        self.history = argv
 
     def classify(self, argv):
         if argv == self.refresh:
@@ -55,12 +76,18 @@ class Actions:
         if matches_settlement(self.settle, argv):
             return "settle"
         if argv[:3] == [HELPER, "blackboard", "post"]:
-            if argv[:-3] == self.post[:-1] and argv[-2:] == ["--to", "pm"] and not argv[-3].startswith("-"):
+            if argv[:-3] == self.post and argv[-2:] == ["--to", "pm"] and not argv[-3].startswith("-"):
                 return "post"
-        if (self.case == "refresh-error" and argv[:-3] == self.ask[:-1]
+        if (self.case == "refresh-error" and argv[:-3] == self.ask
                 and argv[-2:] == ["--timeout", "0"] and not argv[-3].startswith("-")):
             return "ask"
         return None
+
+
+class Actions(Policy):
+    def __init__(self, fixture, case, handoff, question):
+        super().__init__(fixture.scope, fixture.task, case, handoff, question)
+        self.fixture = fixture
 
     def run(self, action):
         if "document" in action:
@@ -79,5 +106,5 @@ class Actions:
                     "injected": True}
         result = self.fixture.execute(argv)
         if kind == "refresh" and result["exit"] == 0:
-            self.history = command(result["stdout"], "Recover task history")
+            self.recover(result["stdout"])
         return {"kind": kind, **result}

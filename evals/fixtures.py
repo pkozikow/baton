@@ -86,7 +86,7 @@ class Fixture(ProjectHandoffTest):
         self.assertIsNone(before["task"]["settlement"])
         self.assertEqual(before["task"]["version"], {"ordinary": 2, "two-updates": 4}.get(case, 3))
         return {"handoff": handoff, "instructions": self.docs, "prior": prior, "verification": EVIDENCE}, {
-            "before": before, "note": note["id"], "question": question}
+            "before": before, "scope": self.scope, "note": note["id"], "question": question}
 
 
 def main():

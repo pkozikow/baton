@@ -40,7 +40,7 @@ def fixture(case, checkout, workflow):
 
     with tempfile.TemporaryDirectory() as directory:
         args = [sys.executable, "-m", "evals.fixtures", str(checkout), str(workflow / "agent-skills/baton-workflow"), case]
-        with subprocess.Popen(args, cwd=ROOT, env=environment(Path(directory)), text=True, start_new_session=True,
+        with subprocess.Popen(args, cwd=ROOT, env=environment(Path(directory).resolve()), text=True, start_new_session=True,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
             previous = signal.signal(signal.SIGALRM, expired)
             prior_term = signal.signal(signal.SIGTERM, terminate)
@@ -177,7 +177,8 @@ def read_baseline(path, meta, cases):
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     wanted = {(CASES[c], n) for c in cases for n in range(1, meta["samples"] + 1)}
     keys = ("harness", "suite", "driver", "model", "effort", "samples")
-    if (len(rows) != len(wanted) or {(r["case"], r["sample"]) for r in rows} != wanted
+    if (any(r["stop"] == "revision_drift" for r in rows)
+            or len(rows) != len(wanted) or {(r["case"], r["sample"]) for r in rows} != wanted
             or any(r[k] != meta[k] for r in rows for k in keys)
             or any(r["status"] not in ("pass", "fail", "error") for r in rows)
             or len({(r["checkout"], r["workflow"]) for r in rows}) != 1
@@ -238,9 +239,17 @@ def main():
     rows = []
     with (run / "results.jsonl").open("w") as results:
         for row in samples(cases, meta, decide, checkout, workflow):
+            try:
+                current = revisions(checkout, workflow)
+            except (OSError, subprocess.SubprocessError):
+                current = None
+            if not current or any(current[k] != meta[k] for k in current):
+                row.update(status="error", stop="revision_drift")
             rows.append(row)
             print(json.dumps(row), file=results, flush=True)
             print(row["case"], row["sample"], row["status"], row["stop"], *row["failed"], flush=True)
+            if row["stop"] == "revision_drift":
+                break
     (run / "summary.md").write_text(summarize(rows, baseline))
     return 2 if any(r["status"] == "error" for r in rows) else int(any(r["status"] == "fail" for r in rows))
 
