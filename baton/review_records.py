@@ -14,7 +14,7 @@ import re
 import shutil
 import stat
 import sys
-from typing import Any
+from typing import Any, Callable
 
 from .artifacts import open_artifact, read_artifact, unsafe_artifact_path
 from .errors import NoProject, ProjectError
@@ -35,7 +35,7 @@ def temporary_root() -> Path:
     return Path(os.environ.get("TMPDIR") or "/tmp")
 
 
-def process_alive(pid: Any, started: Any) -> bool:
+def process_alive(pid: Any, started: Any, *, start: Callable[[int], str | None] = process_start) -> bool:
     if type(pid) is not int or pid <= 0:
         return False
     try:
@@ -47,13 +47,13 @@ def process_alive(pid: Any, started: Any) -> bool:
     if not isinstance(started, str):
         return True
     # The PID exists; when ps cannot tell its start time, err on the side of a live run.
-    current = process_start(pid)
+    current = start(pid)
     return current is None or current == started
 
 
-def effective_status(record: dict[str, Any]) -> str:
+def effective_status(record: dict[str, Any], *, start: Callable[[int], str | None] = process_start) -> str:
     status = str(record.get("status"))
-    if status == "running" and not process_alive(record.get("pid"), record.get("pid_start")):
+    if status == "running" and not process_alive(record.get("pid"), record.get("pid_start"), start=start):
         return "interrupted"
     return status
 
@@ -112,13 +112,19 @@ def _saved_root(manager: Any, project: dict[str, Any] | None) -> Path | None:
     return None if project is None else manager.artifact_directory(project) / "reviews"
 
 
-def _records(directories: list[Path]) -> list[tuple[Path, dict[str, Any]]]:
+def _records(directories: list[Path], errors: list[Path] | None = None) -> list[tuple[Path, dict[str, Any]]]:
     found = []
     for directory in directories:
         try:
-            found.append((directory, read_record(directory / RECORD)))
-        except (OSError, ValueError):
+            data = read_artifact(directory, PurePosixPath(RECORD), limit=RECORD_LIMIT)
+            if len(data) > RECORD_LIMIT:
+                raise ValueError("Review record exceeds the read limit.")
+            found.append((directory, validate_record(json.loads(data), directory / RECORD)))
+        except FileNotFoundError:
             continue
+        except (OSError, ValueError, RecursionError):
+            if errors is not None:
+                errors.append(directory)
     return found
 
 
@@ -130,12 +136,13 @@ def _own_directory(path: Path) -> bool:
     return stat.S_ISDIR(details.st_mode) and details.st_uid == os.getuid()
 
 
-def unsaved_runs(project: dict[str, Any] | None) -> list[tuple[Path, dict[str, Any]]]:
+def unsaved_runs(project: dict[str, Any] | None, *, errors: list[Path] | None = None) -> list[tuple[Path, dict[str, Any]]]:
     root = temporary_root()
     # Another local user can create directories in a shared temporary root; only the caller's own runs count.
     directories = sorted(path for kind in RUN_DIRECTORY_KINDS for path in root.glob(f"{kind}.*") if _own_directory(path))
-    return [(directory, record) for directory, record in _records(directories)
-            if project is None or (record.get("project") or {}).get("uuid") == project["uuid"]]
+    return [(directory, record) for directory, record in _records(directories, errors)
+            if project is None or (isinstance(record.get("project"), dict)
+                                   and record["project"].get("uuid") == project["uuid"])]
 
 
 def _saved(saved_root: Path | None) -> list[tuple[Path, dict[str, Any]]]:
@@ -144,34 +151,37 @@ def _saved(saved_root: Path | None) -> list[tuple[Path, dict[str, Any]]]:
     return _records(sorted(path for path in saved_root.iterdir() if path.is_dir() and not path.name.startswith(".")))
 
 
-def saved_runs_safely(directory: Path) -> list[tuple[Path, dict[str, Any]]]:
+def saved_runs_safely(directory: Path, *, errors: list[Path]) -> list[tuple[Path, dict[str, Any]]]:
     """Saved runs of an artifact directory, read without following a symlink at any path component."""
     if unsafe_artifact_path(directory) or not directory.is_dir():
+        errors.append(directory)
         return []
     try:
         descriptor = open_artifact(directory, PurePosixPath("reviews"))
-    except (OSError, ValueError):
+        try:
+            with os.scandir(descriptor) as scan:
+                names = sorted(item.name for item in scan if not item.name.startswith(".")
+                               and not item.is_file(follow_symlinks=False))
+        finally:
+            os.close(descriptor)
+    except FileNotFoundError:
         return []
-    try:
-        if not stat.S_ISDIR(os.fstat(descriptor).st_mode):
-            return []
-        with os.scandir(descriptor) as scan:
-            names = sorted(item.name for item in scan
-                           if not item.name.startswith(".") and item.is_dir(follow_symlinks=False))
-    finally:
-        os.close(descriptor)
+    except (OSError, ValueError):
+        errors.append(directory)
+        return []
     found = []
     for name in names:
         relative = PurePosixPath("reviews", name, RECORD)
         try:
             data = read_artifact(directory, relative, limit=RECORD_LIMIT)
             if len(data) > RECORD_LIMIT:
-                continue
+                raise ValueError("Review record exceeds the read limit.")
             record = validate_record(json.loads(data), directory / relative)
-        except (OSError, ValueError):
-            continue
-        if record["id"] == name:
+            if record["id"] != name:
+                raise ValueError("Saved record ID differs from its directory.")
             found.append((directory / "reviews" / name, record))
+        except (OSError, ValueError, RecursionError):
+            errors.append(directory / relative)
     return found
 
 

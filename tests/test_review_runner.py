@@ -1179,7 +1179,9 @@ class PeerReviewGoldenTest(ReviewRunnerFixture):
             result = self.review("--kind=implementation", "--reviewers=claude", "--authorized-root", str(self.repo),
                                  "--evidence", "Prior finding\nAlready triaged", "main", cwd=cwd)
             directory = self.run_dir(result)
-            self.assertEqual(self.record(result)["status"], "completed")
+            record = self.record(result)
+            self.assertEqual(record["status"], "completed")
+            self.assertEqual(record["diff_root"], str(self.repo.resolve()))
             prompt = (directory / "feature-review.prompt.txt").read_text()
             self.assertIn("Review context", prompt)
             self.assertEqual(prompt.count("\n```text\nPrior finding\nAlready triaged\n```"), 1)

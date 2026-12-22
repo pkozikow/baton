@@ -14,9 +14,40 @@ The server runs in the foreground and stops with Ctrl-C (or SIGTERM). It binds
 `127.0.0.1` only; there is no option to listen on other interfaces. A port that
 is already in use is reported and the command exits with status 1.
 
-Pages show the state at the time they load; reload to refresh. Every request reads
-the registry afresh, so creations, renames, pauses, slot reassignments and archives
-appear on the next load.
+## Dashboard
+
+The home page loads a local slot list without contacting GitHub. With JavaScript
+enabled, the live slot area refreshes every 15 seconds while visible and once a
+minute when hidden. Browsers can throttle or suspend hidden tabs. Return to the
+page to refresh immediately. Search, paused and archived lists and other pages
+still refresh on reload. Tabs share local scans and one PR monitor per server.
+
+Slots stay in p1–p10 order. The colored marks match the legend above the table.
+Select a status to expand its board signals, PR changes and review snapshots.
+Open rows stay expanded for the same project across automatic refreshes.
+
+- **Needs attention** highlights unanswered questions, held failures, cancelled
+  prerequisites, interrupted reviews, pending operations, branch problems and PR
+  failures or conflicts. **Human** indicates an unanswered question addressed
+  exactly to `human`. Other follow-up goes to the owner. Board activity is advisory.
+- **Ready for follow-up** includes review drift, a merged live member and recent
+  review, comment or check changes. The latest change stays until superseded.
+- **Working** shows running reviews, in-progress tasks and pending checks.
+- **Idle** distinguishes free slots from projects with no current signal.
+
+Unknown or stale evidence can mean a busy board, missing registry data, an
+incomplete scan or an unavailable lookup. Board links include unanswered questions
+older than the recent post list, up to 200 questions with human questions first.
+The Reviews page compares local committed HEAD and merge base with the latest
+completed general implementation review covering the whole branch with at least
+one successful reviewer. For older runs without a recorded diff root, only runs
+launched at the checkout root qualify. Check coverage separately.
+No fetch occurs. A matching snapshot says nothing about uncommitted files or approval.
+
+Run `baton web --open --notify` to get desktop summaries without running a second
+command. Only dashboard refreshes request new rounds. The server finishes any
+round in progress when the last tab closes. For unattended waits, see
+[Watching pull requests](projects.md#watching-pull-requests).
 
 ## Views
 
@@ -45,7 +76,7 @@ appear on the next load.
   as `baton search`, with excerpts linking to the matching artifact.
 - **Pull requests**: the project page looks up each recorded branch's pull
   requests with `gh pr list` after it loads. Each call has 5 seconds, the whole
-  lookup 15 seconds, and a repository stops at its first failure. A missing source
+  lookup 15 seconds, and successful results remain visible alongside failures. A missing source
   checkout, a non-GitHub remote, a missing `gh` or a failed call shows
   "unavailable"; the rest of the page does not depend on the network.
 
@@ -75,7 +106,9 @@ not subject to [runtime write protection](installation.md#runtime-write-protecti
 
 ## Safety model
 
-The UI is meant for the local user only and has no authentication.
+Use the dashboard only on a trusted single-user host. It has no authentication.
+Other local users can read project files, questions and PR details that the
+launching user's GitHub account can access.
 
 - Requests whose `Host` header is not `127.0.0.1:PORT` are refused, which stops
   DNS rebinding. When a browser sends `Sec-Fetch-Site`, only `same-origin` and
@@ -97,7 +130,7 @@ The UI is meant for the local user only and has no authentication.
 
 ## Limits
 
-- No live updates or auto-refresh, no actions (claim, post, cleanup, launch).
+- Only the dashboard slot area refreshes automatically. No project actions are available.
 - Code worktrees, provider transcripts, unsaved worktree notes, sealed board
   databases and the output files of unsaved review runs are not browsable.
 - Relative links work between artifact files. A relative link inside a board

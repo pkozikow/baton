@@ -129,7 +129,13 @@ diagrams, the live board and tasks, review runs, search and pull request state.
 baton web --port 0 --open
 ```
 
-See [Web UI](docs/web.md) for the views and the safety model.
+The home page shows slots p1 through p10 in order. Expand a status to see what
+needs attention and compare committed work with its latest review. Add `--notify` for desktop summaries of PR changes
+while the dashboard is open. To monitor from a terminal, run
+`baton watch --all --notify` or `baton watch --selector PROJECT --wait --json`.
+
+See [Web UI](docs/web.md) and [Watching pull requests](docs/projects.md#watching-pull-requests)
+for polling limits, notifications and safety.
 
 ## Concepts
 

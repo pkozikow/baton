@@ -71,6 +71,28 @@ def validate_tasks(connection: sqlite3.Connection, data: dict[str, Any]) -> None
             raise BlackboardError("Entry references a missing task.")
 
 
+def task_observation(connection: sqlite3.Connection, limit: int) -> tuple[dict[str, int], list[dict[str, Any]], bool]:
+    counts = dict(connection.execute("SELECT state, COUNT(*) FROM tasks GROUP BY state"))
+    rows = connection.execute("""SELECT id, version, state, substr(title, 1, 240) AS title, updated_at
+        FROM tasks WHERE state IN ('open', 'in_progress') ORDER BY priority, created_at, id LIMIT ?""", (limit + 1,)).fetchall()
+    visible = rows[:limit]
+    identifiers = [row["id"] for row in visible]
+    settlements = latest_settlements(connection, task_ids=identifiers)
+    placeholders = ", ".join("?" for _ in identifiers) or "NULL"
+    blockers = connection.execute(f"""SELECT d.task_id, p.state FROM task_dependencies d
+        JOIN tasks p ON p.id=d.prerequisite_id WHERE p.state!='done' AND d.task_id IN ({placeholders})
+        GROUP BY d.task_id,p.state""", identifiers)
+    states: dict[str, set[str]] = {}
+    for identifier, state in blockers:
+        states.setdefault(identifier, set()).add(state)
+    tasks = []
+    for row in visible:
+        task = dict(row)
+        settlement = current_settlement(task, settlements)
+        tasks.append({**task, "blockers": states.get(task["id"], set()), "held": is_held(settlement)})
+    return counts, tasks, len(rows) > limit
+
+
 class Tasks:
     def __init__(self, board: Any, project: dict[str, Any] | None = None) -> None:
         self.board = board

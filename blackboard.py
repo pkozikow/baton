@@ -78,11 +78,11 @@ class Blackboard:
             raise BlackboardError("The permanent blackboard lock was replaced.")
 
     @contextlib.contextmanager
-    def _locked(self, create: bool = False, read_only: bool = False) -> Iterator[BinaryIO]:
+    def _locked(self, create: bool = False, read_only: bool = False, *, blocking: bool = True) -> Iterator[BinaryIO]:
         self._directory(self.directory, create)
         path = self.directory / "blackboard-lock.md"
         self._regular(path, missing=create)
-        flags = (os.O_RDONLY if read_only else os.O_RDWR) | os.O_NOFOLLOW
+        flags = (os.O_RDONLY if read_only else os.O_RDWR) | os.O_NOFOLLOW | os.O_NONBLOCK
         if create:
             flags |= os.O_CREAT
         try:
@@ -90,7 +90,8 @@ class Blackboard:
         except OSError as exc:
             raise BlackboardError(f"Cannot open permanent blackboard lock {path}: {exc}") from exc
         with os.fdopen(fd, "rb" if read_only else "r+b") as handle:
-            fcntl.flock(handle, fcntl.LOCK_SH if read_only else fcntl.LOCK_EX)
+            mode = fcntl.LOCK_SH if read_only else fcntl.LOCK_EX
+            fcntl.flock(handle, mode if blocking else mode | fcntl.LOCK_NB)
             try:
                 self._check_lock(handle, path)
                 yield handle
@@ -98,9 +99,11 @@ class Blackboard:
                 fcntl.flock(handle, fcntl.LOCK_UN)
 
     @staticmethod
-    def _marker(handle: BinaryIO) -> dict[str, Any] | None:
+    def _marker(handle: BinaryIO, limit: int = -1) -> dict[str, Any] | None:
         handle.seek(0)
-        data = handle.read()
+        data = handle.read(limit if limit < 0 else limit + 1)
+        if 0 <= limit < len(data):
+            raise BlackboardError("Permanent blackboard lock exceeds the read limit.")
         marker = None
         for line in data.splitlines(keepends=True):
             if not line.endswith(b"\n"):
@@ -132,8 +135,8 @@ class Blackboard:
         handle.flush()
         os.fsync(handle.fileno())
 
-    def _verified(self, handle: BinaryIO, statuses: tuple[str, ...]) -> dict[str, Any]:
-        marker = self._marker(handle)
+    def _verified(self, handle: BinaryIO, statuses: tuple[str, ...], *, limit: int = -1) -> dict[str, Any]:
+        marker = self._marker(handle, limit)
         if marker is None or marker["generation"] != self.generation or marker["project"] != self.project:
             raise BlackboardError("Blackboard project/generation does not match this project session.")
         if marker["status"] == "renaming" and "renaming" not in statuses:

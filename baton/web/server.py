@@ -1,21 +1,27 @@
 """`baton web`: a local, read-only web UI over project status and saved artifacts."""
 
 import argparse
-from functools import cached_property
+from dataclasses import dataclass
+from datetime import UTC, datetime
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 from pathlib import Path
 import signal
 import sys
+import threading
+from time import monotonic
 import traceback
 from types import FrameType
 from typing import Any, Callable, Iterator
 from urllib.parse import parse_qs, unquote
 import webbrowser
 
+from .. import watch
+from ..artifacts import read_artifact
 from ..errors import ProjectError
-from ..manager import Manager
-from . import prs, views
+from ..slots import SLOT_NAMES
+from . import attention, prs, views
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8742
@@ -76,16 +82,24 @@ def layout(page: views.Page) -> str:
             f'<a href="/static/vendor/mermaid.LICENSE.txt">Mermaid</a></footer>{viewer}</body></html>\n')
 
 
-class RequestManager(Manager):
+class RequestManager(watch.ObservationManager):
     """A manager for one request: the registry location and archive listing are read once, not per lookup."""
 
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, deadline: float | None = None) -> None:
+        super().__init__(deadline)
         self._archived: list[dict[str, Any]] | None = None
 
-    @cached_property
-    def state_dir(self) -> Path:  # type: ignore[override]
-        return super().state_dir
+    def pause_needs_confirmation(self, project: dict[str, Any]) -> bool:
+        owner = project.get("owner")
+        if owner is None:
+            return False
+        try:
+            record = self.owner_exit_record(project)
+            limit = 4096
+            data = read_artifact(record.parent, Path(record.name), limit=limit)
+            return len(data) > limit or json.loads(data) != owner
+        except (OSError, ProjectError, ValueError, RecursionError):
+            return True
 
     def archived_projects(self) -> Iterator[dict[str, Any]]:
         if self._archived is None:
@@ -93,8 +107,74 @@ class RequestManager(Manager):
         return iter(self._archived)
 
 
+@dataclass
+class LocalSnapshot:
+    manager: RequestManager
+    projects: list[dict[str, Any]]
+    evidence: dict[str, dict[str, Any]]
+    warnings: list[str]
+    observed_at: str
+    available: bool
+
+
+class Dashboard:
+    def __init__(self, *, notify: bool) -> None:
+        self.monitor = watch.WebMonitor(notify=notify)
+        self.lock = threading.Lock()
+        self.closing = threading.Event()
+        self.local: LocalSnapshot | None = None
+        self.share_until = 0.0
+        self.next_slot = 0
+
+    def scan(self) -> LocalSnapshot:
+        deadline = monotonic() + 5
+        observed_at = datetime.now(UTC).isoformat(timespec="seconds")
+        manager = RequestManager(deadline)
+        try:
+            warnings = watch.load_projects(manager)
+        except ProjectError:
+            return LocalSnapshot(manager, [], {}, ["Project registry unavailable."], observed_at, False)
+        order = SLOT_NAMES[self.next_slot:] + SLOT_NAMES[:self.next_slot]
+        self.next_slot = (self.next_slot + 1) % len(SLOT_NAMES)
+        selected = [manager.state["projects"][slot] for slot in order if slot in manager.state["projects"]]
+        return LocalSnapshot(manager, selected, attention.scan(manager, selected, deadline),
+                             warnings, observed_at, True)
+
+    def show(self, *, head: bool) -> views.Page:
+        with self.lock:
+            if self.closing.is_set():
+                return views.Page("Coordinator slots", "Dashboard is stopping.", 503, fragment=True)
+            if self.local is None or monotonic() >= self.share_until:
+                self.local = self.scan()
+                self.share_until = monotonic() + 15
+            local = self.local
+            if local.available:
+                observations, warnings = self.monitor.snapshot(local.projects, start=not head)
+            else:
+                observations, warnings = [], []
+        return views.attention_page(local.manager, local.projects, local.evidence, observations,
+                                    local.warnings, warnings, local.observed_at)
+
+    def close(self) -> None:
+        self.closing.set()
+        with self.lock:
+            self.monitor.close()
+
+
 def route(path: str, query: dict[str, list[str]]) -> views.Page:
     """Render a decoded request path that is not a static file."""
+    if path == "/":
+        deadline = monotonic() + 5
+        manager = RequestManager(deadline)
+        try:
+            if not manager.repo.is_dir() or not manager.layout.is_dir():
+                return views.not_initialized()
+            warnings = watch.load_projects(manager)
+        except ProjectError as error:
+            if "Conflicting" in str(error):
+                return views.error_page(503, "Project registry conflict", str(error))
+            return views.error_page(503, "Project registry unavailable", "Retry the dashboard refresh.")
+        return views.overview(manager, warnings)
     manager = RequestManager()
     if not views.registry_ready(manager):
         return views.not_initialized()
@@ -102,8 +182,6 @@ def route(path: str, query: dict[str, list[str]]) -> views.Page:
         # search_projects loads the registry itself.
         return views.search_page(manager, (query.get("q") or [""])[0], (query.get("state") or ["all"])[0])
     manager.load()
-    if path == "/":
-        return views.overview(manager)
     parts = path.split("/", 4)
     if len(parts) < 3 or parts[1] != "project":
         return views.not_found()
@@ -212,7 +290,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, data, STATIC_TYPES[name], [("ETag", etag), ("Cache-Control", "no-cache")], head=head)
                 return
             try:
-                page = route(path, parse_qs(query))
+                if path == "/attention":
+                    page = self.server.dashboard.show(head=head)  # type: ignore[attr-defined]
+                else:
+                    page = route(path, parse_qs(query))
             except ProjectError as error:
                 page = views.error_page(500, "Error", str(error))
             self.send_page(page, head)
@@ -229,6 +310,17 @@ class Handler(BaseHTTPRequestHandler):
 class WebServer(ThreadingHTTPServer):
     daemon_threads = True
 
+    def __init__(self, address: tuple[str, int], handler: type[Handler], *, notify: bool = False) -> None:
+        super().__init__(address, handler)
+        self.dashboard = Dashboard(notify=notify)
+
+    def server_close(self) -> None:
+        try:
+            if hasattr(self, "dashboard"):
+                self.dashboard.close()
+        finally:
+            super().server_close()
+
 
 def _interrupt(signum: int, frame: FrameType | None) -> None:
     raise KeyboardInterrupt
@@ -240,11 +332,12 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--port", type=int, default=DEFAULT_PORT,
                         help=f"Loopback port (default: {DEFAULT_PORT}; 0 picks a free port)")
     parser.add_argument("--open", action="store_true", help="Open the UI in the default browser")
+    parser.add_argument("--notify", action="store_true", help="Send native notifications for observed PR changes")
     args = parser.parse_args(argv)
     if not 0 <= args.port <= 65535:
         parser.error("--port must be between 0 and 65535")
     try:
-        server = WebServer((HOST, args.port), Handler)
+        server = WebServer((HOST, args.port), Handler, notify=args.notify)
     except OSError as error:
         print(f"baton: cannot listen on {HOST}:{args.port}: {error.strerror or error}", file=sys.stderr)
         return 1

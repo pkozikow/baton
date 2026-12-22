@@ -9,7 +9,7 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from .errors import ProjectError
 
@@ -23,8 +23,8 @@ def git(path: Path, *args: str, check: bool = True) -> str:
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
-def common_dir(path: Path) -> Path:
-    return Path(git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
+def common_dir(path: Path, *, read_git: Callable[..., str] = git) -> Path:
+    return Path(read_git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
 
 
 def branch(path: Path) -> str:

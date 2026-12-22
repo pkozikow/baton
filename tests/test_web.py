@@ -16,6 +16,7 @@ from typing import Any
 from unittest.mock import patch
 
 from baton.artifacts import NonRegularArtifact, read_artifact
+from baton.manager import Manager
 from baton.web import prs, server
 import test_project_manager as fixtures
 
@@ -434,7 +435,7 @@ class WebTest(unittest.TestCase):
             path.unlink()
         self.assertEqual([project["name"] for project in manager.archived_projects()], ["finished"])
         self.assertEqual(manager.state_dir, manager.state_dir)
-        self.assertEqual(server.Manager().layout, manager.layout)
+        self.assertEqual(Manager().layout, manager.layout)
 
     def test_pull_request_lookup_respects_the_total_budget(self) -> None:
         tools = self.root / "slow-git"

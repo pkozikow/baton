@@ -1,4 +1,4 @@
-// Renders Markdown and Mermaid diagrams and loads pull request state. Pages stay readable without it.
+// Renders artifacts and refreshes live project evidence. Pages stay readable without it.
 (function () {
   'use strict';
 
@@ -203,7 +203,103 @@
     }
   }
 
+  function refreshDashboard() {
+    const dashboard = document.querySelector('[data-attention]');
+    if (!dashboard) {
+      return;
+    }
+    const status = document.getElementById('dashboard-status');
+    const heading = document.getElementById('dashboard-title');
+    let timer, inFlight, lastUpdate;
+    let refreshOnReturn = false;
+
+    function expand(button, open) {
+      button.setAttribute('aria-expanded', String(open));
+      button.closest('tr').nextElementSibling.hidden = !open;
+    }
+
+    dashboard.addEventListener('click', event => {
+      const button = event.target.closest('button[aria-controls]');
+      if (button) {
+        expand(button, button.getAttribute('aria-expanded') !== 'true');
+      }
+    });
+
+    function schedule() {
+      clearTimeout(timer);
+      timer = setTimeout(refresh, document.hidden ? 60000 : 15000);
+    }
+
+    async function refresh() {
+      if (inFlight) {
+        return;
+      }
+      clearTimeout(timer);
+      const controller = new AbortController();
+      inFlight = controller;
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      try {
+        const response = await fetch(dashboard.dataset.attention, { signal: controller.signal });
+        if (!response.ok) {
+          throw new Error('HTTP ' + response.status);
+        }
+        const template = document.createElement('template');
+        template.innerHTML = await response.text();
+        const observed = template.content.querySelector('time[data-observed]');
+        if (!observed || controller.signal.aborted || inFlight !== controller) {
+          throw new Error('Dashboard fragment unavailable');
+        }
+        const expanded = new Set(Array.from(dashboard.querySelectorAll('button[aria-expanded="true"]'),
+          button => button.getAttribute('aria-controls')));
+        for (const button of template.content.querySelectorAll('button[aria-controls]')) {
+          if (expanded.has(button.getAttribute('aria-controls'))) {
+            expand(button, true);
+          }
+        }
+        const active = document.activeElement;
+        if (dashboard.contains(active)) {
+          const slot = active.closest('[data-slot]')?.dataset.slot;
+          const controls = Array.from(template.content.querySelectorAll('a, button'));
+          const key = active.matches('button') ? 'aria-controls' : 'href';
+          const next = controls.find(link =>
+            link.getAttribute(key) === active.getAttribute(key) &&
+            link.closest('[data-slot]')?.dataset.slot === slot);
+          dashboard.replaceChildren(template.content);
+          (next || heading).focus({ preventScroll: true });
+        } else {
+          dashboard.replaceChildren(template.content);
+        }
+        lastUpdate = observed.textContent;
+        status.textContent = '';
+      } catch (error) {
+        status.textContent = lastUpdate ? 'Showing stale results from ' + lastUpdate + '.' : 'Live dashboard unavailable.';
+      } finally {
+        clearTimeout(timeout);
+        inFlight = null;
+        if (refreshOnReturn && !document.hidden) {
+          refreshOnReturn = false;
+          refresh();
+        } else {
+          schedule();
+        }
+      }
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        refreshOnReturn = false;
+        schedule();
+      } else if (inFlight) {
+        refreshOnReturn = true;
+      } else {
+        refresh();
+      }
+    });
+    refresh();
+  }
+
   renderMarkdown();
   loadPullRequests();
+  refreshDashboard();
   renderDiagrams();
 })();

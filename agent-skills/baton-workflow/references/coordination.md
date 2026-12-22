@@ -133,6 +133,15 @@ an entry with `blackboard update --id ID --expected-version VERSION`, agent and
 generation. Stale revisions/versions require rereading and reconciliation, not
 blind retries. History is retained; no embedded generation marker is needed.
 
+## Waiting on pull requests
+
+For external PR changes, use `baton watch --selector PROJECT --wait --json`
+with a bounded `--timeout`. Inspect the initial baseline and coverage warnings.
+Exit 3 means no observed change before timeout. Keep servicing blackboard
+questions and settlements while monitoring. A PR event supplies evidence only.
+Recheck the current PR and follow the existing approval and retirement rules.
+Only address a question to `human` when user input is explicitly needed.
+
 ## Tasks, questions, and settlement
 
 - **Parent:** before dispatch, keep the cursor from the board read. When you

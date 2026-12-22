@@ -146,3 +146,117 @@ body:has(.diagram-viewer[open]) { overflow: hidden; }
   max-width: none !important; /* Override Mermaid's inline limit at higher zoom. */
 }
 ul.results > li { margin-bottom: 12px; }
+
+#dashboard-status:empty { display: none; }
+#dashboard-status { color: var(--error); }
+.dashboard-warnings { margin: 0 0 12px; padding-inline-start: 34px; }
+.dashboard-attention { --accent: var(--error); }
+.dashboard-follow_up { --accent: light-dark(#7351b5, #be9aff); }
+.dashboard-working { --accent: var(--link); }
+.dashboard-idle { --accent: light-dark(#9198a1, #81909e); }
+.dashboard-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 16px;
+  font-size: 13px;
+}
+.dashboard-legend b { margin-left: 2px; font-variant-numeric: tabular-nums; }
+.dashboard-updated { margin-left: auto; font-size: 12px; }
+.dashboard-legend span:not(.dashboard-updated)::before, .dashboard-table tbody th::before {
+  content: "";
+  display: inline-block;
+  vertical-align: middle;
+  width: 4px;
+  height: 1.1em;
+  border-radius: 2px;
+  margin-right: 6px;
+  background: var(--accent);
+}
+.dashboard-table { font-size: 14px; table-layout: fixed; }
+.dashboard-table th, .dashboard-table td {
+  padding: 6px 9px;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+.dashboard-table thead th { font-size: 13px; }
+.dashboard-table th:first-child { width: 42px; }
+.dashboard-table th:nth-child(2) { width: 21%; }
+.dashboard-table th.dashboard-tasks { width: 17%; }
+.dashboard-table th.dashboard-activity { width: 98px; }
+.dashboard-table th:last-child { width: 108px; }
+.dashboard-table tbody th { background: transparent; font-variant-numeric: tabular-nums; }
+.dashboard-table tbody th::before { height: 20px; margin-right: 7px; }
+.dashboard-table tbody:hover tr:first-child, .dashboard-details { background: var(--surface); }
+.dashboard-project a, .dashboard-summary {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.dashboard-project a { font-weight: 500; }
+.dashboard-status button {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+  padding: 0;
+  border: none;
+}
+.dashboard-status .badge { flex: none; }
+.dashboard-status button::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 3px 0 1px;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.dashboard-status button[aria-expanded="true"]::before { transform: rotate(45deg); }
+.dashboard-status button:hover .dashboard-summary { text-decoration: underline; }
+.dashboard-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.dashboard-tasks, .dashboard-activity, .dashboard-links, .dashboard-details { font-size: 13px; }
+.dashboard-links a + a { margin-left: 6px; }
+.dashboard-details p { margin: 3px 0; }
+.dashboard-reasons { padding-inline-start: 19px; margin: 6px 0; }
+.dashboard-reason-attention { font-weight: 600; }
+.dashboard-reason-unknown { color: var(--muted); }
+.dashboard-command { margin: 6px 0; }
+.dashboard-command code { padding: 2px 5px; background: var(--surface); border-radius: 4px; }
+.dashboard-pulls, .dashboard-reviews {
+  margin: 8px 0 0;
+  padding: 7px 0 0;
+  border-top: 1px solid var(--border);
+  list-style: none;
+  font-size: 13px;
+}
+.dashboard-pulls li + li, .dashboard-reviews li + li { margin-top: 5px; }
+
+@media (max-width: 900px) {
+  .dashboard-tasks, .dashboard-activity { display: none; }
+}
+@media (max-width: 680px) {
+  main:has([data-attention]) > table, [data-attention] > table:not(.dashboard-table) {
+    display: block;
+    overflow-x: auto;
+  }
+  main:has([data-attention]) form.search input { min-width: 0; }
+  .dashboard-updated { margin-left: 0; }
+  .dashboard-table, .dashboard-table tbody { display: block; }
+  .dashboard-table thead { display: none; }
+  .dashboard-table tbody { border-bottom: 1px solid var(--border); padding: 5px 0; }
+  .dashboard-table tr:first-child {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) auto;
+    align-items: center;
+  }
+  .dashboard-table th, .dashboard-table td { padding: 2px 0; border: 0; }
+  .dashboard-table .dashboard-status { grid-area: 2 / 2 / 3 / -1; font-size: 13px; }
+  .dashboard-links { margin-left: 8px; }
+  .dashboard-table tr:nth-child(2):not([hidden]), .dashboard-details { display: block; }
+  .dashboard-table .dashboard-details { padding: 8px; }
+}

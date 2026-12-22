@@ -12,11 +12,15 @@ PROJECT_UUID = re.compile(r"[0-9a-f]{32}")
 
 
 def read_active_project(path: Path) -> dict[str, Any]:
+    return parse_active_project(path, path.read_text())
+
+
+def parse_active_project(path: Path, content: str) -> dict[str, Any]:
     stable = PROJECT_UUID.fullmatch(path.stem) is not None
     if not stable and path.stem not in SLOT_NAMES:
         raise ProjectError(f"Unsupported active coordinator slot {path.stem}: {path}; expected p1 through p10 or a project UUID.")
     try:
-        project = json.loads(path.read_text())
+        project = json.loads(content)
     except json.JSONDecodeError as error:
         raise ProjectError(f"Invalid active coordinator record {path}: {error}") from error
     if not isinstance(project, dict):

@@ -514,7 +514,7 @@ def implementation_input(target: str | None, extra: str, focus: tuple[str, str] 
     top = Path(_git("rev-parse", "--show-toplevel")).resolve()
     branch_slug = slugify(branch)
     review = ReviewInput(label=f"{top.name}-{branch}", stem=f"{branch_slug}-review", heading="Changes to review:",
-                         record={"repository": str(top), "branch": branch, "base_ref": base_ref})
+                         record={"repository": str(top), "diff_root": str(top), "branch": branch, "base_ref": base_ref})
 
     def write(run_dir: Path, record: dict[str, Any]) -> None:
         remote = os.environ.get("PEER_REVIEW_FETCH_REMOTE") or "origin"

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The [web dashboard](docs/web.md) keeps slots in p1–p10 order and shows
+  status and review freshness. [`baton watch`](docs/projects.md#watching-pull-requests)
+  reports PR changes and supports bounded waits. Both commands support
+  opt-in desktop notifications with `--notify`.
+
 - Cleanup and retirement now match [skipped notes](docs/projects.md#notes-and-cleanup)
   by repository, branch, path and content. Review old path-only skips again.
   Worker handoffs reject conflicting task and checkout assignments, and

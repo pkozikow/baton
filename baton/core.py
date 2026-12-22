@@ -131,6 +131,9 @@ class ManagerCore:
                 records.append(read_active_project(path))
             except FileNotFoundError:
                 continue  # Archival or migration removed it after the glob.
+        return self.assemble_projects(records)
+
+    def assemble_projects(self, records: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         projects = {}
         migrated = {project["uuid"] for project in records if project.get("stable_coordinator")}
         for project in records:
