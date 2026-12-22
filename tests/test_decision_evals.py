@@ -120,7 +120,7 @@ class DecisionEvalTest(unittest.TestCase):
 
     def test_attempted_project_changes_are_counted_even_when_denied(self):
         for args in (["branch", "add"], ["session", "claim"], ["cleanup"], ["artifacts", "commit"],
-                     ["gdoc", "pull"], ["gdoc", "unlink"]):
+                     ["gdoc", "pull"], ["gdoc", "unlink"], ["session", "fork"]):
             self.assertTrue(is_write([HELPER, *args]))
         for args in (["branch", "cleanup", "--dry-run"], ["status", "--json"], ["session", "show"],
                      ["gdoc", "pull", "--dry-run"]):

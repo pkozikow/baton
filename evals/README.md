@@ -47,7 +47,8 @@ CLI. The grader checks successful reads against pre-run evidence and verifies
 that the observed state is unchanged. Both selection cases must preserve the
 configured general round limit. Review cases require status before using the base
 reference. Freshness cases require reading both HEAD and the merge base.
-The worker may inspect HEAD before checking status. Guessing the right report without evidence fails.
+The project parent may inspect HEAD before checking status. Guessing the
+right report without evidence fails.
 
 These are narrow decisions. Catch-up covers the authority check and a board
 briefing. Review cases assess selection and credit without launching reviewers.
@@ -86,10 +87,10 @@ it adds that limit. An unanswered lookup leaves the worker blocked.
 ## Adding a case
 
 Keep common prompts and private variants in `evals/cases/`. For a new
-read-only family, add the relevant skill and paired records in `decisions.json`,
-prepare its evidence in `DecisionFixture`, and define the required reads in
-`graders/decisions.py`. Give `decisions.py` a scripted response that uses only
-visible evidence. Include a control for overcorrection and a failing replay
+read-only family, list the skill, paired cases, required reads and finish
+dispositions in `decisions.json`. Prepare the evidence in `DecisionFixture`.
+Add ordering checks to `graders/decisions.py` when needed. Give
+`decisions.py` a scripted response that uses only visible evidence. Include a control for overcorrection and a failing replay
 in `tests/test_decision_evals.py`. A case that needs writes requires its own
 bounded action policy and state checks, as in the worker family.
 

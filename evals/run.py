@@ -171,7 +171,7 @@ def is_write(argv):
     return (command in ("create", "add", "abandon", "pause", "resume", "rename", "init", "stack")
             or (command == "task" and action not in ("show", "list"))
             or (command == "blackboard" and action not in ("read", "wait", "agents"))
-            or (command == "session" and action in ("claim", "start", "resume"))
+            or (command == "session" and action in ("claim", "start", "resume", "fork"))
             or (command in ("artifacts", "review", "config") and action in ("commit", "save", "run", "set", "init")))
 
 
