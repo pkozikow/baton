@@ -42,7 +42,7 @@ def _list(value: Any, limit: int = CHECK_LIMIT) -> list[Any]:
     return value
 
 
-def _bool(data: dict[str, Any], name: str, default: bool = False) -> bool:
+def _bool(data: dict[str, Any], name: str, default: bool | None = False) -> bool:
     value = data.get(name, default)
     if type(value) is not bool:
         raise Unavailable("GitHub evidence is malformed")
@@ -69,7 +69,7 @@ def effective_policy(classic: dict[str, Any], rules: list[Any]) -> Policy:
     status = classic.get("required_status_checks")
     if status is not None:
         status = _object(status)
-        strict = _bool(status, "strict")
+        strict = _bool(status, "strict", None)
         contexts = {_text(name) for name in _list(status.get("contexts"))}
         for value in _list(status.get("checks", [])):
             check = _object(value)
@@ -86,7 +86,7 @@ def effective_policy(classic: dict[str, Any], rules: list[Any]) -> Policy:
         kind = _text(rule.get("type"))
         if kind == "required_status_checks":
             params = _object(rule.get("parameters"))
-            strict |= _bool(params, "strict_required_status_checks_policy")
+            strict |= _bool(params, "strict_required_status_checks_policy", None)
             for value in _list(params.get("required_status_checks")):
                 check = _object(value)
                 requirements.add((_text(check.get("context")), _app(check.get("integration_id"))))

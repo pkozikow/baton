@@ -13,20 +13,19 @@ import threading
 import time
 from typing import Any
 
-from .artifacts import unsafe_artifact_path
 from .doctor_freshness import require_trusted_runtime
 from .errors import ProjectError
 from .gitutil import file_lock, inside
 from .manifest import entries, entry_stack_root, project_entries
-from .pr_cursor import (COOLDOWN, MAX_TARGETS, InvalidCursor, decode_cursor, encode_cursor)
+from .pr_cursor import COOLDOWN, InvalidCursor, decode_cursor, encode_cursor
 from .pr_monitor import Unavailable, fingerprint
-from .pr_observation import DetailedTracker, empty_evidence, recheck_dependencies
+from .pr_observation import DetailedTracker, empty_evidence, recheck_dependencies, registered_tip
 from .watch import (CALL_LIMIT, INTERVAL, Monitor, ObservationManager, _interrupt,
-                    _targets, load_projects)
+                    _origin, _targets, load_projects)
 from .web import prs
-from .web.attention import _head
 
 TARGETS_PER_ROUND = CALL_LIMIT // 10
+LOCAL_WORKERS = 8
 Record = dict[str, Any]
 
 
@@ -81,8 +80,13 @@ class Selection:
         return next((project for project in projects
                      if project["uuid"] == self.uuid and project["state"] == "active" and project.get("slot")), None)
 
-    def unchanged(self, project: Record | None) -> bool:
-        return project is not None and _selection_id(_keys(project, self.repo, self.member)) == self.identity
+    def verify(self, projects: list[Record], warnings: list[str]) -> Record:
+        project = self.current(projects)
+        if project is not None and _selection_id(_keys(project, self.repo, self.member)) == self.identity:
+            return project
+        if project is None and warnings:
+            raise ProjectError("Selected project could not be rechecked in the incomplete registry")
+        raise SelectionChanged("PR selection changed. Establish a new baseline.")
 
 
 def _select(args: argparse.Namespace, deadline: float, retained: Record | None) -> Selection:
@@ -122,21 +126,29 @@ def _envelope(reason: str, warnings: list[str] | None = None, *, partial: bool =
                 changes=changes or [], rows=rows or [])
 
 
+def _blockers(detail: Record) -> list[str]:
+    blockers = detail.get("blockers", ["stale_observation"])
+    if detail.get("dependency_recheck_stale") and "dependency_stale" not in blockers:
+        return [*blockers, "dependency_stale"]
+    return blockers
+
+
 def _public_row(key: tuple, detail: Record, age: float | None) -> Record:
     evidence = empty_evidence()
     evidence.update({name: detail[name] for name in evidence if name in detail})
     evidence["dependencies"] = [
-        {name: item.get(name) for name in ("branch", "url", "state", "head", "stale")}
+        dict({name: item.get(name) for name in ("branch", "url", "state", "head")},
+             stale=None if detail.get("dependency_recheck_stale") else item.get("stale"))
         for item in evidence["dependencies"]
     ]
     return dict(**_label(key), **evidence, expected_base=detail.get("expected_base"), local_tip=detail.get("local_tip"),
                 coverage=detail.get("coverage", "deferred"), observed_at=detail.get("observed_at"),
-                age_seconds=age, blockers=detail.get("blockers", ["stale_observation"]),
+                age_seconds=age, blockers=_blockers(detail),
                 warnings=[detail["warning"]] if detail.get("warning") else [])
 
 
 def _observation_values(row: Record) -> Record:
-    result = {name: row[name] for name in ("state", "head", "base_sha", "number", "draft") if row.get(name) is not None}
+    result = {name: row[name] for name in ("state", "head", "base", "base_sha", "number", "draft") if row.get(name) is not None}
     result.setdefault("state", None)
     if row["checks"]["state"] != "unknown":
         result["checks"] = row["checks"]["state"]
@@ -178,7 +190,6 @@ class Observation:
         self.passing: dict[tuple, PassingSample] = {}
         self.previous: dict[tuple, PassingSample] = {}
         self.needs_recheck = False
-        self.stale_dependencies: set[tuple] = set()
         if retained:
             self.monitor.limited_until = time.monotonic() + max(0.0, retained["cooldown"] - time.time())
             if any(time.time() - row["observed"] > INTERVAL for row in self.history.values()):
@@ -241,9 +252,6 @@ class Observation:
         now = time.monotonic()
         rows = [_public_row(key, self.rows.get(key, {}), max(0.0, now - self.rows[key]["sample_time"])
                             if key in self.rows and "sample_time" in self.rows[key] else None) for key in self.keys]
-        for key, row in zip(self.keys, rows, strict=True):
-            if key in self.stale_dependencies and "dependency_stale" not in row["blockers"]:
-                row["blockers"] = [*row["blockers"], "dependency_stale"]
         if self.args.until in ("green", "ready"):
             for row in rows:
                 if (row["state"] == "OPEN" and row["checks"]["state"] in ("passed", "not_required")
@@ -259,15 +267,12 @@ class Observation:
         order = self.keys[self.offset:] + self.keys[:self.offset]
         return order[:length]
 
-    def poll(self, project: Record, batch: list[tuple], deadline: float) -> bool:
+    def poll(self, project: Record, batch: list[tuple], deadline: float) -> None:
         observations, warnings = self.monitor.poll([project], deadline, batch=batch, selected=set(self.keys))
         self.warn.extend(warnings)
-        current = self.scope.current(self.monitor.projects)
-        if not self.scope.unchanged(current):
-            if current is None and self.monitor.registry_warnings:
-                raise ProjectError("Selected project could not be rechecked in the incomplete registry")
-            return False
-        if self.monitor.limited_until > time.monotonic():
+        self.scope.verify(self.monitor.projects, self.monitor.registry_warnings)
+        cooling_down = self.monitor.limited_until > time.monotonic()
+        if cooling_down:
             self.passing.clear()
             self.previous.clear()
         for key in batch:
@@ -282,15 +287,16 @@ class Observation:
                 self.rows[key] = old
                 continue
             self.observed = True
-            self.rows[key] = dict(row, coverage="partial" if row.get("warning") else "complete")
+            last_dependency_state = self.rows.get(key, {}).get("dependency_recheck_stale", False)
+            self.rows[key] = dict(row, coverage="partial" if row.get("warning") else "complete",
+                                  dependency_recheck_stale=last_dependency_state)
             self._remember(key, row)
-            if (row.get("check_revision") and row.get("identity_verified")
+            if (not cooling_down and row.get("check_revision") and row.get("identity_verified")
                     and row.get("state") == "OPEN" and not row.get("deferred")):
-                revision = fingerprint([row["identity"], row["head"], row["base_sha"], row["check_revision"]])
+                revision = fingerprint([row["identity"], row["head"], row["base"], row["base_sha"], row["check_revision"]])
                 self.passing[key] = PassingSample(row["sample_time"], revision)
         self.visited += len(batch)
         self.offset = (self.offset + len(batch)) % len(self.keys)
-        return True
 
     def terminal_reason(self, batch: list[tuple]) -> str | None:
         if self.args.until not in ("green", "ready"):
@@ -302,68 +308,109 @@ class Observation:
             return "closed"
         return "merged" if "MERGED" in states else None
 
-    def close_sweep(self, deadline: float) -> bool | None:
-        predecessors = [dep for key in self.passing for dep in self.rows[key]["dependencies"]]
+    def _local_tips(self, branches: dict[tuple[str, str], Record], origins: dict[str, str],
+                    deadline: float) -> dict[tuple[str, str], str | None]:
+        tips = {}
+        with ThreadPoolExecutor(max_workers=LOCAL_WORKERS) as pool:
+            repositories = {repo["id"]: repo for repo in branches.values()}
+            origin_checks = {identifier: pool.submit(_origin, repo, min(deadline, time.monotonic() + 0.5))
+                             for identifier, repo in repositories.items()}
+            pending = {}
+            for key, repo in branches.items():
+                branch = key[1]
+                entry = next(item for item in entries(repo, include_retired=True) if item["branch"] == branch)
+                pending[key] = pool.submit(registered_tip, repo, entry, deadline)
+            verified = set()
+            for identifier, read in origin_checks.items():
+                try:
+                    if read.result() == origins.get(identifier):
+                        verified.add(identifier)
+                except ProjectError:
+                    pass
+            tips.update({key: future.result() if key[0] in verified else None for key, future in pending.items()})
+        return tips
+
+    def _reconcile(self, stable: set[tuple], deadline: float) -> set[tuple] | None:
+        predecessors = [(key, dep) for key in self.passing for dep in self.rows[key]["dependencies"]]
+        ready = self.args.until == "ready" and len(stable) == len(self.keys) and all(
+            not self.rows[key]["blockers"] for key in self.keys
+        )
+        branches = {(key[1], dep["branch"]): self.scope.targets[key]["manifest"] for key, dep in predecessors}
+        origins = {key[1]: dep["repository"] for key, dep in predecessors}
+        if ready:
+            branches.update({(key[1], key[4]): self.scope.targets[key]["manifest"] for key in self.keys})
+            origins.update({key[1]: self.rows[key]["repository"] for key in self.keys})
+        if not branches:
+            return stable
+
+        remaining = deadline - time.monotonic()
+        registry_reserve = min(0.5, max(0.0, remaining) / 4)
+        local_budget = min(6.0, 0.5 * math.ceil((len(branches) + len(origins)) / LOCAL_WORKERS))
+        if (not self.needs_recheck and remaining <
+                (prs.CALL_TIMEOUT if predecessors else 0) + local_budget + registry_reserve):
+            self.needs_recheck = True
+            return None
+
+        matched = set()
         if predecessors:
-            remaining = deadline - time.monotonic()
-            if remaining < 0.25 and not self.needs_recheck:
-                self.needs_recheck = True
-                return None
-            checked = next(key for key in self.passing if self.rows[key]["dependencies"])
-            source = Path(checked[2])
             try:
-                work_until = deadline - min(2.0, max(0.0, remaining) / 4)
-                matched = recheck_dependencies(dict(source=source), predecessors, work_until)
+                source = Path(predecessors[0][0][2])
+                gh_deadline = deadline - min(local_budget + registry_reserve, max(0.0, remaining) / 2)
+                matched = recheck_dependencies(dict(source=source), [dep for _, dep in predecessors], gh_deadline)
             except Unavailable as error:
                 self.warn.append(str(error))
                 if error.rate_limited:
                     self.monitor.limited_until = time.monotonic() + COOLDOWN
-                matched = set()
-            registry = ObservationManager(deadline)
-            warnings = load_projects(registry)
-            current = self.scope.current(list(registry.state["projects"].values()))
-            if not self.scope.unchanged(current):
-                if current is None and warnings:
-                    raise ProjectError("Selected project could not be rechecked in the incomplete registry")
-                raise SelectionChanged("PR selection changed. Establish a new baseline.")
-            invalid = set()
-            for key in self.passing:
-                for dep in self.rows[key]["dependencies"]:
-                    repo = self.scope.targets[key]["manifest"]
-                    predecessor = next(entry for entry in entries(repo, include_retired=True)
-                                       if entry["branch"] == dep["branch"])
-                    tip = (predecessor.get("cleanup_sha") if predecessor.get("retirement_state") == "retired"
-                           else _head(repo, predecessor, deadline))
-                    if fingerprint(dep) not in matched or tip != dep["local_tip"]:
-                        invalid.add(key)
-            # A child of a stale child cannot certify a fresh stack.
-            for _ in range(len(predecessors)):
-                invalid_members = {(key[1], key[4]) for key in invalid}
-                wider = invalid | {key for key in self.passing if any(
-                    (key[1], dep["branch"]) in invalid_members for dep in self.rows[key]["dependencies"])}
-                if wider == invalid:
-                    break
-                invalid = wider
-            self.stale_dependencies.difference_update(set(self.passing) - invalid)
-            self.stale_dependencies.update(invalid)
-            for key in invalid:
-                self.passing.pop(key)
-                self.rows[key]["coverage"] = "partial"
-                for dependency in self.rows[key]["dependencies"]:
-                    dependency["stale"] = None
-                self.rows[key]["blockers"] = list(dict.fromkeys([*self.rows[key]["blockers"], "dependency_stale"]))
-                self.rows[key]["warning"] = "Predecessor changed or could not be rechecked at sweep end"
+                elif not self.needs_recheck:
+                    self.needs_recheck = True
+                    return None
+        tips = self._local_tips(branches, origins, deadline - registry_reserve)
+        registry = ObservationManager(deadline)
+        warnings = load_projects(registry)
+        self.scope.verify(list(registry.state["projects"].values()), warnings)
+        if registry.review_bots != self.scope.manager.review_bots:
+            raise ProjectError("Configured review bots changed during the sweep")
 
-        stable = set()
-        if len(self.passing) == len(self.keys) == len(self.previous):
-            for key, current in self.passing.items():
-                previous = self.previous[key]
-                if current.revision == previous.revision and current.time - previous.time >= INTERVAL:
-                    stable.add(key)
-                    remembered = self.history[fingerprint(key)]
-                    if remembered["stable_event"] != current.revision:
-                        remembered["stable_event"] = current.revision
-                        self._event(key, "stable_completion", False, True)
+        invalid = {key for key, dep in predecessors
+                   if fingerprint(dep) not in matched or tips[(key[1], dep["branch"])] != dep["local_tip"]}
+        for _ in range(len(predecessors)):
+            invalid_members = {(key[1], key[4]) for key in invalid}
+            wider = invalid | {key for key, dep in predecessors if (key[1], dep["branch"]) in invalid_members}
+            if wider == invalid:
+                break
+            invalid = wider
+        for key in self.passing:
+            self.rows[key]["dependency_recheck_stale"] = key in invalid
+        for key in invalid:
+            self.passing.pop(key)
+            self.rows[key]["coverage"] = "partial"
+            self.rows[key]["warning"] = "Predecessor changed or could not be rechecked at sweep end"
+        if ready:
+            for key in self.keys:
+                row = self.rows[key]
+                tip = tips[(key[1], key[4])]
+                row["local_tip"] = tip
+                if tip != row["head"]:
+                    row["blockers"] = [*row["blockers"], "local_head_mismatch" if tip else "local_head_unknown"]
+        return set() if invalid else stable
+
+    def close_sweep(self, deadline: float) -> bool | None:
+        stable: set[tuple] = set()
+        if len(self.passing) == len(self.keys) and time.monotonic() >= self.monitor.limited_until:
+            if len(self.previous) == len(self.keys):
+                stable = {key for key, current in self.passing.items()
+                          if current.revision == self.previous[key].revision
+                          and current.time - self.previous[key].time >= INTERVAL}
+            reconciled = self._reconcile(stable, deadline)
+            if reconciled is None:
+                return None
+            stable = reconciled
+        for key in stable:
+            remembered = self.history[fingerprint(key)]
+            revision = self.passing[key].revision
+            if remembered["stable_event"] != revision:
+                remembered["stable_event"] = revision
+                self._event(key, "stable_completion", False, True)
         for key, row in self.rows.items():
             if "checks" in row:
                 row["checks"] = dict(row["checks"], stable=key in stable)
@@ -403,7 +450,7 @@ def _parse(argv: list[str]) -> argparse.Namespace:
     return args
 
 
-def _run(args: argparse.Namespace, stopped: threading.Event, latest: list[Record]) -> tuple[int, Record]:
+def _run(args: argparse.Namespace, stopped: threading.Event, latest: list[Observation]) -> tuple[int, Record]:
     start = time.monotonic()
     deadline = start + args.timeout
     try:
@@ -427,25 +474,24 @@ def _run(args: argparse.Namespace, stopped: threading.Event, latest: list[Record
             return 2, _envelope("invalid_cursor", ["PR cursor contains rows outside the selection"])
 
     observation = Observation(scope, retained, args)
+    latest.append(observation)
     waiting = args.action == "wait"
     try:
         path = scope.manager.lock_path(f"pr-wait-{scope.uuid}")
         if waiting:
             require_trusted_runtime()
-            if unsafe_artifact_path(path.parent):
-                raise ProjectError("PR wait lock directory is not a verified local directory")
         lock = (file_lock(path, "baton pr wait",
                           blocking=False, private=True) if waiting else contextlib.nullcontext(True))
         with lock as acquired:
             if not acquired:
                 return 1, observation.finish("duplicate_waiter", resume=False)
-            return _observe(args, stopped, latest, deadline, observation)
+            return _observe(args, stopped, deadline, observation)
     except (OSError, ProjectError, ValueError) as error:
         observation.warn.append(str(error))
         return 1, observation.finish("unavailable")
 
 
-def _observe(args: argparse.Namespace, stopped: threading.Event, latest: list[Record], deadline: float,
+def _observe(args: argparse.Namespace, stopped: threading.Event, deadline: float,
              observation: Observation) -> tuple[int, Record]:
     expected_start = time.monotonic()
     while not stopped.is_set() and time.monotonic() < deadline:
@@ -459,12 +505,7 @@ def _observe(args: argparse.Namespace, stopped: threading.Event, latest: list[Re
             manager = ObservationManager(until)
             warnings = load_projects(manager)
             observation.warn.extend(warnings)
-            current = observation.scope.current(list(manager.state["projects"].values()))
-            if not observation.scope.unchanged(current):
-                if current is None and warnings:
-                    raise ProjectError("Selected project cannot be verified in the incomplete registry")
-                return 1, observation.finish("selection_changed", resume=False)
-            assert current is not None
+            current = observation.scope.verify(list(manager.state["projects"].values()), warnings)
             if manager.review_bots != observation.scope.manager.review_bots:
                 observation.previous.clear()
                 observation.passing.clear()
@@ -472,8 +513,7 @@ def _observe(args: argparse.Namespace, stopped: threading.Event, latest: list[Re
                 observation.scope.manager.review_bots = manager.review_bots
 
             batch = observation.batch()
-            if not observation.poll(current, batch, until):
-                return 1, observation.finish("selection_changed", resume=False)
+            observation.poll(current, batch, until)
             if stopped.is_set():
                 break
             if args.action == "status":
@@ -488,7 +528,7 @@ def _observe(args: argparse.Namespace, stopped: threading.Event, latest: list[Re
                 if stable and args.until == "green":
                     return 0, observation.finish("matched")
                 if stable and args.until == "ready" and all(
-                        not observation.rows[key]["blockers"] for key in observation.keys):
+                        not _blockers(observation.rows[key]) for key in observation.keys):
                     return 0, observation.finish("matched")
                 if args.until == "any-change" and observation.events:
                     return 0, observation.finish("matched")
@@ -501,7 +541,6 @@ def _observe(args: argparse.Namespace, stopped: threading.Event, latest: list[Re
             observation.previous.clear()
             if args.action == "status":
                 return 1, observation.finish("unavailable")
-        latest[:] = [observation.finish("interrupted")]
         expected_start = observation.next_start(start)
         delay = max(0.0, min(deadline, expected_start) - time.monotonic())
         stopped.wait(delay)
@@ -535,7 +574,7 @@ def main(argv: list[str]) -> int:
         _print(_envelope("invalid_input", [str(error)]), "--json" in argv)
         return 2
     stopped = threading.Event()
-    latest: list[Record] = []
+    latest: list[Observation] = []
     interrupt = signal.signal(signal.SIGINT, _interrupt)
     previous = signal.signal(signal.SIGTERM, _interrupt)
     try:
@@ -549,7 +588,7 @@ def main(argv: list[str]) -> int:
                 try:
                     _, output = result.result()
                 except (OSError, ProjectError, ValueError):
-                    output = latest[0] if latest else _envelope("interrupted")
+                    output = latest[0].finish("interrupted") if latest else _envelope("interrupted")
                 code = 130
                 output["reason"] = "interrupted"
         _print(output, args.json)

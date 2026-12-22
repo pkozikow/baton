@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
+import selectors
 import signal
 import subprocess
 import threading
@@ -50,7 +51,31 @@ def terminate_all() -> None:
             pass
 
 
-def _run(args: list[str], cwd: Path, timeout: float) -> tuple[int, str]:
+class ResponseTooLarge(ValueError):
+    pass
+
+
+def _limited_output(process: subprocess.Popen[str], timeout: float, limit: int) -> str:
+    assert process.stdout is not None
+    deadline = time.monotonic() + timeout
+    data = bytearray()
+    with selectors.DefaultSelector() as ready:
+        ready.register(process.stdout, selectors.EVENT_READ)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not ready.select(remaining):
+                raise subprocess.TimeoutExpired(process.args, timeout)
+            chunk = os.read(process.stdout.fileno(), min(65536, limit + 1 - len(data)))
+            if not chunk:
+                break
+            data.extend(chunk)
+            if len(data) > limit:
+                raise ResponseTooLarge("Command output exceeded the byte limit")
+    process.wait(timeout=max(0.0, deadline - time.monotonic()))
+    return data.decode("utf-8")
+
+
+def _run(args: list[str], cwd: Path, timeout: float, *, output_limit: int | None = None) -> tuple[int, str]:
     with _lock:
         if _closing:
             raise OSError("The web server is stopping.")
@@ -59,13 +84,21 @@ def _run(args: list[str], cwd: Path, timeout: float) -> tuple[int, str]:
         _children.add(process)
     try:
         try:
-            output, _ = process.communicate(timeout=timeout)
-        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            if output_limit is None:
+                output, _ = process.communicate(timeout=timeout)
+            else:
+                output = _limited_output(process, timeout, output_limit)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt, ResponseTooLarge):
             _kill(process)
-            process.communicate()
+            if output_limit is None:
+                process.communicate()
+            else:
+                process.wait(REAP_TIMEOUT)
             raise
         return process.returncode, output
     finally:
+        if output_limit is not None and process.stdout is not None:
+            process.stdout.close()
         with _lock:
             _children.discard(process)
 

@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
@@ -67,14 +68,47 @@ def lock_holder(fd: int) -> str:
     return f"pid {pid} ({command}, slot {data.get('slot') or 'none'}, since {data.get('started', 'unknown')}){alive}"
 
 
+def _open_private_lock(path: Path) -> int:
+    if not path.is_absolute() or ".." in path.parts:
+        raise ProjectError("Unverified PR wait lock path")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory = os.open(path.anchor, flags)
+    try:
+        for component in path.parent.parent.parts[1:]:
+            child = os.open(component, flags, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        try:
+            os.mkdir(path.parent.name, 0o700, dir_fd=directory)
+        except FileExistsError:
+            pass
+        anchor = os.open(path.parent.name, flags, dir_fd=directory)
+        try:
+            info = os.fstat(anchor)
+            if info.st_uid != os.getuid() or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+                raise ProjectError("PR wait lock directory is not private")
+            return os.open(path.name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                           0o600, dir_fd=anchor)
+        finally:
+            os.close(anchor)
+    finally:
+        os.close(directory)
+
+
 @contextlib.contextmanager
 def file_lock(path: Path, label: str, slot: str | None = None, blocking: bool = True, *,
               private: bool = False) -> Iterator[bool]:
     """Exclusive flock that records its holder in place; the file is never truncated on open or unlinked."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    flags = os.O_RDWR | os.O_CREAT
-    fd = os.open(path, flags | os.O_NOFOLLOW if private else flags, 0o600 if private else 0o644)
+    if private:
+        fd = _open_private_lock(path)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
     try:
+        if private:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+                raise ProjectError("PR wait lock is not a private regular file")
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

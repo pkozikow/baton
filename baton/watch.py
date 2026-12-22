@@ -213,8 +213,10 @@ class Monitor:
             previous = self.trackers.get(identity)
             tracker = (copy.deepcopy(previous) if previous is not None else
                        self.tracker_factory(identity) if self.tracker_factory else Tracker())
-            sample = tracker.sample(dict(target, source=Path(repo["source"]), repository=repository,
-                                         base=base, tip=tip), deadline)
+            observation = dict(target, source=Path(repo["source"]), repository=repository, base=base, tip=tip)
+            if self.tracker_factory is not None:
+                observation["cooldown_event"] = limited
+            sample = tracker.sample(observation, deadline)
             if sample["rate_limited"]:
                 limited.set()
             if sample["usable"]:
@@ -245,7 +247,8 @@ class Monitor:
         if limited.is_set():
             warnings.append("GitHub rate limit reached.")
             self.limited_until = time.monotonic() + 300
-        self.offset = start + (min(len(order), 6) if time.monotonic() >= work_until else len(order))
+        if batch is None:
+            self.offset = start + (min(len(order), 6) if time.monotonic() >= work_until else len(order))
         current = ObservationManager(deadline)
         registry_warnings = load_projects(current)
         warnings.extend(registry_warnings)

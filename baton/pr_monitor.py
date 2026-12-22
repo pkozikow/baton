@@ -86,6 +86,9 @@ class Pull:
 
 
 def _graphql(target: dict[str, Any], query: str, deadline: float, **variables: str) -> dict[str, Any]:
+    limited = target.get("cooldown_event")
+    if limited is not None and limited.is_set():
+        raise Unavailable("GitHub PR lookup rate limited", rate_limited=True)
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise Unavailable("PR lookup time budget exhausted")
@@ -93,12 +96,16 @@ def _graphql(target: dict[str, Any], query: str, deadline: float, **variables: s
     for name, value in variables.items():
         args.extend(("-f", f"{name}={value}"))
     try:
-        code, output = prs._run(args, target["source"], min(prs.CALL_TIMEOUT, remaining))
+        limit = target.get("output_limit")
+        kwargs = {"output_limit": limit} if limit is not None else {}
+        code, output = prs._run(args, target["source"], min(prs.CALL_TIMEOUT, remaining), **kwargs)
         response = json.loads(output)
     except FileNotFoundError:
         raise Unavailable("gh is not installed") from None
     except subprocess.TimeoutExpired:
         raise Unavailable("PR lookup timed out") from None
+    except prs.ResponseTooLarge:
+        raise Unavailable("GitHub response exceeds the byte limit") from None
     except (OSError, ValueError):
         raise Unavailable("PR lookup unavailable") from None
     response = _object(response)
@@ -109,6 +116,8 @@ def _graphql(target: dict[str, Any], query: str, deadline: float, **variables: s
         or code != 0 and "rate limit" in str(response.get("message", "")).lower()
     )
     if rate_limited:
+        if limited is not None:
+            limited.set()
         raise Unavailable("GitHub PR lookup rate limited", rate_limited=True)
     if code != 0 or errors:
         raise Unavailable("PR lookup unavailable")

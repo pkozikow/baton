@@ -7,7 +7,7 @@ import re
 import subprocess
 import time
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlsplit
 
 from .errors import ProjectError
 from .manifest import entries, entry_stack_root, member_name
@@ -26,6 +26,7 @@ REST_LIMIT = 4 * 1024 * 1024
 Record = dict[str, Any]
 HEAD_AND_BASE = "baseRefOid baseRef { target { oid } }"
 DETAILED_DISCOVERY = DISCOVERY.replace(IDENTITY, f"{IDENTITY} {HEAD_AND_BASE}")
+PREDECESSOR_DISCOVERY = DISCOVERY.replace(IDENTITY, f"{IDENTITY} mergeCommit {{ oid }}")
 DETAILED_QUERY = """
 query ObserveDetailedPullRequest($id: ID!) {
   node(id: $id) {
@@ -76,7 +77,7 @@ RECHECK_DEPENDENCIES = """
 query RecheckPullRequestPredecessors {
   nodes(ids: IDS) {
     ... on PullRequest {
-      %s
+      %s mergeCommit { oid }
       repository { nameWithOwner }
     }
   }
@@ -101,6 +102,9 @@ def _base_oid(node: Record) -> str:
 
 def _rest(target: Record, suffix: str, deadline: float, *, unprotected: bool = False
           ) -> tuple[Any, bool]:
+    limited = target.get("cooldown_event")
+    if limited is not None and limited.is_set():
+        raise Unavailable("GitHub PR lookup rate limited", rate_limited=True)
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise Unavailable("PR lookup time budget exhausted")
@@ -108,19 +112,21 @@ def _rest(target: Record, suffix: str, deadline: float, *, unprotected: bool = F
     args = ["gh", "api", "--hostname", "github.com", "--include", "-H", "Accept: application/vnd.github+json",
             f"repos/{repository}/{suffix}"]
     try:
-        code, output = prs._run(args, target["source"], min(prs.CALL_TIMEOUT, remaining))
-        if len(output) > REST_LIMIT:
-            raise Unavailable("GitHub response exceeds the byte limit")
-        headers, _, body = output.partition("\n\n")
+        code, output = prs._run(args, target["source"], min(prs.CALL_TIMEOUT, remaining), output_limit=REST_LIMIT)
+        headers, _, body = output.replace("\r\n", "\n").partition("\n\n")
         status = re.match(r"HTTP/[0-9.]+ (\d{3})\b", headers)
         if not status or not body:
             raise Unavailable("GitHub REST response is unavailable")
         data = json.loads(body)
-    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
+    except prs.ResponseTooLarge:
+        raise Unavailable("GitHub response exceeds the byte limit") from None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
         raise Unavailable("GitHub REST lookup unavailable") from None
     rate_limited = status[1] == "429" or (status[1] == "403" and isinstance(data, dict)
                                          and "rate limit" in str(data.get("message", "")).lower())
     if rate_limited:
+        if limited is not None:
+            limited.set()
         raise Unavailable("GitHub PR lookup rate limited", rate_limited=True)
     if unprotected and status[1] == "404" and isinstance(data, dict) and data.get("message") == "Branch not protected":
         return UNPROTECTED, False
@@ -141,8 +147,22 @@ def _policy_page(target: Record, branch: str, deadline: float, classic: bool) ->
     if data is UNPROTECTED:
         return {}
     protection = _object(data)
-    if not protection:
+    url = urlsplit(_text(protection.get("url")))
+    repository = target["repository"].removeprefix("github.com/")
+    expected = f"/repos/{repository}/branches/"
+    prefix, separator, suffix = unquote(url.path).partition("/branches/")
+    recognized = protection.keys() & {
+        "required_status_checks", "required_pull_request_reviews", "required_signatures", "enforce_admins",
+        "restrictions", "required_linear_history", "allow_force_pushes", "allow_deletions",
+        "required_conversation_resolution", "lock_branch", "block_creations", "allow_fork_syncing",
+    }
+    if (url.scheme != "https" or url.netloc != "api.github.com" or not separator
+            or prefix.casefold() + separator != expected.casefold()
+            or suffix != f"{branch}/protection" or not recognized):
         raise Unavailable("Classic protection response lacks policy evidence")
+    for name in recognized - {"required_status_checks", "required_pull_request_reviews", "restrictions"}:
+        if type(_object(protection[name]).get("enabled")) is not bool:
+            raise Unavailable("Classic protection flags are malformed")
     return protection
 
 
@@ -196,7 +216,14 @@ def _activity(nodes: list[Any], timestamp_field: str) -> dict[str, str]:
 
 def _inline(target: Record, number: int, deadline: float) -> tuple[dict[str, str], bool]:
     data, more = _rest(target, f"pulls/{number}/comments?per_page={PAGE}&sort=created&direction=desc", deadline)
-    return _activity(_list(data), "created_at"), more
+    comments = []
+    for item in _list(data):
+        row = _object(item)
+        identity = row.get("node_id") or row.get("id")
+        if type(identity) is int and identity > 0:
+            identity = str(identity)
+        comments.append(dict(row, id=identity))
+    return _activity(comments, "created_at"), more
 
 
 def _connection(node: Record, key: str, *, last: bool = False) -> tuple[list[Record], bool]:
@@ -256,6 +283,12 @@ def _reviews(node: Record, head: str, logins: list[str], policy: Policy | None
             dict(review=review_activity, thread_resolution=thread_states), warnings)
 
 
+def registered_tip(repo: Record, entry: Record, deadline: float) -> str | None:
+    if entry.get("retirement_state") == "retired":
+        return entry.get("cleanup_sha")
+    return _head(repo, entry, deadline)
+
+
 def _predecessor(target: Record, pull: Pull, base_sha: str | None, deadline: float) -> Record | None:
     repo = target["manifest"]
     members = entries(repo, include_retired=True)
@@ -272,13 +305,13 @@ def _predecessor(target: Record, pull: Pull, base_sha: str | None, deadline: flo
     branch = target["base"] if target["base"] in branches[:index] else branches[index - 1]
     prior = next(item for item in members if item["branch"] == branch)
     retired = prior.get("retirement_state") == "retired"
-    tip = prior.get("cleanup_sha") if retired else _head(repo, prior, deadline)
-    bases = _base_status(repo, deadline)
+    tip = registered_tip(repo, prior, deadline)
+    bases = _base_status(repo, deadline, check_ancestry=False)
     base = bases.get(branch, {}).get("pr_base")
     tracker = Tracker()
     warnings: list[str] = []
-    _, candidates, open_pulls, complete, _ = tracker._discover(
-        dict(target, branch=branch), deadline, warnings
+    _, candidates, open_pulls, complete, nodes = tracker._discover(
+        dict(target, branch=branch), deadline, warnings, PREDECESSOR_DISCOVERY
     )
     expected = [p for p in candidates if p.head == tip and p.state == "MERGED"]
     choice = tracker._select(candidates, open_pulls, complete, dict(target, branch=branch,
@@ -290,12 +323,20 @@ def _predecessor(target: Record, pull: Pull, base_sha: str | None, deadline: flo
     required_base = choice.head if choice.state == "OPEN" and pull.base == branch else base_sha
     contained = (local_git(Path(entry["path"]), deadline, "merge-base", "--is-ancestor",
                            required_base, pull.head)[0] if required_base else -1)
-    stale = (choice.head != tip or choice.state == "CLOSED" or bases[entry["branch"]]["needs_rebase"]
+    merge_commit = None
+    integrated = 0
+    if choice.state == "MERGED":
+        node = next(item for item in nodes if item.get("id") == choice.id)
+        merge_commit = _sha(_object(node.get("mergeCommit")).get("oid"))
+        integrated = (local_git(Path(entry["path"]), deadline, "merge-base", "--is-ancestor",
+                                merge_commit, base_sha)[0] if base_sha else -1)
+    stale = (choice.head != tip or choice.state == "CLOSED" or not bases[entry["branch"]]["base_reliable"]
              or (choice.state == "OPEN" and (choice.base != base or pull.base != branch or base_sha != choice.head))
              or (choice.state == "MERGED" and pull.base == branch))
-    ancestry = {0: False, 1: True}.get(contained)
+    ancestry = True if 1 in (contained, integrated) else False if contained == integrated == 0 else None
     return dict(branch=branch, member=member_name(prior), id=choice.id, state=choice.state, head=choice.head,
-                number=choice.number, base=choice.base, local_tip=tip, stale=True if stale else ancestry,
+                number=choice.number, base=choice.base, local_tip=tip, merge_commit=merge_commit,
+                stale=True if stale else ancestry,
                 url=f"https://{target['repository']}/pull/{choice.number}")
 
 
@@ -304,7 +345,7 @@ def recheck_dependencies(target: Record, predecessors: list[Record], deadline: f
     ids = list(dict.fromkeys(item["id"] for item in predecessors))
     if not ids:
         return set()
-    response = _graphql(target, RECHECK_DEPENDENCIES.replace("nodes(ids: IDS)",
+    response = _graphql(dict(target, output_limit=REST_LIMIT), RECHECK_DEPENDENCIES.replace("nodes(ids: IDS)",
                         f"nodes(ids: {json.dumps(ids)})"), deadline)
     nodes = _list(response.get("nodes"))
     if len(nodes) != len(ids):
@@ -315,13 +356,15 @@ def recheck_dependencies(target: Record, predecessors: list[Record], deadline: f
             continue
         node = _object(raw)
         repo = _text(_object(node.get("repository")).get("nameWithOwner")).casefold()
-        verified[_text(node.get("id"))] = (repo, _pull(node, _text(node.get("headRefName"))))
+        merge = node.get("mergeCommit")
+        merged_sha = _sha(_object(merge).get("oid")) if merge is not None else None
+        verified[_text(node.get("id"))] = (repo, _pull(node, _text(node.get("headRefName"))), merged_sha)
     matches = set()
     for item in predecessors:
-        repo, pull = verified.get(item["id"], (None, None))
+        repo, pull, merged_sha = verified.get(item["id"], (None, None, None))
         expected = Pull(item["id"], item["number"], item["state"], item["head"], item["base"])
         if (repo == item["repository"].removeprefix("github.com/").casefold()
-                and pull == expected and repo is not None):
+                and pull == expected and merged_sha == item["merge_commit"]):
             matches.add(fingerprint(item))
     return matches
 
@@ -360,17 +403,16 @@ class DetailedTracker(Tracker):
 
     def __init__(self, history: Record, bots: list[str]) -> None:
         super().__init__()
-        self.history = history
+        # A resume hint can keep a known blocker. Only a live sample supplies a comparison base.
+        self.history = {key: history[key] for key in ("identity", "overlap_base") if key in history}
         self.bots = bots
         self.comparison: tuple[tuple[str, str, str], int, Record, bool] | None = None
 
     def _sample(self, target: Record, deadline: float, warnings: list[str]
                 ) -> tuple[dict[str, list[Any]], str | None, Record]:
+        target = dict(target, output_limit=REST_LIMIT)
         repository, pulls, open_pulls, complete, nodes = self._discover(target, deadline, warnings, DETAILED_DISCOVERY)
         branch = target["branch"]
-        if self._pull is None and complete and not open_pulls:
-            self._pull = next((p for p in pulls
-                               if fingerprint([repository.casefold(), p.id]) == self.history.get("identity")), None)
         chosen = self._select(pulls, open_pulls, complete, target, warnings, allow_wrong_base=True)
         evidence = empty_evidence()
         if chosen is None:
@@ -408,7 +450,9 @@ class DetailedTracker(Tracker):
                     predecessor=pool.submit(_predecessor, target, chosen, base_sha, deadline),
                 )
                 if not cached:
-                    files = pool.submit(_files, target, chosen.number, deadline)
+                    # Leave time for the head and base recheck even when the files request is slow.
+                    files_until = deadline - min(prs.CALL_TIMEOUT, max(0.0, deadline - time.monotonic()) / 2)
+                    files = pool.submit(_files, target, chosen.number, files_until)
                     futures["current"] = pool.submit(_compare_histories, target, chosen.head, base_sha, deadline)
                     if previous_base and previous_base != base_sha:
                         futures["follow_up"] = pool.submit(_compare_histories, target, previous_base, base_sha, deadline)
@@ -416,12 +460,18 @@ class DetailedTracker(Tracker):
                     read["files"] = self._result(files, warnings, "PR files")
                     if read["files"] is FAILED:
                         read["files"] = None
-                node = _object(_graphql(target, DETAILED_QUERY, deadline, id=chosen.id).get("node"))
+                error = None
+                try:
+                    node = _object(_graphql(target, DETAILED_QUERY, deadline, id=chosen.id).get("node"))
+                except Unavailable as caught:
+                    error = caught
                 for name, future in futures.items():
                     read[name] = self._result(future, warnings, name)
                     if read[name] is FAILED:
                         read[name] = None
                         read[name + "_error"] = True
+                if error is not None:
+                    raise error
         else:
             with ThreadPoolExecutor(max_workers=1) as pool:
                 inline = pool.submit(_inline, target, chosen.number, deadline)
@@ -481,9 +531,12 @@ class DetailedTracker(Tracker):
                                                     overlap_history_uncertain)
                     touches_base = overlap.pop("base_in_head")
                     evidence["overlap"] = overlap
-                    overlap_observed_base = base_sha
-                    overlap_history_uncertain = overlap["history_uncertain"]
-                    self.comparison = (comparison_key, count, overlap, touches_base)
+                    delayed_base = (previous_base is not None and previous_base != base_sha
+                                    and (read.get("follow_up") is None or read["follow_up"][0] != previous_base))
+                    if touches_base or not delayed_base:
+                        overlap_observed_base = base_sha
+                        overlap_history_uncertain = overlap["history_uncertain"]
+                        self.comparison = (comparison_key, count, overlap, touches_base)
                 except Unavailable as error:
                     warnings.append(str(error))
             if evidence["overlap"]["history_uncertain"]:

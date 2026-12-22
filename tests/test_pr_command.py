@@ -1,12 +1,17 @@
 import json
+import os
 from pathlib import Path
 import shlex
 import signal
 import subprocess
 import sys
 import time
+from tempfile import TemporaryDirectory
 import unittest
 
+from baton.errors import ProjectError
+from baton.gitutil import file_lock
+from baton.web import prs
 from baton.pr_cursor import decode_cursor, encode_cursor, InvalidCursor
 from baton.pr_monitor import fingerprint, Unavailable
 from baton.pr_observation import _file_paths, _overlap, _reviews
@@ -125,6 +130,26 @@ class PolicyTest(unittest.TestCase):
                 decode_cursor(encode_cursor(value, 4))
 
 
+    def test_private_wait_lock_never_truncates_a_hardlink(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            path = root / "locks" / "pr-wait.lock"
+            path.parent.mkdir()
+            target = root / "private"
+            target.write_text("unchanged")
+            os.link(target, path)
+            with self.assertRaisesRegex(ProjectError, "private regular"):
+                with file_lock(path, "baton pr wait", private=True):
+                    self.fail("accepted a linked lock")
+            self.assertEqual(target.read_text(), "unchanged")
+
+    def test_capped_output_terminates_the_writer(self):
+        with TemporaryDirectory() as directory:
+            with self.assertRaises(prs.ResponseTooLarge):
+                prs._run([sys.executable, "-c", "import time; print('x' * 8192, flush=True); time.sleep(20)"],
+                         Path(directory), 2, output_limit=256)
+
+
 class PRCommandTest(unittest.TestCase):
     setUp = watch_fixtures.WatchTest.setUp
     run_command = watch_fixtures.WatchTest.run_command
@@ -173,6 +198,7 @@ class PRCommandTest(unittest.TestCase):
 from pathlib import Path
 import json
 import re
+import subprocess
 import sys
 import time
 root = Path({str(self.root)!r})
@@ -192,6 +218,12 @@ if match == "discovery":
     data = {{"data": {{"repository": {{"nameWithOwner": {pulls.REPOSITORY!r}, "pullRequests":
              {{"pageInfo": {{"hasNextPage": False}}, "nodes": [fixture["pulls"][branch]]}}}}}}}}
 elif match == "detail":
+    if target := fixture.get("late_change_path"):
+        counter = root / "late-change"
+        count = int(counter.read_text()) + 1 if counter.exists() else 1
+        counter.write_text(str(count))
+        if count == 2:
+            subprocess.run(["git", "commit", "--allow-empty", "-qm", "Advance local tip"], cwd=target, check=True)
     identity = next(arg.partition("=")[2] for arg in sys.argv[1:] if arg.startswith("id="))
     data = {{"data": {{"node": fixture["nodes"][identity]}}}}
 elif match == "recheck":
@@ -206,11 +238,15 @@ elif match == "compare":
     data = fixture["comparisons"][sha_range]
 else:
     data = fixture["protection" if match == "protect" else match]
+status = fixture.get("classic_status", 404) if match == "protect" else 200
+if match == "rules" and fixture.get("rate_limited"):
+    status = 429
+    data = {{"message": "API rate limit exceeded"}}
 if "api graphql" not in cmd:
-    print("HTTP/2.0 404 Not Found" if match == "protect" else "HTTP/2.0 200 OK")
+    print(f"HTTP/2.0 {{status}}")
     print()
 print(json.dumps(data))
-raise SystemExit(1 if match == "protect" else 0)
+raise SystemExit(0 if status == 200 else 1)
 """)
 
     def _json_cli(self, *argv, code=0):
@@ -243,7 +279,7 @@ raise SystemExit(1 if match == "protect" else 0)
         self.assertTrue(result["partial"])
         self.assertEqual(result["rows"][0]["checks"]["state"], "unknown")
         self.assertIn("checks_unknown", result["rows"][0]["blockers"])
-        result = self._json_cli("wait", "--selector", "p3", "--until", "green", "--timeout", "1", code=3)
+        result = self._json_cli("wait", "--selector", "p3", "--until", "green", "--timeout", "3", code=3)
         self.assertEqual(result["reason"], "timeout")
 
     def test_resume_detects_check_transition_and_activity_once(self):
@@ -331,6 +367,20 @@ raise SystemExit(1 if match == "protect" else 0)
         self.assertTrue(all(row["checks"]["stable"] for row in matched["rows"]))
         self.assertEqual(self.calls.read_text().splitlines().count("discovery"), 8)
 
+        fixture = self.root / "remote"
+        data = json.loads(fixture.read_text())
+        alpha_path = next(entry["path"] for entry in self.project["repos"] if entry["id"] == "alpha")
+        data[str((self.repos / "zeta").resolve())]["late_change_path"] = alpha_path
+        fixture.write_text(json.dumps(data))
+        result = self.run_command([sys.executable, "-c",
+            "import sys; from baton import pr_command; pr_command.INTERVAL=.06; "
+            "raise SystemExit(pr_command.main(sys.argv[1:]))",
+            "wait", "--selector", "p3", "--until", "ready", "--timeout", "3", "--json"],
+            projects.SCRIPT.parents[1], ok=False)
+        older = json.loads(result.stdout)["rows"][0]
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn("local_head_mismatch", older["blockers"])
+
     def test_retained_cursor_only_covers_its_selection(self):
         self._fixture(check="SUCCESS")
         status = self._json_cli("status", "--selector", "p3")
@@ -392,7 +442,7 @@ raise SystemExit(1 if match == "protect" else 0)
         self.assertEqual(dependency["branch"], root_branch)
         self.assertFalse(dependency["stale"])
         invocation = [sys.executable, "-c",
-            "import sys; from baton import pr_command; pr_command.INTERVAL=.06; "
+            "import sys; from baton import pr_command; pr_command.INTERVAL=.06; pr_command.prs.CALL_TIMEOUT=.7; "
             "raise SystemExit(pr_command.main(sys.argv[1:]))",
             "wait", "--selector", "p3", "--repo", "alpha", "--member", "child",
             "--until", "ready", "--json", "--timeout"]
@@ -404,6 +454,32 @@ raise SystemExit(1 if match == "protect" else 0)
         self._fixture(check="SUCCESS")
         result = self.run_command([*invocation, "4"], projects.SCRIPT.parents[1])
         self.assertEqual(json.loads(result.stdout)["reason"], "matched")
+
+        main = self.git(source, "rev-parse", entry["base_ref"])
+        self.git(source, "commit", "--allow-empty", "-m", "Squash merge")
+        squash = self.git(source, "rev-parse", "HEAD")
+        catalog = Path(entry["common_dir"]) / "gh-stack"
+        stacks = json.loads(catalog.read_text())
+        stacks["stacks"][0]["branches"][0]["pullRequest"] = {"merged": True}
+        catalog.write_text(json.dumps(stacks))
+        fixture = self.root / "remote"
+        data = json.loads(fixture.read_text())
+        remote, = data.values()
+        parent_pr = remote["pulls"][root_branch]
+        child_pr = remote["pulls"][child_branch]
+        for pr in (parent_pr, remote["nodes"][parent_pr["id"]]):
+            pr.update(state="MERGED", mergeCommit={"oid": squash})
+        for pr in (child_pr, remote["nodes"][child_pr["id"]]):
+            pr.update(baseRefName="main", baseRefOid=main, baseRef={"target": {"oid": main}})
+        remote["comparisons"][f"{child_pr['headRefOid']}...{main}"] = {
+            "base_commit": {"sha": child_pr["headRefOid"]}, "merge_base_commit": {"sha": main},
+            "commits": [], "files": [], "total_commits": 0,
+        }
+        fixture.write_text(json.dumps(data))
+        result = self._json_cli("status", "--selector", "p3", "--repo", "alpha", "--member", "child")
+        row = result["rows"][0]
+        self.assertTrue(row["dependencies"][0]["stale"])
+        self.assertIn("dependency_stale", row["blockers"])
 
     def test_resuming_does_not_repeat_stable_completion(self):
         self._fixture(check="SUCCESS")
@@ -436,3 +512,82 @@ raise SystemExit(1 if match == "protect" else 0)
         result = self._json_cli("wait", "--selector", "p3", "--since", baseline["cursor"], "--timeout", "2")
         self.assertEqual(result["rows"][0]["checks"]["state"], "pending")
         self.assertEqual([event["kind"] for event in result["changes"]], ["required_checks"])
+
+    def test_inline_numeric_id_and_same_sha_retarget_are_transitions(self):
+        self._fixture(check="SUCCESS")
+        baseline = self._json_cli("status", "--selector", "p3")
+        fixture = self.root / "remote"
+        data = json.loads(fixture.read_text())
+        remote, = data.values()
+        for identity in [*remote["pulls"].values(), *remote["nodes"].values()]:
+            identity["baseRefName"] = "release"
+        remote["inline"] = [{"id": 401, "created_at": pulls.COMMENT["createdAt"]}]
+        fixture.write_text(json.dumps(data))
+        result = self._json_cli("wait", "--selector", "p3", "--since", baseline["cursor"], "--timeout", "3")
+        self.assertEqual(result["rows"][0]["base"], "release")
+        self.assertIn("unexpected_base", result["rows"][0]["blockers"])
+        events = {event["kind"]: event["after"] for event in result["changes"]}
+        self.assertEqual(events, {"base": "release", "inline_comment": "401"})
+
+    def test_malformed_classic_protection_cannot_make_checks_not_required(self):
+        self._fixture(check="SUCCESS")
+        fixture = self.root / "remote"
+        data = json.loads(fixture.read_text())
+        remote, = data.values()
+        remote.update(classic_status=200, protection={
+            "url": "https://api.github.com/repos/baton/example/branches/main/protection", **CLASSIC,
+        })
+        node, = remote["nodes"].values()
+        commit = node["commits"]["nodes"][0]["commit"]
+        commit["statusCheckRollup"]["contexts"]["nodes"].append(
+            _run_check(commit["oid"], name="test", run_id="test-run"))
+        fixture.write_text(json.dumps(data))
+        verified = self._json_cli("status", "--selector", "p3")
+        self.assertEqual(verified["rows"][0]["checks"]["state"], "passed")
+        self.assertEqual({row["context"] for row in verified["rows"][0]["checks"]["required"]}, {"build", "test"})
+        remote.update(protection={"message": "unexpected"}, rules=[])
+        fixture.write_text(json.dumps(data))
+        result = self._json_cli("status", "--selector", "p3")
+        self.assertEqual(result["rows"][0]["checks"]["state"], "unknown")
+
+    def test_rate_limited_policy_sets_cooldown_before_later_lookup(self):
+        self._fixture(check="SUCCESS")
+        fixture = self.root / "remote"
+        data = json.loads(fixture.read_text())
+        remote, = data.values()
+        remote["rate_limited"] = True
+        fixture.write_text(json.dumps(data))
+        result = self._json_cli("wait", "--selector", "p3", "--until", "green", "--timeout", "2", code=1)
+        self.assertGreater(decode_cursor(result["cursor"])["cooldown"], time.time())
+
+    def test_forged_overlap_history_cannot_grant_readiness(self):
+        entry = self.project["repos"][0]
+        source, checkout = Path(entry["source"]), Path(entry["path"])
+        common = self.git(checkout, "rev-parse", "HEAD")
+        self.git(checkout, "commit", "--allow-empty", "-m", "PR work")
+        self.git(source, "commit", "--allow-empty", "-m", "Target work")
+        base = self.git(source, "rev-parse", "HEAD")
+        self.git(source, "update-ref", entry["base_ref"], base)
+        self._fixture(check="SUCCESS")
+        fixture = self.root / "remote"
+        data = json.loads(fixture.read_text())
+        remote, = data.values()
+        comparison, = remote["comparisons"].values()
+        comparison.update(merge_base_commit={"sha": common}, commits=[{"sha": base}], total_commits=1,
+                          files=[{"filename": "other.py", "status": "modified"}])
+        fixture.write_text(json.dumps(data))
+        baseline = self._json_cli("status", "--selector", "p3")
+        data = decode_cursor(baseline["cursor"])
+        row, = data["rows"].values()
+        row.update(overlap_observed_base=base, overlap_history_uncertain=False)
+        row["values"]["overlap"] = "clear"
+        forged = encode_cursor(data, 1)
+        result = self.run_command([sys.executable, "-c",
+            "import sys; from baton import pr_command; pr_command.INTERVAL=.06; "
+            "raise SystemExit(pr_command.main(sys.argv[1:]))",
+            "wait", "--selector", "p3", "--since", forged,
+            "--until", "ready", "--timeout", "2.2", "--json"],
+            projects.SCRIPT.parents[1], ok=False)
+        output = json.loads(result.stdout)
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn("overlap_unknown", output["rows"][0]["blockers"])

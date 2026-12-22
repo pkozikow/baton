@@ -17,7 +17,7 @@ MAX_TARGETS = 100
 COOLDOWN = 300
 DIGEST = re.compile(r"[0-9a-f]{64}")
 EVENT_FIELDS = {
-    "state", "head", "base_sha", "number", "draft", "checks", "review_decision", "bot", "conflict",
+    "state", "head", "base", "base_sha", "number", "draft", "checks", "review_decision", "bot", "conflict",
     "overlap", "dependencies", "optional_failures", "required_checks",
 }
 ACTIVITY = {"review", "issue_comment", "inline_comment", "thread_resolution"}
@@ -64,6 +64,8 @@ def _prior(row: Any, now: float) -> bool:
         if value is None:
             continue
         if field in ("head", "base_sha") and _pattern(value, SHA):
+            continue
+        if field == "base" and isinstance(value, str) and 0 < len(value) <= 1024 and value.isprintable():
             continue
         if field in ("dependencies", "bot", "optional_failures", "required_checks") and _pattern(value, DIGEST):
             continue
