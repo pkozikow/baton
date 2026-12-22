@@ -393,7 +393,7 @@ sys.exit(int(os.environ.get("AGENT_EXIT_CODE", "0")))
     def test_cursor_resume_and_fresh_fork_fallback(self) -> None:
         self.check_fresh_launch("cursor")
 
-    def test_opencode_resume_and_fresh_fork_use_selected_directory(self) -> None:
+    def test_opencode_resume_and_fork_verify_selected_directory(self) -> None:
         checkout = self.start_project()
         log = self.fake_agents()
         self.claim(provider="opencode", session_id=OPENCODE_SESSION_ID)
@@ -405,7 +405,8 @@ sys.exit(int(os.environ.get("AGENT_EXIT_CODE", "0")))
         self.env["PWD"] = str(checkout)
         self.cli("session", "resume", cwd=checkout)
         self.cli("session", "fork", cwd=checkout)
-        lookup, resume, fork = map(json.loads, log.read_text().splitlines())
+        lookup, resume, fork_lookup, fork = map(json.loads, log.read_text().splitlines())
+        self.assertEqual(fork_lookup, lookup)
         for invocation in (lookup, resume, fork):
             self.assertEqual(invocation["provider"], "agent")
             self.assertEqual(Path(invocation["cwd"]).resolve(), coordinator.resolve())
@@ -413,12 +414,12 @@ sys.exit(int(os.environ.get("AGENT_EXIT_CODE", "0")))
         self.assertEqual(Path(lookup["pwd"]).resolve(), coordinator.resolve())
         self.assertEqual(lookup["args"], ["api", "session.get", "--param", f"sessionID={OPENCODE_SESSION_ID}"])
         self.assertEqual(resume["args"], [str(coordinator), "--session", OPENCODE_SESSION_ID])
-        self.assertEqual(fork["args"][:-1], [str(coordinator), "--prompt"])
-        for value in (self.project()["uuid"], "fresh session", "no owner history"):
+        self.assertEqual(fork["args"][:-1], ["mini", "--session", OPENCODE_SESSION_ID, "--fork", "--prompt"])
+        for value in (self.project()["uuid"], "inherited", "not the owner"):
             self.assertIn(value, fork["args"][-1])
         self.assertEqual(self.owner(), owner)
 
-    def test_opencode_resume_refuses_missing_or_mismatched_session_location(self) -> None:
+    def test_opencode_resume_and_fork_refuse_missing_or_mismatched_session_location(self) -> None:
         checkout = self.start_project()
         log = self.fake_agents()
         self.claim(provider="opencode", session_id=OPENCODE_SESSION_ID)
@@ -435,8 +436,9 @@ sys.exit(int(os.environ.get("AGENT_EXIT_CODE", "0")))
             with self.subTest(response=response):
                 self.env["OPENCODE_TEST_SESSION_RESPONSE"] = json.dumps({"data": response})
                 self.cli("session", "resume", cwd=checkout, ok=False)
+                self.cli("session", "fork", cwd=checkout, ok=False)
                 invocations = [json.loads(line) for line in log.read_text().splitlines()]
-                self.assertEqual(len(invocations), count)
+                self.assertEqual(len(invocations), 2 * count)
                 self.assertEqual(invocations[-1]["args"],
                                  ["api", "session.get", "--param", f"sessionID={OPENCODE_SESSION_ID}"])
                 self.assertEqual(self.owner(), owner)
@@ -479,14 +481,14 @@ sys.exit(int(os.environ.get("AGENT_EXIT_CODE", "0")))
                     self.assertEqual(Path(call["cwd"]).resolve(), source.resolve())
                     self.assertEqual(call["session_env"], [provider_fixtures.EXTRA.session_env])
                     session_id = project["owner"]["session_id"]
-                    expected = (provider.fork(session_id, source, "PROMPT") if provider.supports_fork
+                    expected = (provider.fork(session_id, source, "PROMPT") if provider.supports_archived_fork
                                 else provider.start(source, "PROMPT"))
                     self.assertEqual(call["args"][:-1], expected[1:-1])
                     prompt = call["args"][-1]
                     for value in (project["uuid"], session_id, "archived", "not the owner", "Frozen manifest",
                                   "historical", "explicitly", str(Path(project["artifacts_path"]) / "plan.md")):
                         self.assertIn(value, prompt)
-                    if not provider.supports_fork:
+                    if not provider.supports_archived_fork:
                         self.assertIn("no owner history", prompt)
                     self.assertEqual(archive.read_bytes(), frozen)
                     self.assertEqual(fixtures.fixtures.state_file(self.projects).read_bytes(), replacement)

@@ -531,7 +531,7 @@ variable: `CODEX_THREAD_ID`, `CLAUDE_CODE_SESSION_ID`,
 `ANTIGRAVITY_CONVERSATION_ID`, `CURSOR_CONVERSATION_ID` or
 `OPENCODE_SESSION_ID`. Every CLI Baton launches runs with registered session
 variables removed to protect the owner's identity. Baton starts fresh exploratory
-and retrospective sessions for agy, Cursor and OpenCode.
+and retrospective sessions for agy and Cursor. OpenCode forks active sessions only.
 
 `baton config show --section providers` prints the registry: executables and
 override variables, session variables, fork and review settings, skill
@@ -555,11 +555,18 @@ cursor=MODEL_ID` adds it to that workflow's default reviewer set.
 ### OpenCode
 
 OpenCode v2.4.1 and newer v2 releases support project ownership, owner resume,
-fresh exploratory sessions, interactive retrospectives, and opt-in reviews.
+exploratory sessions, interactive retrospectives, and opt-in reviews.
 `OPENCODE_BIN` overrides the executable. The OpenCode shell tool exposes the
 current native `ses_…` ID through `OPENCODE_SESSION_ID`. Resume verifies the saved
-session location before opening it. OpenCode forks retain their saved location,
-so Baton uses a fresh session when opening an exploratory or retrospective session.
+session location before opening it.
+
+For active projects, `baton session fork` and interactive `baton retro` use
+`opencode mini --session ID --fork --prompt PROMPT` (verified with OpenCode 2.6.6).
+This opens the minimal interactive interface with a copy of the owner's history.
+Baton verifies that the session belongs to the active coordinator before launching.
+A missing session, mismatched directory or native fork failure stops the launch.
+OpenCode retains the original session location on fork, so archived projects
+start fresh in the selected source checkout or artifact directory.
 
 Select OpenCode for the review workflows you want to enable:
 

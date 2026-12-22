@@ -324,6 +324,7 @@ class Provider:
     skill_reads: tuple[str, ...] = (".agents/skills",)
     dedupes_skills: bool = False
     supports_fork: bool = False
+    fork_requires_same_directory: bool = False
     supports_unattended: bool = True
     read_confinement: str = "best_effort"
     session_id_source: str = ""
@@ -333,6 +334,10 @@ class Provider:
     efforts: tuple[str, ...] = ()
     effort_flag: str | None = None
     validates_review: ClassVar[bool] = False
+
+    @property
+    def supports_archived_fork(self) -> bool:
+        return self.supports_fork and not self.fork_requires_same_directory
 
     @property
     def env_name(self) -> str:
@@ -1045,6 +1050,10 @@ class OpenCodeProvider(Provider):
     def resume(self, session_id: str, directory: Path) -> list[str]:
         return [self.executable(), str(directory), "--session", session_id]
 
+    def fork(self, session_id: str, directory: Path, prompt: str) -> list[str]:
+        # Only mini supports an interactive fork. It takes its directory from the saved session.
+        return [self.executable(), "mini", "--session", session_id, "--fork", "--prompt", prompt]
+
     def start(self, directory: Path, prompt: str) -> list[str]:
         return [self.executable(), str(directory), "--prompt", prompt]
 
@@ -1090,7 +1099,7 @@ PROVIDERS: dict[str, Provider] = {
         subagent_guidance="Use a Task-tool subagent, which starts with a clean context."),
     "opencode": OpenCodeProvider(
         "opencode", "opencode", default_enabled=False, session_env="OPENCODE_SESSION_ID",
-        supports_unattended=False, read_confinement="enforced",
+        supports_fork=True, fork_requires_same_directory=True, supports_unattended=False, read_confinement="enforced",
         prompt_delivery=PROMPT_STDIN,
         session_id_format="ID (ses_…)", skill_dir=".agents/skills",
         skill_reads=(".agents/skills", ".claude/skills", ".config/opencode/skills"), dedupes_skills=True,
@@ -1129,6 +1138,7 @@ def provider_guidance() -> dict[str, dict[str, str]]:
 def provider_settings() -> dict[str, dict[str, Any]]:
     return {name: {"binary": entry.binary, "binary_env": entry.binary_env, "session_env": entry.session_env,
                    "session_id_format": entry.session_id_format, "supports_fork": entry.supports_fork,
+                   "supports_archived_fork": entry.supports_archived_fork,
                    "supports_unattended": entry.supports_unattended,
                    "read_confinement": entry.read_confinement,
                    "default_enabled": entry.default_enabled, "skill_dir": entry.skill_dir,
