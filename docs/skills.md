@@ -280,8 +280,9 @@ focused context; plan reviews reject a focus area.
 Each implementation review gets a brief with the original intent, non-goals,
 decisions, candidate SHA, check outcomes and gaps. The loop parent reconciles
 findings by ID, carries all dispositions into later passes and rechecks
-accepted issues against the candidate. Pinned Git comparisons show branch
-changes and churn between fixes. See [implementation evidence](../agent-skills/baton-peer-review/SKILL.md#implementation-evidence).
+accepted issues against the candidate. Revisit rejected or deferred findings
+only with new evidence. Pinned Git comparisons show branch changes and churn
+between fixes. See [implementation evidence](../agent-skills/baton-peer-review/SKILL.md#implementation-evidence).
 
 A clean general round requires a fresh report, no accepted P0/P1/P2 findings
 in the report, no open or reopened accepted findings at those priorities

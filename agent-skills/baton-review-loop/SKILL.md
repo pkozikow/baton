@@ -74,9 +74,11 @@ The loop parent owns the [finding table and diff comparisons](../baton-peer-revi
 for this branch and invocation. Capture the initial comparison before any
 dispatch. Before every dispatch refresh the implementation brief and include
 the current finding table in `Evidence`, carrying every prior disposition
-with its reason from the first subsequent pass. In `Extra review focus`,
-ask reviewers to verify relevant accepted issues and to revisit rejected
-or deferred issues only with new evidence.
+with a one-line reason from the first subsequent pass. Shorten supporting
+excerpts to fit the existing review input budget, keep the complete table in
+the audit record and report gaps in the evidence or diff coverage. In
+`Extra review focus`, ask reviewers to verify relevant accepted issues and
+to revisit rejected or deferred issues only with new evidence.
 
 After a focused batch, general round or confirmation, reconcile triage and
 factual disagreements together. Update the table once per batch or round.
@@ -87,9 +89,9 @@ resolve a carried issue.
 
 After each batch or round and its fixes, record the candidate and compare
 its branch totals and its change from the previous head. Apply the growth
-check before another dispatch or handoff, including when no further pass
-is available. Keep the compact table and comparison history in existing
-board notes when authorized and in the final report.
+check before another dispatch or handoff. Keep the table and comparison
+history, plus the sanitized initial brief and candidate-specific updates by
+run ID, in existing board notes when authorized and in the final report.
 
 ## Run the Configured Phases
 
@@ -162,8 +164,9 @@ Make this determination before applying the pass's own fixes.
    reviewers that keep failing for the same reason (`auth`, `missing_cli`,
    `startup_denied`, or the same failure in consecutive rounds), finish that
    round's fixes and end the general phase there, reporting a coverage blocker
-   that names the failing reviewers and reasons. Do not spend the remaining
-   rounds on identical runs.
+   that names the failing reviewers and reasons. If an accepted P0/P1/P2
+   remains open because a check or fix is blocked and another round cannot
+   resolve it, report the finding and blocker and end the phase.
 7. After any other non-clean round, run the next round if `general_rounds`
    allows it. This includes a stale snapshot or a first timeout that left
    coverage below the minimum, even with no accepted findings. At the limit,
@@ -194,6 +197,9 @@ does not block a clean round or add review passes. Actual material findings
 still count. A probe adds no reviewer or QA coverage.
 
 ## Handle changes after the loop
+
+Whenever the handoff candidate changes, refresh the pinned comparisons and
+apply the growth check, including after QA changes with no passes remaining.
 
 For mechanical changes such as formatting, non-behavioral P3 fixes or
 unchanged-patch rebases with unaffected behavior, run affected checks and label
