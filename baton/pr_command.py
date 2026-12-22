@@ -4,7 +4,6 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 from dataclasses import dataclass
-from datetime import datetime
 import json
 import math
 from pathlib import Path
@@ -141,10 +140,12 @@ def _observation_values(row: Record) -> Record:
     result.setdefault("state", None)
     if row["checks"]["state"] != "unknown":
         result["checks"] = row["checks"]["state"]
+        result["optional_failures"] = fingerprint(sorted(
+            fingerprint(check) for check in row["checks"]["optional_failures"]))
     if "review" in row["activity"]:
         result["review_decision"] = row["reviews"]["decision"]
     if row["bot"]["satisfied"] is not None:
-        result["bot"] = len(row["bot"]["complete"])
+        result["bot"] = fingerprint(row["bot"]["complete"])
     if row["conflicts"] is not None:
         result["conflict"] = row["conflicts"]
     if row["overlap"]["state"] != "unknown":
@@ -176,9 +177,10 @@ class Observation:
         self.passing: dict[tuple, PassingSample] = {}
         self.previous: dict[tuple, PassingSample] = {}
         self.needs_recheck = False
+        self.stale_dependencies: set[tuple] = set()
         if retained:
             self.monitor.limited_until = time.monotonic() + max(0.0, retained["cooldown"] - time.time())
-            if time.time() - retained["time"] > INTERVAL:
+            if any(time.time() - row["observed"] > INTERVAL for row in self.history.values()):
                 self.warn.append("PR activity may have been missed since the cursor")
 
     def _tracker(self, identity: tuple) -> DetailedTracker:
@@ -213,10 +215,15 @@ class Observation:
                             self._event(key, kind, old, value)
                     elif old is None and value >= newest:
                         self._event(key, kind, None, identifier)
-            activity[kind] = {fingerprint(identifier): value for identifier, value in records.items()}
+            combined = (previous or {}) | {fingerprint(identifier): value for identifier, value in records.items()}
+            kept = (list(combined.items())[-100:] if kind == "thread_resolution"
+                    else sorted(combined.items(), key=lambda item: item[1], reverse=True)[:100])
+            activity[kind] = dict(kept)
         self.history[tag] = dict(identity=row["identity"], values=old_values | values, activity=activity,
                                  overlap_base=row.get("overlap_base"),
                                  overlap_observed_base=row.get("overlap_observed_base"),
+                                 overlap_history_uncertain=row.get("overlap_history_uncertain", False),
+                                 observed=time.time(),
                                  stable_event=prior.get("stable_event") if same_pr else None)
 
     def finish(self, reason: str, *, resume: bool = True) -> Record:
@@ -231,6 +238,9 @@ class Observation:
         now = time.monotonic()
         rows = [_public_row(key, self.rows.get(key, {}), max(0.0, now - self.rows[key]["sample_time"])
                             if key in self.rows and "sample_time" in self.rows[key] else None) for key in self.keys]
+        for key, row in zip(self.keys, rows, strict=True):
+            if key in self.stale_dependencies and "dependency_stale" not in row["blockers"]:
+                row["blockers"] = [*row["blockers"], "dependency_stale"]
         if self.args.until in ("green", "ready"):
             for row in rows:
                 if (row["state"] == "OPEN" and row["checks"]["state"] in ("passed", "not_required")
@@ -261,9 +271,12 @@ class Observation:
             row = observations[key]
             if not row.get("usable"):
                 existing = self.rows.get(key, {})
-                self.rows[key] = dict(existing, coverage="partial" if existing else "unavailable",
-                                      blockers=["stale_observation"], warning=row.get("warning") or
-                                      "PR observation deferred by the round budget")
+                blockers = list(dict.fromkeys([*existing.get("blockers", []), "stale_observation"]))
+                old = dict(existing, coverage="partial" if existing else "unavailable", blockers=blockers,
+                           warning=row.get("warning") or "PR observation deferred by the round budget")
+                if "checks" in old:
+                    old["checks"] = dict(old["checks"], stable=False)
+                self.rows[key] = old
                 continue
             self.observed = True
             self.rows[key] = dict(row, coverage="partial" if row.get("warning") else "complete")
@@ -290,13 +303,14 @@ class Observation:
         predecessors = [dep for key in self.passing for dep in self.rows[key]["dependencies"]]
         if predecessors:
             remaining = deadline - time.monotonic()
-            if remaining < prs.CALL_TIMEOUT + 0.5 and not self.needs_recheck:
+            if remaining < 0.25 and not self.needs_recheck:
                 self.needs_recheck = True
                 return None
             checked = next(key for key in self.passing if self.rows[key]["dependencies"])
             source = Path(checked[2])
             try:
-                matched = recheck_dependencies(dict(source=source), predecessors, deadline)
+                work_until = deadline - min(2.0, max(0.0, remaining) / 4)
+                matched = recheck_dependencies(dict(source=source), predecessors, work_until)
             except Unavailable as error:
                 self.warn.append(str(error))
                 if error.rate_limited:
@@ -327,9 +341,13 @@ class Observation:
                 if wider == invalid:
                     break
                 invalid = wider
+            self.stale_dependencies.difference_update(set(self.passing) - invalid)
+            self.stale_dependencies.update(invalid)
             for key in invalid:
                 self.passing.pop(key)
                 self.rows[key]["coverage"] = "partial"
+                for dependency in self.rows[key]["dependencies"]:
+                    dependency["stale"] = None
                 self.rows[key]["blockers"] = list(dict.fromkeys([*self.rows[key]["blockers"], "dependency_stale"]))
                 self.rows[key]["warning"] = "Predecessor changed or could not be rechecked at sweep end"
 

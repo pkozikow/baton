@@ -107,6 +107,11 @@ class PolicyTest(unittest.TestCase):
         row, outstanding = _overlap(pr_paths, 1, (later, set()), later, later, outstanding, None)
         self.assertEqual(row["state"], "clear")
         self.assertIsNone(outstanding)
+        first, _ = _overlap(pr_paths, 1, (BASE, {"elsewhere"}), new_base, None, None, None)
+        second, _ = _overlap(pr_paths, 1, (BASE, {"elsewhere"}), new_base, new_base, None, None,
+                             first["history_uncertain"])
+        self.assertEqual(first["state"], "unknown")
+        self.assertEqual(second["state"], "unknown")
 
     def test_cursor_only_accepts_comparison_history(self):
         now = time.time()
@@ -132,44 +137,80 @@ class PRCommandTest(unittest.TestCase):
     fake = watch_fixtures.WatchTest.fake
     respond = watch_fixtures.WatchTest.respond
 
-    def _fixture(self, *, check=None, status="OPEN", denied=False, comments=()):
+    def _fixture(self, *, check=None, status="OPEN", denied=False, comments=(), predecessor_moved=False):
         self.env["BATON_ALLOW_UNTRUSTED_WRITES"] = "1"
         self.project = json.loads(self.record.read_text())
         fixtures = {}
-        for index, entry in enumerate(self.project["repos"]):
-            tip = self.git(Path(entry["path"]), "rev-parse", "HEAD")
-            pr = pulls.pull(id=f"PR-{5 + index}", number=5 + index, headRefName=entry["branch"], headRefOid=tip,
-                            state=status, baseRefOid=tip, baseRef={"target": {"oid": tip}})
-            node = _detail(pr, checks=[] if check is None else [_run_check(tip, check)], comments=comments)
-            fixtures[str(Path(entry["source"]).resolve())] = {
-                "discovery": {"data": {"repository": {"nameWithOwner": pulls.REPOSITORY,
-                                                     "pullRequests": _page([pr])}}},
-                "detail": {"data": {"node": node}},
+        number = 4
+        for entry in self.project["repos"]:
+            source = str(Path(entry["source"]).resolve())
+            fixture = {
+                "pulls": {}, "nodes": {}, "comparisons": {}, "predecessor_moved": predecessor_moved,
                 "protection": {"message": "Not Found" if denied else "Branch not protected"},
                 "rules": [RULE],
                 "files": [{"filename": "source.py", "status": "modified"}],
                 "inline": [],
             }
+            fixtures[source] = fixture
+            parent = "main"
+            base = self.git(Path(source), "rev-parse", entry["base_ref"])
+            for member in [entry, *entry.get("members", [])]:
+                number += 1
+                tip = self.git(Path(member["path"]), "rev-parse", "HEAD")
+                pr = pulls.pull(id=f"PR-{number}", number=number, headRefName=member["branch"], headRefOid=tip,
+                                state=status, baseRefName=parent, baseRefOid=base, baseRef={"target": {"oid": base}})
+                node = _detail(pr, checks=[] if check is None else [_run_check(tip, check)], comments=comments)
+                fixture["pulls"][member["branch"]] = pr
+                fixture["nodes"][pr["id"]] = node
+                fixture["comparisons"][f"{tip}...{base}"] = {
+                    "base_commit": {"sha": tip}, "merge_base_commit": {"sha": base},
+                    "commits": [], "files": [], "total_commits": 0,
+                }
+                parent, base = member["branch"], tip
         (self.root / "remote").write_text(json.dumps(fixtures))
         self.fake("gh", f"""exec {shlex.quote(sys.executable)} '{self.root}/remote.py' "$@" """)
-        (self.root / "remote.py").write_text(f"""
+        (self.root / "remote.py").write_text(rf"""
 from pathlib import Path
 import json
+import re
 import sys
+import time
 root = Path({str(self.root)!r})
 fixture = json.loads((root / "remote").read_text())[str(Path.cwd().resolve())]
 cmd = " ".join(sys.argv[1:])
 match = next(kind for kind, fragment in (
     ("discovery", "DiscoverPullRequests"), ("detail", "ObserveDetailedPullRequest"),
-    ("protection", "/protection"), ("rules", "/rules/branches/"),
-    ("files", "/files?"), ("inline", "/comments?")) if fragment in cmd)
+    ("protect", "/protection"), ("rules", "/rules/branches/"), ("files", "/files?"),
+    ("inline", "/comments?"), ("compare", "/compare/"), ("recheck", "RecheckPullRequestPredecessors"))
+    if fragment in cmd)
 with (root / "calls").open("a") as handle:
-    print(match, file=handle)
+    print("protection" if match == "protect" else match, file=handle)
+if match == "discovery":
+    if fixture.get("discovery_delay"):
+        time.sleep(fixture["discovery_delay"])
+    branch = next(arg.partition("=")[2] for arg in sys.argv[1:] if arg.startswith("branch="))
+    data = {{"data": {{"repository": {{"nameWithOwner": {pulls.REPOSITORY!r}, "pullRequests":
+             {{"pageInfo": {{"hasNextPage": False}}, "nodes": [fixture["pulls"][branch]]}}}}}}}}
+elif match == "detail":
+    identity = next(arg.partition("=")[2] for arg in sys.argv[1:] if arg.startswith("id="))
+    data = {{"data": {{"node": fixture["nodes"][identity]}}}}
+elif match == "recheck":
+    identities = json.loads(re.search(r"nodes\(ids: (\[.*?\])\)", cmd)[1])
+    nodes = [dict(fixture["nodes"][identity]) for identity in identities]
+    if fixture["predecessor_moved"]:
+        for node in nodes:
+            node["headRefOid"] = "e" * 40
+    data = {{"data": {{"nodes": nodes}}}}
+elif match == "compare":
+    sha_range = cmd.split("/compare/", 1)[1].partition("?")[0]
+    data = fixture["comparisons"][sha_range]
+else:
+    data = fixture["protection" if match == "protect" else match]
 if "api graphql" not in cmd:
-    print("HTTP/2.0 404 Not Found" if match == "protection" else "HTTP/2.0 200 OK")
+    print("HTTP/2.0 404 Not Found" if match == "protect" else "HTTP/2.0 200 OK")
     print()
-print(json.dumps(fixture[match]))
-raise SystemExit(1 if match == "protection" else 0)
+print(json.dumps(data))
+raise SystemExit(1 if match == "protect" else 0)
 """)
 
     def _json_cli(self, *argv, code=0):
@@ -298,3 +339,67 @@ raise SystemExit(1 if match == "protection" else 0)
         result = self._json_cli("wait", "--selector", "p3", "--since", status["cursor"], code=1)
         self.assertEqual(result["reason"], "selection_changed")
         self.assertIsNone(result["cursor"])
+
+    def test_fourth_uncovered_target_establishes_its_own_baseline_after_slow_round(self):
+        for repo in ("beta", "gamma", "zeta"):
+            self.make_repo(repo)
+        self.env["BATON_ALLOW_UNTRUSTED_WRITES"] = "1"
+        self.cli("add", "beta", "gamma", "zeta", "--selector", "p3")
+        for entry in json.loads(self.record.read_text())["repos"]:
+            self.git(Path(entry["source"]), "remote", "set-url", "origin", "https://github.com/baton/example.git")
+        self._fixture(check="SUCCESS")
+        baseline = self._json_cli("status", "--selector", "p3")
+        fixture = self.root / "remote"
+        data = json.loads(fixture.read_text())
+        data[str((self.repos / "alpha").resolve())]["discovery_delay"] = 1
+        zeta = data[str((self.repos / "zeta").resolve())]
+        for detail in zeta["nodes"].values():
+            detail["comments"] = _page([pulls.COMMENT])
+        fixture.write_text(json.dumps(data))
+        result = self.run_command([sys.executable, "-c",
+            "import sys; from baton import pr_command; pr_command.INTERVAL=.07; "
+            "pr_command.prs.CALL_TIMEOUT=.25; raise SystemExit(pr_command.main(sys.argv[1:]))",
+            "wait", "--selector", "p3", "--since", baseline["cursor"], "--timeout", "1.4", "--json"],
+            projects.SCRIPT.parents[1], ok=False)
+        output = json.loads(result.stdout)
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertTrue(output["partial"])
+        self.assertEqual(output["rows"][-1]["coverage"], "complete")
+        self.assertEqual(output["changes"], [])
+
+    def test_filtered_child_rechecks_predecessor_before_ready(self):
+        entry = self.project["repos"][0]
+        source, root_path = Path(entry["source"]), Path(entry["path"])
+        root_branch = entry["branch"]
+        child_branch = root_branch + "--child"
+        child = self.root.resolve() / "stack-child"
+        self.git(root_path, "commit", "--allow-empty", "-m", "Parent")
+        self.git(source, "worktree", "add", "-b", child_branch, str(child), root_branch)
+        self.git(child, "commit", "--allow-empty", "-m", "Child")
+        entry.update(stack_root=root_branch, stacks=[{"root": root_branch}])
+        member = dict(entry, branch=child_branch, path=str(child), member="child")
+        member.pop("stacks")
+        entry["members"] = [member]
+        self.record.write_text(json.dumps(self.project))
+        (Path(entry["common_dir"]) / "gh-stack").write_text(json.dumps({"stacks": [{
+            "trunk": {"branch": "main"}, "branches": [{"branch": root_branch}, {"branch": child_branch}],
+        }]}))
+        self._fixture(check="SUCCESS", predecessor_moved=True)
+        result = self._json_cli("status", "--selector", "p3", "--repo", "alpha", "--member", "child")
+        self.assertEqual(len(result["rows"]), 1)
+        dependency = result["rows"][0]["dependencies"][0]
+        self.assertEqual(dependency["branch"], root_branch)
+        self.assertFalse(dependency["stale"])
+        invocation = [sys.executable, "-c",
+            "import sys; from baton import pr_command; pr_command.INTERVAL=.06; "
+            "raise SystemExit(pr_command.main(sys.argv[1:]))",
+            "wait", "--selector", "p3", "--repo", "alpha", "--member", "child",
+            "--until", "ready", "--json", "--timeout"]
+        result = self.run_command([*invocation, "1.8"], projects.SCRIPT.parents[1], ok=False)
+        output = json.loads(result.stdout)
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn("dependency_stale", output["rows"][0]["blockers"])
+        self.assertFalse(output["rows"][0]["checks"]["stable"])
+        self._fixture(check="SUCCESS")
+        result = self.run_command([*invocation, "4"], projects.SCRIPT.parents[1])
+        self.assertEqual(json.loads(result.stdout)["reason"], "matched")

@@ -123,7 +123,7 @@ sampled twice in the time available.
   zero trusted samples.
 - `ready` also needs open non-draft PRs, expected bases, matching local tips,
   verified mergeability, satisfied reviews and [configured review bots](configuration.md#review-bots),
-  resolved threads, and no stale predecessor or outstanding file overlap.
+  resolved threads, and verified clearance of predecessor and file-overlap checks.
 
 Check access and coverage on each row. The authenticated GitHub reads for
 classic protection need Administration read access for fine-grained credentials.

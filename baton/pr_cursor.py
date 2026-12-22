@@ -18,7 +18,7 @@ COOLDOWN = 300
 DIGEST = re.compile(r"[0-9a-f]{64}")
 EVENT_FIELDS = {
     "state", "head", "base_sha", "number", "draft", "checks", "review_decision", "bot", "conflict",
-    "overlap", "dependencies",
+    "overlap", "dependencies", "optional_failures",
 }
 ACTIVITY = {"review", "issue_comment", "inline_comment", "thread_resolution"}
 Record = dict[str, Any]
@@ -48,8 +48,11 @@ def _activity_time(value: Any, latest: float) -> bool:
 
 def _prior(row: Any, now: float) -> bool:
     if (not isinstance(row, dict)
-            or set(row) != {"identity", "values", "activity", "overlap_base", "overlap_observed_base", "stable_event"}
+            or set(row) != {"identity", "values", "activity", "overlap_base", "overlap_observed_base",
+                            "overlap_history_uncertain", "stable_event", "observed"}
             or not _pattern(row["identity"], DIGEST)
+            or not _time(row["observed"], now + 60)
+            or type(row["overlap_history_uncertain"]) is not bool
             or any(row[key] is not None and not _pattern(row[key], SHA)
                    for key in ("overlap_base", "overlap_observed_base"))
             or row["stable_event"] is not None and not _pattern(row["stable_event"], DIGEST)):
@@ -62,11 +65,11 @@ def _prior(row: Any, now: float) -> bool:
             continue
         if field in ("head", "base_sha") and _pattern(value, SHA):
             continue
-        if field == "dependencies" and _pattern(value, DIGEST):
+        if field in ("dependencies", "bot", "optional_failures") and _pattern(value, DIGEST):
             continue
         if field in ("draft", "conflict") and type(value) is bool:
             continue
-        if field in ("number", "bot") and type(value) is int and 0 <= value < 2**32:
+        if field == "number" and type(value) is int and 0 <= value < 2**32:
             continue
         allowed = {
             "state": ("OPEN", "CLOSED", "MERGED"),
@@ -120,6 +123,11 @@ def decode_cursor(token: str, *, now: float | None = None) -> Record:
 def encode_cursor(cursor: Record, target_count: int) -> str | None:
     if target_count > MAX_TARGETS:
         return None
-    raw = json.dumps(cursor, sort_keys=True, separators=(",", ":")).encode()
-    token = base64.urlsafe_b64encode(raw).decode("ascii")
-    return token if len(token) <= MAX_CURSOR else None
+    chunks = []
+    length = 0
+    for chunk in json.JSONEncoder(sort_keys=True, separators=(",", ":")).iterencode(cursor):
+        length += len(chunk)
+        if 4 * ((length + 2) // 3) > MAX_CURSOR:
+            return None
+        chunks.append(chunk)
+    return base64.urlsafe_b64encode("".join(chunks).encode()).decode("ascii")

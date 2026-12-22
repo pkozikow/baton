@@ -19,6 +19,7 @@ from .web import prs
 from .web.attention import _base_status, _git as local_git, _head, read_stack_catalog
 
 FAILED = object()
+UNPROTECTED = object()
 PAGE = 100
 COMPARE_FILE_LIMIT = 300
 REST_LIMIT = 4 * 1024 * 1024
@@ -122,7 +123,7 @@ def _rest(target: Record, suffix: str, deadline: float, *, unprotected: bool = F
     if rate_limited:
         raise Unavailable("GitHub PR lookup rate limited", rate_limited=True)
     if unprotected and status[1] == "404" and isinstance(data, dict) and data.get("message") == "Branch not protected":
-        return {}, False
+        return UNPROTECTED, False
     if code or status[1] != "200":
         raise Unavailable("GitHub REST lookup denied or unavailable")
     more = any(line.lower().startswith("link:") and 'rel="next"' in line for line in headers.splitlines())
@@ -135,7 +136,14 @@ def _policy_page(target: Record, branch: str, deadline: float, classic: bool) ->
     data, more = _rest(target, endpoint, deadline, unprotected=classic)
     if more:
         raise Unavailable("GitHub policy is paginated")
-    return _object(data) if classic else _list(data)
+    if not classic:
+        return _list(data)
+    if data is UNPROTECTED:
+        return {}
+    protection = _object(data)
+    if not protection:
+        raise Unavailable("Classic protection response lacks policy evidence")
+    return protection
 
 
 def _file_paths(data: list[Any]) -> set[str]:
@@ -261,8 +269,8 @@ def _predecessor(target: Record, pull: Pull, base_sha: str | None, deadline: flo
     index = branches.index(entry["branch"])
     if not index:
         return None
-    prior = next(item for item in members if item["branch"] == branches[index - 1])
-    branch = prior["branch"]
+    branch = target["base"] if target["base"] in branches[:index] else branches[index - 1]
+    prior = next(item for item in members if item["branch"] == branch)
     retired = prior.get("retirement_state") == "retired"
     tip = prior.get("cleanup_sha") if retired else _head(repo, prior, deadline)
     bases = _base_status(repo, deadline)
@@ -319,13 +327,14 @@ def recheck_dependencies(target: Record, predecessors: list[Record], deadline: f
 
 
 def _overlap(paths: tuple[set[str], int], changed_files: int, current: tuple[str, set[str]], base: str,
-             previous: str | None, outstanding: str | None, follow_up: tuple[str, set[str]] | None
+             previous: str | None, outstanding: str | None, follow_up: tuple[str, set[str]] | None,
+             history_uncertain: bool = False
              ) -> tuple[Record, str | None]:
     if paths[1] != changed_files:
         raise Unavailable("PR file count does not match the verified PR")
     merge_base, changes = current
     touched = paths[0] & changes
-    uncertain = previous is None and merge_base != base
+    uncertain = history_uncertain or previous is None
     if merge_base == base:
         return dict(state="clear", paths=[], history_uncertain=False, base_in_head=True), None
     if previous is not None and previous != base:
@@ -333,7 +342,8 @@ def _overlap(paths: tuple[set[str], int], changed_files: int, current: tuple[str
             return dict(state="overlap" if outstanding or touched else "unknown", paths=sorted(touched),
                         history_uncertain=True, base_in_head=False), outstanding or (base if touched else None)
         touched.update(paths[0] & follow_up[1])
-    return dict(state="overlap" if outstanding or touched else "clear", paths=sorted(touched),
+    state = "overlap" if outstanding or touched else "unknown" if uncertain else "clear"
+    return dict(state=state, paths=sorted(touched),
                 history_uncertain=uncertain, base_in_head=False), outstanding or (base if touched else None)
 
 
@@ -352,6 +362,7 @@ class DetailedTracker(Tracker):
         super().__init__()
         self.history = history
         self.bots = bots
+        self.comparison: tuple[tuple[str, str, str], int, Record, bool] | None = None
 
     def _sample(self, target: Record, deadline: float, warnings: list[str]
                 ) -> tuple[dict[str, list[Any]], str | None, Record]:
@@ -386,28 +397,31 @@ class DetailedTracker(Tracker):
         activity = {}
         policy = None
         read = {}
+        comparison_key = (chosen.id, chosen.head, base_sha) if base_sha is not None else None
+        cached = self.comparison if self.comparison and self.comparison[0] == comparison_key else None
         if chosen.state == "OPEN" and base_sha:
             with ThreadPoolExecutor(max_workers=7) as pool:
                 futures = dict(
                     classic=pool.submit(_policy_page, target, chosen.base, deadline, True),
                     rules=pool.submit(_policy_page, target, chosen.base, deadline, False),
-                    files=pool.submit(_files, target, chosen.number, deadline),
-                    current=pool.submit(_compare_histories, target, chosen.head, base_sha, deadline),
                     inline=pool.submit(_inline, target, chosen.number, deadline),
                     predecessor=pool.submit(_predecessor, target, chosen, base_sha, deadline),
                 )
-                if previous_base and previous_base != base_sha:
-                    futures["follow_up"] = pool.submit(_compare_histories, target, previous_base, base_sha, deadline)
-                # The files endpoint cannot pin a head; bracket its request with verified identities.
-                read["files"] = self._result(futures.pop("files"), warnings, "PR files")
+                if not cached:
+                    files = pool.submit(_files, target, chosen.number, deadline)
+                    futures["current"] = pool.submit(_compare_histories, target, chosen.head, base_sha, deadline)
+                    if previous_base and previous_base != base_sha:
+                        futures["follow_up"] = pool.submit(_compare_histories, target, previous_base, base_sha, deadline)
+                    # The files endpoint cannot pin a head; bracket its request with verified identities.
+                    read["files"] = self._result(files, warnings, "PR files")
+                    if read["files"] is FAILED:
+                        read["files"] = None
                 node = _object(_graphql(target, DETAILED_QUERY, deadline, id=chosen.id).get("node"))
                 for name, future in futures.items():
                     read[name] = self._result(future, warnings, name)
                     if read[name] is FAILED:
                         read[name] = None
                         read[name + "_error"] = True
-                if read["files"] is FAILED:
-                    read["files"] = None
         else:
             with ThreadPoolExecutor(max_workers=1) as pool:
                 inline = pool.submit(_inline, target, chosen.number, deadline)
@@ -433,6 +447,7 @@ class DetailedTracker(Tracker):
 
         check_revision = None
         overlap_observed_base = previous_base
+        overlap_history_uncertain = prior.get("overlap_history_uncertain", False)
         if chosen.state == "OPEN":
             if read.get("classic") is not None and read.get("rules") is not None:
                 try:
@@ -448,22 +463,31 @@ class DetailedTracker(Tracker):
                 warnings.append(str(error) if isinstance(error, Unavailable) else "GitHub checks are unavailable")
             if evidence["checks"]["state"] not in ("passed", "not_required"):
                 blockers.append("checks_" + evidence["checks"]["state"])
-            if read.get("files") is not None and read.get("current") is not None:
+            touches_base = None
+            if cached:
+                if node.get("changedFiles") == cached[1]:
+                    evidence["overlap"], touches_base = cached[2:]
+                else:
+                    self.comparison = None
+            elif read.get("files") is not None and read.get("current") is not None and comparison_key is not None:
                 try:
                     count = node.get("changedFiles")
                     if type(count) is not int or count < 0:
                         raise Unavailable("PR file count is unavailable")
                     overlap, outstanding = _overlap(read["files"], count, read["current"], base_sha,
-                                                    previous_base, outstanding, read.get("follow_up"))
-                    current_merge_base = overlap.pop("base_in_head")
+                                                    previous_base, outstanding, read.get("follow_up"),
+                                                    overlap_history_uncertain)
+                    touches_base = overlap.pop("base_in_head")
                     evidence["overlap"] = overlap
                     overlap_observed_base = base_sha
-                    if overlap["history_uncertain"]:
-                        warnings.append("Earlier base overlap history could not be verified")
-                    if policy and policy.up_to_date and not current_merge_base:
-                        blockers.append("base_update_required")
+                    overlap_history_uncertain = overlap["history_uncertain"]
+                    self.comparison = (comparison_key, count, overlap, touches_base)
                 except Unavailable as error:
                     warnings.append(str(error))
+            if evidence["overlap"]["history_uncertain"]:
+                warnings.append("Earlier base overlap history could not be verified")
+            if policy and policy.up_to_date and touches_base is False:
+                blockers.append("base_update_required")
             overlap_state = evidence["overlap"]["state"]
             if overlap_state != "clear":
                 blockers.append("overlap" if overlap_state == "overlap" else "overlap_unknown")
@@ -495,9 +519,9 @@ class DetailedTracker(Tracker):
         evidence["blockers"] = blockers
         self._pull = chosen
         self._previous_ids = {p.id for p in pulls} if complete else None
-        self.history = dict(identity=identity, overlap_observed_base=overlap_observed_base, overlap_base=outstanding)
-        self._fields = dict(evidence, activity=activity, sample_time=sample_time, identity=identity,
-                            overlap_base=outstanding, overlap_observed_base=overlap_observed_base,
+        self.history = dict(identity=identity, overlap_observed_base=overlap_observed_base,
+                            overlap_base=outstanding, overlap_history_uncertain=overlap_history_uncertain)
+        self._fields = dict(evidence, **self.history, activity=activity, sample_time=sample_time,
                             check_revision=check_revision, identity_verified=complete
                             and len(open_pulls) <= 1)
         return {}, None, self._fields
