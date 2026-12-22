@@ -19,7 +19,7 @@ from .gitutil import file_lock, inside
 from .manifest import entries, entry_stack_root, project_entries
 from .pr_cursor import COOLDOWN, InvalidCursor, decode_cursor, encode_cursor
 from .pr_monitor import Unavailable, fingerprint
-from .pr_observation import DetailedTracker, empty_evidence, recheck_dependencies, registered_tip
+from .pr_observation import DetailedTracker, empty_evidence, recheck_dependencies, registered_predecessors, registered_tip
 from .watch import (CALL_LIMIT, INTERVAL, Monitor, ObservationManager, _interrupt,
                     _origin, _targets, load_projects)
 from .web import prs
@@ -311,15 +311,21 @@ class Observation:
 
     def _local_branches(self, branches: dict[tuple[str, str], Record], origins: dict[str, str],
                         deadline: float, *, check_bases: bool
-                        ) -> tuple[dict[tuple[str, str], str | None], dict[tuple[str, str], str | None]]:
+                        ) -> tuple[dict[tuple[str, str], str | None], dict[tuple[str, str], str | None],
+                                   dict[tuple[str, str], tuple[str, ...]]]:
         tips = {}
         bases = {}
+        order = {}
         with ThreadPoolExecutor(max_workers=LOCAL_WORKERS) as pool:
             repositories = {repo["id"]: repo for repo in branches.values()}
             origin_checks = {identifier: pool.submit(_origin, repo, min(deadline, time.monotonic() + 0.5))
                              for identifier, repo in repositories.items()}
             base_checks = {identifier: pool.submit(_base_status, repo, deadline, check_ancestry=False)
                            for identifier, repo in repositories.items()} if check_bases else {}
+            stack_checks = {identifier: pool.submit(registered_predecessors, repo,
+                                                    {key[4] for key in self.keys if key[1] == identifier},
+                                                    deadline)
+                            for identifier, repo in repositories.items()} if check_bases else {}
             pending = {}
             for key, repo in branches.items():
                 branch = key[1]
@@ -337,9 +343,13 @@ class Observation:
                 for branch, metadata in read.result().items():
                     if metadata["base_reliable"]:
                         bases[identifier, branch] = metadata["pr_base"]
-        return tips, bases
+            for identifier, read in stack_checks.items():
+                order.update({(identifier, branch): names for branch, names in read.result().items()})
+        return tips, bases, order
 
     def _reconcile(self, stable: set[tuple], deadline: float) -> set[tuple] | None:
+        if self.args.until != "ready":
+            return stable
         predecessors = [(key, dep) for key in self.passing for dep in self.rows[key]["dependencies"]]
         ready = self.args.until == "ready" and len(stable) == len(self.keys) and all(
             not self.rows[key]["blockers"] for key in self.keys
@@ -354,7 +364,7 @@ class Observation:
 
         remaining = deadline - time.monotonic()
         registry_reserve = min(0.5, max(0.0, remaining) / 4)
-        local_reads = len(branches) + len(origins) * (2 if ready else 1)
+        local_reads = len(branches) + len(origins) * (3 if ready else 1)
         local_budget = min(6.0, 0.5 * math.ceil(local_reads / LOCAL_WORKERS))
         if (not self.needs_recheck and remaining <
                 (prs.CALL_TIMEOUT if predecessors else 0) + local_budget + registry_reserve):
@@ -374,7 +384,7 @@ class Observation:
                 elif not self.needs_recheck:
                     self.needs_recheck = True
                     return None
-        tips, bases = self._local_branches(branches, origins, deadline - registry_reserve, check_bases=ready)
+        tips, bases, order = self._local_branches(branches, origins, deadline - registry_reserve, check_bases=ready)
         registry = ObservationManager(deadline)
         warnings = load_projects(registry)
         self.scope.verify(list(registry.state["projects"].values()), warnings)
@@ -404,6 +414,9 @@ class Observation:
                 row["expected_base"] = expected
                 if expected != row["base"]:
                     row["blockers"] = [*row["blockers"], "unexpected_base" if expected else "base_unknown"]
+                dependencies = tuple(dependency["branch"] for dependency in row["dependencies"])
+                if order.get((key[1], key[4])) != dependencies:
+                    row["blockers"] = [*row["blockers"], "dependency_order_changed"]
                 if tip != row["head"]:
                     row["blockers"] = [*row["blockers"], "local_head_mismatch" if tip else "local_head_unknown"]
         return set() if invalid else stable
@@ -415,10 +428,12 @@ class Observation:
                 stable = {key for key, current in self.passing.items()
                           if current.revision == self.previous[key].revision
                           and current.time - self.previous[key].time >= INTERVAL}
+            deferred = self.needs_recheck
             reconciled = self._reconcile(stable, deadline)
             if reconciled is None:
                 return None
-            stable = reconciled
+            # A delayed reconciliation can complete a baseline for the next sweep.
+            stable = set() if deferred else reconciled
         for key in stable:
             remembered = self.history[fingerprint(key)]
             revision = self.passing[key].revision

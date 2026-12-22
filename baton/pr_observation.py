@@ -37,7 +37,7 @@ query ObserveDetailedPullRequest($id: ID!) {
       changedFiles
       reviews(last: 100) {
         pageInfo { hasPreviousPage hasNextPage }
-        nodes { id author { login } state submittedAt commit { oid } }
+        nodes { id author { __typename login } state submittedAt commit { oid } }
       }
       comments(last: 100) {
         pageInfo { hasPreviousPage hasNextPage }
@@ -75,12 +75,12 @@ RECHECK_DEPENDENCIES = """
 query RecheckPullRequestPredecessors {
   nodes(ids: IDS) {
     ... on PullRequest {
-      %s mergeCommit { oid }
+      %s %s mergeCommit { oid }
       repository { nameWithOwner }
     }
   }
 }
-""" % IDENTITY
+""" % (IDENTITY, HEAD_AND_BASE)
 
 
 def _sha(value: Any) -> str:
@@ -91,11 +91,8 @@ def _sha(value: Any) -> str:
 
 
 def _base_oid(node: Record) -> str:
-    oid = _sha(node.get("baseRefOid"))
-    current = _sha(_object(_object(node.get("baseRef")).get("target")).get("oid"))
-    if current != oid:
-        raise Unavailable("GitHub base commit changed during lookup")
-    return oid
+    # An open PR's baseRefOid can lag its live target branch.
+    return _sha(_object(_object(node.get("baseRef")).get("target")).get("oid"))
 
 
 def _rest(target: Record, suffix: str, deadline: float, *, unprotected: bool = False
@@ -246,12 +243,16 @@ def _reviews(node: Record, head: str, logins: list[str], policy: Policy | None
         author = review["author"]
         if author is None:
             continue
-        login = _text(_object(author).get("login")).casefold()
+        actor = _object(author)
+        login = _text(actor.get("login")).casefold()
         if state in ("APPROVED", "CHANGES_REQUESTED"):
             approvals[login] = state
         commit = review.get("commit")
         if state != "DISMISSED" and commit is not None and _object(commit).get("oid") == head:
             bots.add(login)
+            if actor.get("__typename") == "Bot":
+                name = login.removesuffix("[bot]")
+                bots.update((name, f"{name}[bot]"))
     done = sorted(bots.intersection(logins))
     pending = [] if more_reviews else sorted(set(logins) - bots)
     satisfied = None
@@ -287,7 +288,7 @@ def _predecessor_records(target: Record, branches: list[str], deadline: float) -
     fields = " ".join(
         f"{name}: pullRequests(headRefName: ${name}, first: 20, "
         f"orderBy: {{field: UPDATED_AT, direction: DESC}}) "
-        f"{{ pageInfo {{ hasNextPage }} nodes {{ {IDENTITY} mergeCommit {{ oid }} }} }}"
+        f"{{ pageInfo {{ hasNextPage }} nodes {{ {IDENTITY} {HEAD_AND_BASE} mergeCommit {{ oid }} }} }}"
         for name in names
     )
     query = (f"query DiscoverStackPredecessors($owner: String!, $repo: String!, {variables}) "
@@ -298,67 +299,83 @@ def _predecessor_records(target: Record, branches: list[str], deadline: float) -
     return {branch: _object(repository.get(name)) for name, branch in names.items()}
 
 
+def registered_predecessors(repo: Record, branches: set[str], deadline: float) -> dict[str, tuple[str, ...]]:
+    roots = {entry["branch"]: entry_stack_root(repo, entry) for entry in entries(repo) if entry["branch"] in branches}
+    result = {branch: () for branch, root in roots.items() if root is None}
+    if len(result) == len(branches):
+        return result
+    for record, _, view in registered_stacks(repo, read=lambda path: read_stack_catalog(path, deadline)):
+        earlier = []
+        for member in _object(view)["branches"]:
+            branch = member["branch"]
+            if branch in branches and roots.get(branch) == record["root"]:
+                result[branch] = tuple(earlier)
+            earlier.append(branch)
+    if len(result) != len(branches):
+        raise Unavailable("Registered predecessor order is unavailable")
+    return result
+
+
 def _predecessors(target: Record, pull: Pull, base_sha: str | None, deadline: float) -> list[Record]:
     repo = target["manifest"]
     members = {entry["branch"]: entry for entry in entries(repo, include_retired=True)}
-    entry = members[target["branch"]]
-    root = entry_stack_root(repo, entry)
-    if root is None:
-        return []
-    stack = next(view for record, _, view in registered_stacks(
-        repo, read=lambda path: read_stack_catalog(path, deadline)) if record["root"] == root)
-    branches = [item["branch"] for item in _object(stack)["branches"]]
-    earlier = branches[:branches.index(entry["branch"])]
-    if target["base"] in earlier:
-        earlier = earlier[earlier.index(target["base"]):]
+    branch = target["branch"]
+    earlier = registered_predecessors(repo, {branch}, deadline)[branch]
     if not earlier:
         return []
     if len(earlier) > PAGE:
         raise Unavailable("Too many registered predecessor layers to verify")
-    connections = _predecessor_records(target, earlier, deadline)
+    connections = _predecessor_records(target, list(earlier), deadline)
     bases = _base_status(repo, deadline, check_ancestry=False)
     results = []
-    for branch, connection in connections.items():
-        prior = members[branch]
+    for prior_branch, connection in connections.items():
+        prior = members[prior_branch]
         retired = prior.get("retirement_state") == "retired"
         tip = registered_tip(repo, prior, deadline)
-        base = bases.get(branch, {}).get("pr_base")
+        metadata = bases.get(prior_branch, {})
+        base = metadata.get("pr_base")
         warnings: list[str] = []
-        candidates, open_pulls, complete, nodes = _pull_candidates(connection, branch, warnings)
+        candidates, open_pulls, complete, nodes = _pull_candidates(connection, prior_branch, warnings)
         choice = Tracker()._select(candidates, open_pulls, complete, dict(
-            target, branch=branch, tip=tip, base=base or repo["base_ref"].removeprefix("refs/remotes/origin/")),
-            warnings, allow_wrong_base=True)
+            target, branch=prior_branch, tip=tip,
+            base=base or repo["base_ref"].removeprefix("refs/remotes/origin/")), warnings, allow_wrong_base=True)
         if (not complete or len(open_pulls) > 1 or not tip or choice is None
                 or (retired and (choice.head != tip or choice.state != "MERGED"))):
             raise Unavailable("Registered predecessor PR identity is unavailable")
-        results.append(_dependency_result(target, pull, base_sha, deadline, entry, prior, tip, base,
-                                          bases[entry["branch"]]["base_reliable"], choice, nodes))
+        node = next(item for item in nodes if item.get("id") == choice.id)
+        merge_commit = _sha(_object(node.get("mergeCommit")).get("oid")) if choice.state == "MERGED" else None
+        results.append(dict(branch=prior_branch, member=member_name(prior), id=choice.id,
+                            state=choice.state, head=choice.head, number=choice.number, base=choice.base,
+                            base_sha=_base_oid(node) if choice.state == "OPEN" else None, local_tip=tip,
+                            merge_commit=merge_commit, expected_base=base, repository=target["repository"],
+                            url=f"https://{target['repository']}/pull/{choice.number}"))
+
+    checkout = Path(members[branch]["path"])
+    downstream = dict(head=pull.head, base=pull.base, base_sha=base_sha)
+    for dependency in reversed(results):
+        dependency["stale"] = _dependency_stale(dependency, downstream, checkout, deadline)
+        if dependency["state"] == "OPEN":
+            downstream = dependency
     return results
 
 
-def _dependency_result(target: Record, pull: Pull, base_sha: str | None, deadline: float, entry: Record,
-                       prior: Record, tip: str, base: str | None, reliable: bool,
-                       choice: Pull, nodes: list[Record]) -> Record:
-    branch = prior["branch"]
-    checkout = Path(entry["path"])
-    required_base = choice.head if choice.state == "OPEN" and pull.base == branch else base_sha
-    contained = (local_git(checkout, deadline, "merge-base", "--is-ancestor", required_base, pull.head)[0]
-                 if required_base else -1)
-    merge_commit = None
-    integrated = 0
-    if choice.state == "MERGED":
-        node = next(item for item in nodes if item.get("id") == choice.id)
-        merge_commit = _sha(_object(node.get("mergeCommit")).get("oid"))
-        integrated = (local_git(checkout, deadline, "merge-base", "--is-ancestor", merge_commit, base_sha)[0]
-                      if base_sha else -1)
-    stale = (choice.head != tip or choice.state == "CLOSED" or not reliable
-             or (choice.state == "OPEN" and (choice.base != base or pull.base != branch or base_sha != choice.head))
-             or (choice.state == "MERGED" and pull.base == branch))
-    ancestry = True if 1 in (contained, integrated) else False if contained == integrated == 0 else None
-    return dict(branch=branch, member=member_name(prior), id=choice.id, state=choice.state, head=choice.head,
-                number=choice.number, base=choice.base, local_tip=tip, merge_commit=merge_commit,
-                stale=True if stale else ancestry, repository=target["repository"],
-                url=f"https://{target['repository']}/pull/{choice.number}")
+def _dependency_stale(dependency: Record, downstream: Record, checkout: Path, deadline: float) -> bool | None:
+    opened = dependency["state"] == "OPEN"
+    branch, tip = dependency["branch"], dependency["head"]
+    if (tip != dependency["local_tip"] or dependency["state"] == "CLOSED"
+            or opened and (dependency["expected_base"] != dependency["base"] or downstream["base"] != branch
+                           or downstream["base_sha"] != tip)
+            or not opened and downstream["base"] == branch):
+        return True
+    base = downstream["base_sha"]
+    if base is None:
+        return None
+    contained = local_git(checkout, deadline, "--no-replace-objects", "merge-base", "--is-ancestor", base, downstream["head"])[0]
+    integrated = (local_git(checkout, deadline, "--no-replace-objects", "merge-base", "--is-ancestor", dependency["merge_commit"], base)[0]
+                  if dependency["merge_commit"] is not None else 0)
+    if 1 in (contained, integrated):
+        return True
+    return False if contained == integrated == 0 else None
 
 
 def recheck_dependencies(target: Record, predecessors: list[Record], deadline: float) -> set[str]:
@@ -381,13 +398,15 @@ def recheck_dependencies(target: Record, predecessors: list[Record], deadline: f
         repo = _text(_object(node.get("repository")).get("nameWithOwner")).casefold()
         merge = node.get("mergeCommit")
         merged_sha = _sha(_object(merge).get("oid")) if merge is not None else None
-        verified[_text(node.get("id"))] = (repo, _pull(node, _text(node.get("headRefName"))), merged_sha)
+        pull = _pull(node, _text(node.get("headRefName")))
+        base = _base_oid(node) if pull is not None and pull.state == "OPEN" else None
+        verified[_text(node.get("id"))] = (repo, pull, merged_sha, base)
     matches = set()
     for item in predecessors:
-        repo, pull, merged_sha = verified.get(item["id"], (None, None, None))
+        repo, pull, merged_sha, base = verified.get(item["id"], (None, None, None, None))
         expected = Pull(item["id"], item["number"], item["state"], item["head"], item["base"])
         if (repo == item["repository"].removeprefix("github.com/").casefold()
-                and pull == expected and merged_sha == item["merge_commit"]):
+                and pull == expected and merged_sha == item["merge_commit"] and base == item["base_sha"]):
             matches.add(fingerprint(item))
     return matches
 

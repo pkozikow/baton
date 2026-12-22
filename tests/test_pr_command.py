@@ -88,11 +88,12 @@ class PolicyTest(unittest.TestCase):
     def test_bot_reviews_bind_to_verified_head_and_not_dismissed(self):
         pr = pulls.pull()
         head = pr["headRefOid"]
-        bot = dict(id="bot-old", author=dict(login="Checker[bot]"), state="COMMENTED",
+        bot = dict(id="bot-old", author=dict(login="Checker", __typename="Bot"), state="COMMENTED",
                    submittedAt="2026-01-20T01:00:00Z", commit=dict(oid=pulls.NEW_HEAD))
         dismissed = dict(bot, id="bot-dismissed", state="DISMISSED", commit=dict(oid=head))
         active = dict(bot, id="bot-active", commit=dict(oid=head))
-        for reviews, expected in (([bot, dismissed], False), ([bot, active], True)):
+        human = dict(active, author=dict(login="Checker", __typename="User"))
+        for reviews, expected in (([bot, dismissed], False), ([bot, active], True), ([bot, human], False)):
             with self.subTest(reviews=reviews):
                 _, result, _, _ = _reviews(_detail(pr, reviews=reviews), head,
                                            ["checker[bot]"], effective_policy({}, []))
@@ -535,15 +536,41 @@ raise SystemExit(0 if status == 200 else 1)
         remote["reorder_after_first_sweep"] = {
             "path": str(catalog),
             "catalog": {"stacks": [{"trunk": {"branch": "main"}, "branches": [
-                {"branch": root_branch}, {"branch": middle_branch}, {"branch": child_branch},
+                {"branch": root_branch}, {"branch": middle_branch, "pullRequest": {"merged": True}},
+                {"branch": child_branch},
             ]}]},
         }
         fixture.write_text(json.dumps(data))
         result = self.run_command([*invocation, "3"], projects.SCRIPT.parents[1], ok=False)
         row = json.loads(result.stdout)["rows"][0]
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertEqual(row["expected_base"], root_branch)
+        self.assertTrue({"dependency_order_changed", "dependency_stale"} & set(row["blockers"]))
+        self.assertGreaterEqual(int((self.root / "late-reorder").read_text()), 2)
+
+        self.git(child, "merge", "--no-edit", middle_branch)
+        ordered = [{"branch": root_branch, "pullRequest": {"merged": True}}, {"branch": middle_branch},
+                   {"branch": child_branch}]
+        catalog.write_text(json.dumps({"stacks": [{"trunk": {"branch": "main"}, "branches": ordered}]}))
+        self._fixture(check="SUCCESS")
+        data = json.loads(fixture.read_text())
+        remote, = data.values()
+        root_pr = remote["pulls"][root_branch]
+        middle_pr = remote["pulls"][middle_branch]
+        for pr in (root_pr, remote["nodes"][root_pr["id"]]):
+            pr.update(state="MERGED", mergeCommit={"oid": squash})
+        for pr in (middle_pr, remote["nodes"][middle_pr["id"]]):
+            pr.update(baseRefName="main", baseRefOid=main, baseRef={"target": {"oid": main}})
+        fixture.write_text(json.dumps(data))
+        result = self._json_cli("status", "--selector", "p3", "--repo", "alpha", "--member", "child")
+        row = result["rows"][0]
         self.assertEqual(row["expected_base"], middle_branch)
-        self.assertIn("unexpected_base", row["blockers"])
+        self.assertEqual({dep["branch"]: dep["stale"] for dep in row["dependencies"]},
+                         {root_branch: True, middle_branch: False})
+        green = invocation.copy()
+        green[green.index("ready")] = "green"
+        result = self.run_command([*green, "4"], projects.SCRIPT.parents[1])
+        self.assertEqual(json.loads(result.stdout)["reason"], "matched")
 
     def test_resuming_does_not_repeat_stable_completion(self):
         self._fixture(check="SUCCESS")
@@ -655,3 +682,24 @@ raise SystemExit(0 if status == 200 else 1)
         output = json.loads(result.stdout)
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
         self.assertIn("overlap_unknown", output["rows"][0]["blockers"])
+
+    def test_status_uses_the_live_base_even_when_the_recorded_base_lags(self):
+        self._fixture(check="SUCCESS")
+        fixture = self.root / "remote"
+        data = json.loads(fixture.read_text())
+        remote, = data.values()
+        for pr in [*remote["pulls"].values(), *remote["nodes"].values()]:
+            pr["baseRefOid"] = BASE
+        fixture.write_text(json.dumps(data))
+        result = self._json_cli("status", "--selector", "p3")
+        row = result["rows"][0]
+        self.assertNotEqual(row["base_sha"], BASE)
+        self.assertEqual(row["base_sha"], row["head"])
+        self.assertEqual(row["checks"]["state"], "passed")
+
+        node, = remote["nodes"].values()
+        node["baseRef"]["target"]["oid"] = "9" * 40
+        fixture.write_text(json.dumps(data))
+        changed = self._json_cli("status", "--selector", "p3", code=1)
+        self.assertEqual(changed["rows"][0]["checks"]["state"], "unknown")
+        self.assertTrue(any("base changed" in message for message in changed["rows"][0]["warnings"]))
