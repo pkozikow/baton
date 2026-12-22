@@ -34,8 +34,9 @@ GitHub reads.
    aggregate cursor, if available.
 2. For deferred rows, use targeted status with their repo and member without
    replacing the aggregate cursor. Allow up to 15 seconds per status call and
-   leave time for the wait. Honor a reported cooldown before further GitHub
-   reads. Carry forward any gaps in coverage.
+   leave time for the wait. Keep each PR's last verified row and observation
+   time across batches. A deferred row retains the prior evidence at its
+   original age. Record any gaps in coverage.
 3. Inspect existing failures, review feedback and lifecycle changes before
    waiting. Use bounded read-only checks of PR reviews and comments, check
    logs and local code for the verified PR identity and head. Identify
@@ -56,15 +57,18 @@ opaque argument.
 Use `any-change` while gates need attention. In a quiet period, reassess the
 latest rows at one-minute activity timeout checkpoints, preserving the cursor
 and avoiding faster repolls. When the full selection has no known actionable
-blockers and only fresh or stable observations remain, make an uninterrupted
-`ready` wait if the remaining time allows two complete sweeps. Each round
+blockers and only confirmation of freshness or stability remains, make an
+uninterrupted `ready` wait if the remaining time allows two complete sweeps and
+a final feedback check. Each round
 visits up to three targets at the one-minute cadence, and each readiness
 invocation starts with zero trusted samples. After interruption
 recheck the remaining time needed for both sweeps. A status snapshot, an
 activity match or a saved cursor cannot establish stable readiness.
 
-Keep one joinable PR waiter and a separate blackboard cursor. While the PR
-wait runs, service blackboard questions and settlements with the workflow's
+Keep one joinable PR waiter and a separate blackboard cursor. Resume from
+its last processed position. Without an earlier cursor, reconcile open board
+questions and outstanding settlements before waiting from the current board
+head. While the PR wait runs, service the board with the workflow's
 bounded board waits. If the runtime cannot support concurrent monitoring and
 cancellation, use paced activity checkpoints to service the board and report
 readiness as unconfirmed. Capture the PR result and its exit code. Interrupt
@@ -82,31 +86,41 @@ has authorized local archival only, use `baton artifacts commit --no-push`.
 Stop if required notes cannot be preserved within scope. For a closed unmerged
 PR, stop for human disposition and preserve unpublished work.
 
-- **`status` or `matched`:** inspect changed and pending rows. Carry the
-  latest cursor forward. Before concluding on a current `ready` match for
-  the full scope, record whether each material finding was addressed, ruled
-  out or handed off to an owner with a next action. Material work left open
-  remains a blocker. Revalidate after a fix and surface coverage warnings.
-- **`selection_changed`:** refresh membership and filters, then establish a
-  new status baseline without the old cursor. Do the same after PR
-  replacement, rebase or retirement. If a requested filter no longer
-  matches, hand back the changed scope without replacing the filter.
-- **Partial coverage or `unavailable`:** distinguish deferred members, stale
+- On `status` or `matched`, inspect changed and pending rows and carry the
+  latest cursor forward. Before concluding on a `ready` match, make a bounded
+  check of current feedback on each verified PR and confirm its observed head
+  and base. Comments may have been edited since the last event. Record which
+  material findings were addressed, ruled out or handed off to an owner
+  with a next action. Material work left open remains a blocker. Revalidate
+  after a fix. If current feedback coverage is incomplete, report readiness
+  as unconfirmed.
+- On `selection_changed`, refresh membership and filters and take a new
+  status baseline without the old cursor. Do the same after PR replacement,
+  rebase or retirement. If a requested filter no longer matches, hand back
+  the changed scope without replacing the filter.
+- On partial coverage or `unavailable`, distinguish deferred members, stale
   rows, runtime trust and remote access. Diagnose the failed read and refresh
-  the affected evidence once if time permits. A fresh status call does not
-  inherit the saved cooldown, so defer it during cooldown. Stop with the blocker
-  if access remains unavailable. Explain coverage gaps when a cursor cannot be
-  retained.
-- **`duplicate_waiter`:** stop and report contention, keeping the prior valid
-  cursor for the same selection. **`invalid_cursor`:** check filters and
-  rebaseline. **`invalid_input`:** correct the invocation only if the intended
-  scope is clear.
-- **`timeout` or `interrupted`:** use an activity timeout as a checkpoint if
-  budget remains. On the deadline, or on interruption, stop and hand back
-  any available cursor and latest pending rows.
+  affected evidence once if time permits. Stop with the blocker if access
+  remains unavailable. On a rate limit, track the estimated end of the
+  five-minute cooldown separately from the opaque cursor. Repeated warnings
+  during the same pause keep its original expiry. Defer status until that
+  cooldown ends. If an aggregate cursor is unavailable, rotate bounded
+  targeted status across the authorized selection and report coverage gaps.
+- On `duplicate_waiter`, stop and report contention, keeping the prior valid
+  cursor for the same selection. For `invalid_cursor`, check filters and
+  rebaseline. For `invalid_input`, correct the invocation only when the
+  intended scope is clear.
+- On an activity `timeout`, reassess the rows and continue while time
+  remains. An `interrupted` result can resume after a planned owner refresh
+  once the cancelled waiter has joined and within the remaining budget.
+  A user stop, unexpected interruption or exhausted deadline ends the
+  window with the latest cursor and pending rows.
 
 Within authorized implementation scope, use existing branch tasks, worker
-handoffs and settlement to address verified findings. Coordinate stack rebases
+handoffs and settlement to address verified findings. Before starting a fix,
+review or validation, check whether it fits in the remaining time. Hand off
+work that does not fit, and account for every process launched during the
+window. Coordinate stack rebases
 in dependency order after affected workers and reviews have returned. Follow
 [stack operations](../baton-workflow/references/branches-lifecycle.md#stack-readiness-and-operations)
 and member retirement. Rerun the affected tests, material review and independent

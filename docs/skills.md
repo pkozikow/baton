@@ -16,8 +16,8 @@ All other skills require explicit invocation, with both
   branch lifecycle, plus project discovery from any directory.
 - [`baton-catch-up`](#project-catch-up): read-only assessment of external changes
   and decisions for the current project.
-- [`baton-babysit`](#monitor-project-pull-requests): owner-led PR monitoring and
-  authorized follow-up.
+- [`baton-babysit`](#monitor-project-pull-requests) lets the owner monitor PRs
+  and coordinate authorized follow-up.
 - `baton-plan`: planning, plan readiness, implementation, independent execution QA,
   and multi-branch coordination.
 - `baton-peer-review`: the review dispatcher for plan reviews, branch peer reviews
