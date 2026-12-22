@@ -39,8 +39,9 @@ Unknown or stale evidence can mean a busy board, missing registry data, an
 incomplete scan or an unavailable lookup. Board links include unanswered questions
 older than the recent post list, up to 200 questions with human questions first.
 The Reviews page compares local committed HEAD and merge base with the latest
-completed general implementation review launched at the checkout root for that
-branch with at least one successful reviewer. Check coverage separately.
+completed general implementation review covering the whole branch with at least
+one successful reviewer. For older runs without a recorded diff root, only runs
+launched at the checkout root qualify. Check coverage separately.
 No fetch occurs. A matching snapshot says nothing about uncommitted files or approval.
 
 Run `baton web --open --notify` to get desktop summaries without running a second

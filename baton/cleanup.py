@@ -2,6 +2,8 @@
 
 import contextlib
 import filecmp
+import hashlib
+import json
 import os
 from pathlib import Path, PurePosixPath
 import subprocess
@@ -18,7 +20,6 @@ from .native import merged_pr, registered_stacks, integrated_stack, native_lock,
 from .force_cleanup import ForceCleanupMixin
 
 
-# Worktree-relative paths the retro reviewed and deliberately did not archive (irrelevant or older conflicting copies).
 ARCHIVE_SKIPPED = "archive-skipped.txt"
 
 
@@ -37,10 +38,20 @@ def local_changes(root: Path, *paths: str) -> list[str]:
     return sorted(set(filter(None, changed + staged + untracked)))
 
 
-def unarchived_notes(worktree: Path, archive: Path) -> list[str]:
-    """Ignored note files with neither an identical copy under the project's artifacts nor a retro skip record."""
+def unarchived_notes(entry: dict[str, Any], archive: Path) -> list[str]:
+    """A skip applies only to the reviewed contents on the same registered branch."""
+    worktree = Path(entry["path"])
     skip_list = archive / ARCHIVE_SKIPPED
-    skipped = set(skip_list.read_text().split("\n")) if skip_list.is_file() else set()
+    skipped: dict[str, set[str]] = {}
+    if not skip_list.is_symlink() and skip_list.is_file():
+        for line in skip_list.read_text().split("\n"):
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue  # A bare path cannot tell us which checkout or version was reviewed.
+            if (isinstance(record, list) and len(record) == 4 and all(isinstance(field, str) for field in record)
+                    and record[:2] == [entry["id"], entry["branch"]]):
+                skipped.setdefault(record[2], set()).add(record[3])
     missing = []
     for name in note_directories():
         directory = worktree / name
@@ -50,8 +61,12 @@ def unarchived_notes(worktree: Path, archive: Path) -> list[str]:
         for relative in sorted(filter(None, git(worktree, "ls-files", "--others", "--ignored", "--exclude-standard",
                                                  "-z", "--", name).split("\0"))):
             path = worktree / relative
-            if path.is_symlink() or not path.is_file() or relative in skipped:
+            if path.is_symlink() or not path.is_file():
                 continue
+            if relative in skipped:
+                with path.open("rb") as handle:
+                    if hashlib.file_digest(handle, "sha256").hexdigest() in skipped[relative]:
+                        continue
             copy = archive / relative
             if not copy.is_file() or not filecmp.cmp(path, copy, shallow=False):
                 missing.append(relative)
@@ -211,7 +226,7 @@ class CleanupMixin(ForceCleanupMixin):
                 if status:
                     dirty_repos.add(repo["path"])
                     failures.append(f"Dirty or untracked files in {path}:\n{status}")
-                notes = unarchived_notes(path, self.artifact_directory(project))
+                notes = unarchived_notes(repo, self.artifact_directory(project))
                 if notes:
                     failures.append(f"{len(notes)} unarchived ignored note files in {path} will be deleted; read "
                                     "the installed baton-retro skill and run the retro first (it archives them "

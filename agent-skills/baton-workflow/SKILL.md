@@ -10,28 +10,34 @@ projects from anywhere, or when explicitly assigned Baton project work. The
 installed slot-root description is discovery metadata; `baton status --json`
 owns current project identity and paths. Operate only within the user's scope.
 
-Never merge a PR or enable auto-merge without explicit user approval of that
-merge action. Implementing or approving a plan that calls for a merge does not
-grant merge approval. The one exception: when the user has turned on
+The project parent (main agent outside projects) may merge a code PR or
+enable auto-merge only when the user explicitly approves that action for that PR.
+Approving a plan or asking for implementation or PR creation grants neither.
+Use `gh pr merge`, the GitHub PR page, API or GitHub integration for the
+approved action. Respect required checks, branch protections and permission
+rules across all methods. Never bypass a PR by pushing to its target branch.
+
+Leave artifact PR merges to Baton. When the user has turned on
 `dedicated_artifacts_branch`, Baton itself merges the artifacts-repository PRs it
 opens (the project artifacts PR during cleanup or abandonment, and shared-checkout
 publication PRs) after checking their content. Whole-project cleanup still requires
 a user request and follows the [lifecycle handoff](references/branches-lifecycle.md#whole-project-cleanup).
-Agents never run `gh pr merge` themselves, for those PRs or any other.
 
 Terms used throughout:
 
 - **Owner:** the session that claimed the project with `baton session claim`.
 - **Parent** (dispatcher): the agent that launched a worker or reviewer.
-  Topology, publication and lifecycle authority belongs only to the parent of
-  the branch workers, never to a branch worker dispatching its own reviews.
+  The **project parent** coordinates the whole project, including single-branch
+  work. Only it manages topology and lifecycle and initiates code PR publication.
+  Dispatching reviews gives a branch worker no such authority.
 - **Coordinator:** the checkout holding project metadata. Take its path from
   `baton status --json`. A slot may point to a separate project coordinator.
 
 ## Required reading by role
 
-Read this entrypoint completely, then the sections for your role. Do not reload
-unchanged sections already read during this task.
+Read this entrypoint completely, then the sections for your role. Reuse
+unchanged instructions still in context. After compaction, reread any
+missing required sections. Workers also refresh their task handoff.
 
 - **Read-only catch-up:** only when the user explicitly invokes
   [baton-catch-up](../baton-catch-up/SKILL.md), the existing owner reads
@@ -45,27 +51,30 @@ unchanged sections already read during this task.
   and [Session identity and authority](references/startup.md#session-identity-and-authority).
   No active project or ownership claim is needed. When the user authorizes new
   work from a past project, read [Create a follow-up](references/startup.md#create-a-follow-up-from-historical-work).
-- **Project owner or branch/mutating worker (including execution validators):** read startup's
+- **Project owner or branch/mutating worker:** read startup's
   [Resolve the project](references/startup.md#resolve-the-project),
   [Session identity and authority](references/startup.md#session-identity-and-authority),
   and [Worktree and artifact safety](references/startup.md#worktree-and-artifact-safety),
   then [coordination](references/coordination.md).
+- **Execution validator:** read the same three startup sections, then
+  [worker handoff](references/coordination.md#project-worker-handoff) through
+  the end of coordination. Follow the full task protocol. Read
+  [baton-plan](../baton-plan/SKILL.md) and its
+  [validation reference](../baton-plan/references/validation.md) completely.
+  Skip planning, publication and multi-branch orchestration procedures.
 - **Read-only review specialist:** read [Review-only specialists](references/coordination.md#review-only-specialists)
   and the assigned executor; full project startup and task settlement do not apply.
-- **Before topology/history changes, publication, retirement, or cleanup:** read
+- **Before setup, creation or rename:** read [setup and creation](references/startup.md#setup-and-creation).
+- **Before topology/history changes, code PR publication, retirement, or cleanup:** read
   [branches and lifecycle](references/branches-lifecycle.md). A merged member PR
   triggers this read and the owner's required retirement follow-up without a
   separate cleanup request, subject to the catch-up deferral above. Honor safety
   blockers. This duty does not authorize publication or whole-project cleanup.
 
-Execution validators also read the complete [validation reference](../baton-plan/references/validation.md).
-
 ## Task routing
 
 Use [baton-plan](../baton-plan/SKILL.md) for planning, readiness assessment,
 implementation and independent execution validation.
-For projects with more than one branch in total, also read its
-[multi-branch reference](../baton-plan/references/multi-branch.md).
 After the first full implementation, use [baton-review-loop](../baton-review-loop/SKILL.md);
 [baton-peer-review](../baton-peer-review/SKILL.md) is one requested review pass.
 Use [baton-retro](../baton-retro/SKILL.md) for retrospectives.

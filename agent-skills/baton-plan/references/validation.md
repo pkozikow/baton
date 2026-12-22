@@ -10,8 +10,8 @@ The parent assigns fresh workers distinct from implementers; branch
 implementers hand off candidates rather than starting QA. Outside projects, the
 implementing main agent coordinates. If no independent worker is available, report
 incomplete coverage; self-validation is no substitute. In projects use the full
-[worker/task protocol](../../baton-workflow/references/coordination.md),
-not review-only scope. Validators may run authorized tests/services and write scoped
+[worker/task protocol](../../baton-workflow/references/coordination.md#project-worker-handoff),
+including claim and settlement. Validators may run authorized tests/services and write scoped
 artifacts, but may not edit implementation source, claim ownership, switch branches,
 rewrite history, publish or clean up the project. Planning or validation grants no
 implementation/publication authority.
@@ -21,15 +21,16 @@ Supply a self-contained handoff with:
 - Explicit Phase 4 (execution QA) scope, never bare `validate`.
 - Resolved `baton-plan/SKILL.md` and this reference to read completely;
   repository instructions and master/subplans.
-- Project/agent/task identity and generation, exact registered repository/member,
-  worktree/base and committed candidate SHA(s), prerequisite/artifact versions,
+- In projects, the generated task handoff for the registered member. Outside
+  projects, the repository, worktree and base.
+- Committed candidate SHA(s), prerequisite/artifact versions,
   criteria/gaps, environment/tool versions, allowed commands/resources, scoped
   artifact directory and implementer/parent runtime recipients.
 - Recorded pre-change evidence and relevant gaps.
 
-Use the registered member worktree and matching task handoff, frozen at the
-specified candidate. Before QA, record actual HEAD and initial modified/untracked
-paths; stop on unexplained handoff differences (authorized expected files are fine).
+Freeze each assigned worktree at the specified candidate. Before QA, record
+actual HEAD and initial modified/untracked paths. Stop on unexplained handoff
+differences (authorized expected files are fine).
 Implementers wait for the report and worker/process exit before changing that
 checkout. Before release, validators report candidate SHA and remaining
 modified/untracked paths; never automatically clean residue or make source commits.
@@ -109,7 +110,7 @@ when a shared decoder changes, even if the parser diff is empty.
 ## Artifacts
 
 In projects use `Path(master_path).parent / "validation"` from status; never write
-in coordinator slots. Outside the framework, use `validation/` beside the existing
+in slots or coordinators. Outside the framework, use `validation/` beside the existing
 baton-plan artifact plan; never implicitly create a project.
 
 Give each worker/assignment a scoped subtree for reusable custom harnesses,

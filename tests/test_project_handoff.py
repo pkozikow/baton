@@ -34,9 +34,9 @@ class ProjectHandoffTest(unittest.TestCase):
         workflow = bundled_skills() / "baton-workflow/SKILL.md"
         self.assertTrue(workflow.is_file())
         self.assertIn(str(workflow), output)
-        for boundary in ("branch/mutating-worker required reading", "Never claim or replace",
+        for boundary in ("required reading for your role", "Never claim or replace",
                          "Never switch or detach", "Await every launched process",
-                         "Only the parent changes topology"):
+                         "Only the project parent changes topology"):
             self.assertIn(boundary, output)
         output_from_checkout = self.cli("handoff", "--agent", "worker", "--repo", "alpha",
                                         "--member", "api", cwd=first).stdout
@@ -87,7 +87,7 @@ class ProjectHandoffTest(unittest.TestCase):
         commands = {line.split(": ", 1)[0]: line.split(": ", 1)[1] for line in output.splitlines()
                     if line.startswith(("Claim first", "Ask blocking", "Resume after", "Post task progress", "Settle once"))}
         self.assertIn("parent: pm", output)
-        self.assertIn("never re-claim", output)
+        self.assertIn("Never re-claim", output)
         claimed = json.loads(self.run_command(shlex.split(commands["Claim first"]), self.root).stdout)
         self.assertEqual((claimed["state"], claimed["assignee"]), ("in_progress", "worker"))
         ask = [value if value != "QUESTION" else "Which API?" for value in shlex.split(commands["Ask blocking questions"])]
@@ -130,6 +130,86 @@ class ProjectHandoffTest(unittest.TestCase):
         generation = json.loads(self.cli("status", "example", "--json").stdout)["blackboard"]["generation"]
         return ("--selector", "example", "--expected-generation", generation)
 
+    def test_plan_review_candidates_include_all_active_worktrees_without_expanding_authority(self) -> None:
+        first = self.init_members()
+        second = self.add_member("web")
+        task = json.loads(self.cli("task", "create", "--title", "Plan", "--repo", "alpha",
+                                   *self.board(), "--agent", "pm").stdout)
+        output = self.handoff("--member", "api", "--task", task["id"])
+        label = "Plan review checkout roots (read-only candidates)"
+        self.assertCountEqual(json.loads(self.line(output, label)), [str(first), str(second)])
+        self.make_repo("beta")
+        self.cli("add", "beta", "--selector", "example")
+        refreshed = self.run_command(self.refresh_command(output), self.root).stdout
+        planned = self.handoff("--planned-member", "tests", "--after", "api", "--task", task["id"])
+        for handoff in (refreshed, planned):
+            self.assertCountEqual(json.loads(self.line(handoff, label)), [str(first), str(second), str(self.checkout("beta"))])
+            self.assertIn("writable paths, Authorized read scope", handoff)
+            self.assertIn("the plan and all active roots at dispatch", handoff)
+            self.assertIn("A parent grant for all active worktrees of this project covers later members", handoff)
+            self.assertIn("For a fixed path list, report missing roots to the parent before launch", handoff)
+
+    def test_handoff_checks_task_scope_on_dispatch_and_refresh(self) -> None:
+        self.make_repo("alpha")
+        self.make_repo("beta")
+        self.create("alpha", "beta")
+        self.cli("branch", "init", "alpha", "api", "--selector", "example")
+        self.add_member("web")
+        board = self.board()
+        task = json.loads(self.cli("task", "create", "--title", "Build", "--repo", "alpha", "--member", "api",
+                                   *board, "--agent", "pm").stdout)
+        command = ["handoff", "--selector", "example", "--agent", "worker", "--task", task["id"]]
+        for scope, field in ((("--repo", "beta"), "repo"),
+                             (("--repo", "alpha", "--member", "web"), "member"),
+                             (("--repo", "alpha", "--planned-member", "tests", "--after", "api"), "member")):
+            with self.subTest(scope=scope):
+                result = self.cli(*command, *scope, ok=False)
+                self.assertEqual(result.stdout, "")
+                self.assertIn(f"does not match handoff {field}", result.stderr)
+        output = self.handoff("--member", "baton/example--api", "--task", task["id"])
+        claimed = json.loads(self.run_command(shlex.split(self.line(output, "Claim first")), self.root).stdout)
+        self.cli("task", "update", "--id", task["id"], "--member", "web", "--agent", "pm",
+                 "--expected-version", str(claimed["version"]), *board)
+        refused = self.run_command(self.refresh_command(output), self.root, ok=False)
+        self.assertEqual(refused.stdout, "")
+        self.assertIn("does not match handoff member", refused.stderr)
+
+    def test_planned_handoff_accepts_repo_scope_and_requires_new_implementation_handoff(self) -> None:
+        first = self.init_members()
+        board = self.board()
+        task = json.loads(self.cli("task", "create", "--title", "Plan", "--repo", "alpha", *board, "--agent", "pm").stdout)
+        output = self.handoff("--planned-member", "tests", "--after", "api", "--task", task["id"])
+        self.assertIn("PLAN ONLY", output)
+        self.assertEqual(self.run_command(self.refresh_command(output), self.root).stdout, output)
+        self.commit_file(first, "api.txt", "Stable dependency\n")
+        child = self.add_member("tests", after="api")
+        self.run_command(self.refresh_command(output), self.root, ok=False)
+        implementation = json.loads(self.cli("task", "create", "--title", "Build", "--repo", "alpha",
+                                             "--member", "tests", *board, "--agent", "pm").stdout)
+        handoff = self.handoff("--member", "tests", "--task", implementation["id"])
+        self.assertIn(f"Worktree: {child}", handoff)
+        self.assertNotIn("PLAN ONLY", handoff)
+
+    def test_validator_handoff_and_task_reads_after_reassignment(self) -> None:
+        self.init_members()
+        board = self.board()
+        task = json.loads(self.cli("task", "create", "--title", "Validate", "--repo", "alpha", "--member", "api",
+                                   *board, "--agent", "pm").stdout)
+        output = self.cli("handoff", "--selector", "example", "--repo", "alpha", "--member", "api",
+                          "--agent", "validator", "--task", task["id"]).stdout
+        for phrase in ("role, authorized actions, writable paths", "report recipients", "assigned artifact paths",
+                       "Only the project parent", "dispatches PR creation"):
+            self.assertIn(phrase, output)
+        self.assertNotIn("plan/refine/implement/publish", output)
+        self.assertNotIn("Work only in the assigned worktree", output)
+        self.cli("task", "assign", "--id", task["id"], "--expected-version", str(task["version"]), *board,
+                 "--agent", "pm", "--assignee", "other")
+        for label in ("Read tasks", "Read one task"):
+            with self.subTest(label=label):
+                args = [task["id"] if value == "TASK_ID" else value for value in shlex.split(self.line(output, label))]
+                result = json.loads(self.run_command(args, self.root).stdout)
+                self.assertFalse(result["tasks"][0]["assignment_eligible"])
+
     def test_refresh_command_is_exact_and_reproduces_the_handoff(self) -> None:
         self.init_members()
         data = json.loads(self.cli("status", "example", "--json").stdout)
@@ -143,8 +223,8 @@ class ProjectHandoffTest(unittest.TestCase):
                 refresh = self.refresh_command(output)
                 self.assertEqual(refresh, [data["helper_path"], "handoff", "--selector", data["uuid"], "--agent", "worker",
                                            "--repo", "alpha", *selection])
-                self.assertIn("never reconstruct commands from memory", output)
-                self.assertIn("wait for or ask the parent for a fresh handoff", output)
+                self.assertIn("Never reconstruct commands from memory", output)
+                self.assertIn("ask the parent for a fresh handoff", output)
                 self.assertEqual(self.run_command(refresh, self.root).stdout, output)
         claimable = self.handoff("--member", "api", "--task", task["id"])
         self.assertIn(f"Claim first: {data['helper_path']} task claim --id {task['id']} --expected-version 1", claimable)
@@ -173,6 +253,11 @@ class ProjectHandoffTest(unittest.TestCase):
                                       "--description", "Use REST", *board, "--agent", "pm").stdout)
         self.assertGreater(updated["version"], claimed["version"])
         refreshed = self.run_command(self.refresh_command(output), self.root).stdout
+        for handoff in (output, refreshed):
+            for rule in ("full worker/task protocol, never review-only", "Ask the parent for any missing role or scope",
+                         "Ask through the board", "never re-ask", "Settle once.", "Refresh on a stale version",
+                         "post the outcome as an ordinary board entry"):
+                self.assertIn(rule, handoff)
         self.assertNotIn("Claim first", refreshed)
         self.assertNotIn("CLAIMED_VERSION", refreshed)
         self.assertIn(f"version: {updated['version']} | parent: pm\nAlready claimed by this agent: do not claim again.", refreshed)
@@ -237,11 +322,14 @@ class ProjectHandoffTest(unittest.TestCase):
                 self.assertIn("PR base: baton/example--api\nWarning: baton/example--tests needs a rebase onto "
                               "baton/example--api; the parent rebases it. Do not rebase, merge or sync it yourself", output)
                 self.assertIn("Already claimed by this agent", output)
-        for args in ((), ("--task", other["id"]), ("--task", elsewhere["id"])):
+        for args in ((), ("--task", other["id"])):
             with self.subTest(args=args):
                 result = self.cli("handoff", "--selector", "example", "--agent", "worker", "--repo", "alpha",
                                   "--member", "tests", *args, ok=False)
                 self.assertIn("Parent must rebase", result.stderr)
+        result = self.cli("handoff", "--selector", "example", "--agent", "worker", "--repo", "alpha",
+                          "--member", "tests", "--task", elsewhere["id"], ok=False)
+        self.assertIn("does not match handoff member", result.stderr)
 
     def test_handoff_and_status_derive_current_paths_without_existing_plans(self) -> None:
         first = self.init_members()
@@ -319,7 +407,7 @@ class ProjectHandoffTest(unittest.TestCase):
         subplan = artifact_path(self.projects, self.artifacts, "example") / "branches" / "alpha" / "example--tests" / "plan.md"
         for value in ("PLAN ONLY", "plan/refine only", "PLANNED, not registered", "DOES NOT EXIST",
                       "does not establish child-creation readiness or tested dependencies",
-                      "refresh the handoff", f"Read-only inspection worktree: {first}",
+                      "new --member handoff for the implementation task", f"Read-only inspection worktree: {first}",
                       "Member: tests (planned)", "Branch: baton/example--tests (planned)",
                       f"Worktree: {planned} (planned)", f"Subplan: {subplan} (planned)",
                       "PR base: baton/example--api (planned)", "Workflow: native_stack (planned)", f"Read {first}/AGENTS.md"):

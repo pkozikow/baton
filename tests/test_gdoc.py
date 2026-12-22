@@ -295,8 +295,8 @@ class TransformTest(unittest.TestCase):
         current = ("# T\n\n" + block(FIRST) + "\ntext\n\n" + block(SECOND, "image=kix.b") + "\n" + block(THIRD))
         doc = document(P(image("kix.a")), P(image("kix.b")), P(image("kix.c")))
         new = adopt_text(current, read_structure(doc), DOC)
-        self.assertEqual(new, doc_id_in("# T\n\n" + block(FIRST, image_mark("kix.a", FIRST)) + "\ntext\n\n"
-                                        + block(SECOND, "image=kix.b") + "\n" + block(THIRD, image_mark("kix.c", THIRD))))
+        self.assertEqual(new, doc_id_in("# T\n\n" + block(FIRST, "image=kix.a") + "\ntext\n\n"
+                                        + block(SECOND, "image=kix.b") + "\n" + block(THIRD, "image=kix.c")))
         # A second adoption leaves one header and the marks as they are.
         self.assertEqual(adopt_text(new, read_structure(doc), DOC), new)
 
@@ -634,6 +634,39 @@ class GdocCommandTest(unittest.TestCase):
         self.assertIn("behind origin/main", result.stderr)
         self.assertEqual(self.calls(), [])
 
+    def test_push_stops_if_sync_adds_an_unreviewed_image_to_the_preview(self) -> None:
+        path, doc = self.three_diagrams()
+        origin = self.add_origin()
+        self.serve_push(doc, new_ids=("kix.n1", "kix.n2", "kix.n3"))
+        preview = self.gdoc("push", str(path), "--dry-run")
+        self.assertNotIn("image=kix.a", preview.stdout)
+
+        other = self.root / "other-artifacts"
+        self.git(self.root, "clone", str(origin), str(other))
+        remote = other / path.relative_to(self.artifacts)
+        remote.write_text(remote.read_text().replace(image_mark("kix.a", FIRST), "image=kix.a"))
+        self.git(other, "commit", "-am", "Remove an image hash")
+        self.git(other, "push", "origin", "main")
+
+        result = self.gdoc("push", str(path), ok=False)
+        self.assertIn("push --dry-run", result.stderr)
+        self.assertEqual(self.rendered(), [])
+        self.assertFalse(self.calls("docs documents batchUpdate"))
+        revised = self.gdoc("push", str(path), "--dry-run").stdout
+        self.assertIn("image=kix.a", revised)
+        self.assertIn("(source changed)", revised)
+        self.assertIn("Compare only targets marked 'unverified image'", revised)
+        self.assertIn("open comments for every target", revised)
+
+        links = remote.parent / "gdoc-links.json"
+        links.write_text(json.dumps({"links": [{"path": path.name, "document_id": OTHER}]}))
+        self.git(other, "commit", "-am", "Change the Doc link")
+        self.git(other, "push", "origin", "main")
+        calls = self.calls()
+        result = self.gdoc("push", str(path), ok=False)
+        self.assertIn("push --dry-run", result.stderr)
+        self.assertEqual(self.calls(), calls)
+
     def test_commit_failure_after_the_doc_changed_keeps_the_new_marks(self) -> None:
         path, doc = self.three_diagrams()
         lock = self.artifacts / ".git" / "index.lock"
@@ -661,6 +694,7 @@ class GdocCommandTest(unittest.TestCase):
         self.respond("docs documents get", {"stdout": before}, {"stdout": after}, target=DOC)
         result = self.gdoc("push", str(path), ok=False)
         self.assertIn("may still have been applied", result.stderr)
+        self.assertIn("push --dry-run", result.stderr)
         self.assertIn('kix.landed after "Intro."', result.stderr)
         self.assertEqual(path.read_text(), header(DOC) + "\n\n" + body)
         path.write_text(header(DOC) + "\n\nIntro.\n\n" + block(FIRST, "image=kix.landed"))
@@ -682,7 +716,10 @@ class GdocCommandTest(unittest.TestCase):
         before = self.commits()
         result = self.gdoc("push", str(path), ok=False)
         self.assertIn("baton gdoc: The Doc changed while the push ran (an edit or a comment counts), so Google refused "
-                      "the update: nothing was written to the Doc or the Markdown. Push again.", result.stderr)
+                      "the update: nothing was written to the Doc or the Markdown.", result.stderr)
+        self.assertIn("push --dry-run", result.stderr)
+        self.assertIn("comments for every listed target", result.stderr)
+        self.assertNotIn("verify the pairing", result.stderr)
         self.assertNotIn("may still have been applied", result.stderr)
         self.assertNotIn("Unmarked images", result.stderr)
         self.assertEqual(len([call for call in self.calls("docs documents get") if call["params"]["documentId"] == DOC]), 1)
@@ -698,8 +735,12 @@ class GdocCommandTest(unittest.TestCase):
         self.serve_push(doc)
         self.env.pop("BATON_ALLOW_UNTRUSTED_WRITES")
         result = self.gdoc("push", str(path), "--dry-run")
-        self.assertIn("would render the block at line 12 (image=kix.b)", result.stdout)
+        self.assertIn('would render the block at line 12 (image=kix.b) after "Spec" (source changed)', result.stdout)
+        self.assertNotIn("image=kix.a", result.stdout)
         self.assertIn("placeholder=new", result.stdout)
+        self.assertIn("open comments for every target", result.stdout)
+        self.assertNotIn("Compare", result.stdout)
+        self.assertNotIn("Check the actual image", result.stdout)
         self.assertEqual([call["command"] for call in self.calls()], ["docs documents get"])
         self.assertEqual(self.rendered(), [])
 
@@ -711,14 +752,28 @@ class GdocCommandTest(unittest.TestCase):
         self.respond("docs documents get", {"stdout": document(
             "Spec", P(image("kix.a")), "Middle.", P(image("kix.b")))}, target=DOC)
         before = self.commits()
-        self.gdoc("link", str(path), f"https://docs.google.com/document/d/{DOC}/edit?tab=t.0")
-        self.assertEqual(path.read_text(), header(DOC) + "\n\n# Spec\n\n" + block(FIRST, image_mark("kix.a", FIRST))
-                         + "\nMiddle.\n\n" + block(SECOND, image_mark("kix.b", SECOND)))
+        linked = self.gdoc("link", str(path), f"https://docs.google.com/document/d/{DOC}/edit?tab=t.0")
+        self.assertIn("untouched adopted diagrams", linked.stdout)
+        self.assertIn("comments on every target", linked.stdout)
+        self.assertIn("compare only images without a hash", linked.stdout)
+        self.assertEqual(path.read_text(), header(DOC) + "\n\n# Spec\n\n" + block(FIRST, "image=kix.a")
+                         + "\nMiddle.\n\n" + block(SECOND, "image=kix.b"))
         self.assertEqual(json.loads((self.directory / "gdoc-links.json").read_text()),
                          {"links": [{"path": "spec.md", "document_id": DOC}]})
         self.assertEqual([call["command"] for call in self.calls()], ["docs documents get"])
         self.assertEqual(self.commits(), before + 1)
         self.assertEqual(self.git(self.artifacts, "status", "--porcelain"), "")
+        words = self.run_printed(linked.stdout, "Preview targets: ")
+        self.assertIn("--dry-run", words)
+        preview = self.gdoc("push", str(path), "--dry-run")
+        self.assertEqual(preview.stdout.count("would render"), 2)
+        self.assertIn(f"https://docs.google.com/document/d/{DOC}/edit", preview.stdout)
+        self.assertIn('(image=kix.a) after "Spec" (unverified image)', preview.stdout)
+        self.assertIn('(image=kix.b) after "Spec Middle." (unverified image)', preview.stdout)
+        self.assertIn("Compare only targets marked 'unverified image'", preview.stdout)
+        self.assertIn("open comments for every target", preview.stdout)
+        self.assertFalse(self.calls("docs documents batchUpdate"))
+        self.assertEqual(self.rendered(), [])
 
     def test_adopt_leaves_hand_marked_blocks_alone(self) -> None:
         path = self.directory / "spec.md"
@@ -728,7 +783,7 @@ class GdocCommandTest(unittest.TestCase):
         self.env["GWS_BIN"] = os.path.relpath(self.env["GWS_BIN"], self.root)
         self.gdoc("link", str(path), DOC)
         self.assertEqual(path.read_text(), header(DOC) + "\n\n" + block(FIRST, "image=kix.b") + "\n"
-                         + block(SECOND, image_mark("kix.a", SECOND)))
+                         + block(SECOND, "image=kix.a"))
 
     def test_doc_with_a_diagram_and_another_image_links_once_the_block_is_marked(self) -> None:
         path = self.directory / "spec.md"
@@ -805,7 +860,8 @@ class GdocCommandTest(unittest.TestCase):
             "Text.", "baton-gdoc-diagram-1", "baton-gdoc-diagram-2")}, target=DOC)
         self.mmdc_fail.write_text("")
         result = self.gdoc("link", str(path), "--title", "Chosen", ok=False)
-        self.assertIn("diagrams are pending", result.stderr)
+        self.assertIn("The link is recorded", result.stderr)
+        self.assertIn("--dry-run", self.run_printed(result.stderr, "Preview targets: "))
         self.assertEqual(self.calls("drive files create")[0]["body"]["name"], "Chosen")
         self.assertEqual(path.read_text(), header(DOC) + "\n\nText.\n\n" + block(FIRST, "placeholder=1") + "\n"
                          + block(SECOND, "placeholder=2"))
@@ -915,17 +971,42 @@ class GdocCommandTest(unittest.TestCase):
         self.assertEqual(path.read_text(), block(FIRST))
         self.assertFalse((self.directory / "gdoc-links.json").exists())
 
-    def test_status_lists_links_and_tolerates_a_malformed_state_file(self) -> None:
+    def test_status_distinguishes_missing_valid_and_invalid_links(self) -> None:
+        missing = json.loads(self.cli("status", "--selector", "example", "--json").stdout)
+        self.assertEqual(missing["gdoc_links"], [])
+        self.assertNotIn("gdoc_links_error", missing)
         self.linked("spec.md", "text\n")
         data = json.loads(self.cli("status", "--selector", "example", "--json").stdout)
         self.assertEqual(data["gdoc_links"], [{"path": str(self.directory / "spec.md"),
                                                "url": f"https://docs.google.com/document/d/{DOC}/edit"}])
-        for malformed in ("{", '{"links": [{"path": 1, "document_id": "x"}]}', '{"links": 3}', "[]"):
+        self.assertNotIn("gdoc_links_error", data)
+        links = self.directory / "gdoc-links.json"
+        duplicate = json.dumps({"links": json.loads(links.read_text())["links"] * 2})
+        for malformed in ("{", '{"links": [{"path": 1, "document_id": "x"}]}', '{"links": 3}', "[]", duplicate):
             with self.subTest(malformed=malformed):
-                (self.directory / "gdoc-links.json").write_text(malformed)
-                data = json.loads(self.cli("status", "--selector", "example", "--json").stdout)
+                links.write_text(malformed)
+                result = self.cli("status", "--selector", "example", "--json")
+                data = json.loads(result.stdout)
                 self.assertEqual(data["gdoc_links"], [])
+                self.assertIn("Malformed", data["gdoc_links_error"])
+                self.assertIn(data["gdoc_links_error"], result.stderr)
                 self.assertEqual(data["errors"], [])
+                self.assertEqual(data["entries"], missing["entries"])
+                self.assertIn("Malformed", self.gdoc("pull", ok=False).stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_status_reports_symlink_and_unreadable_links(self) -> None:
+        links = self.directory / "gdoc-links.json"
+        links.symlink_to(self.root / "missing")
+        for error in ("symlinked", "Cannot read"):
+            with self.subTest(error=error):
+                if error == "Cannot read":
+                    links.unlink()
+                    links.mkdir()
+                result = self.cli("status", "--selector", "example", "--json")
+                self.assertIn(error, json.loads(result.stdout)["gdoc_links_error"])
+                self.assertIn(error, self.gdoc("pull", ok=False).stderr)
+        self.assertEqual(self.calls(), [])
 
 
 FAKE_GWS = r'''

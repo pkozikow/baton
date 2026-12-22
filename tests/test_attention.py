@@ -209,9 +209,12 @@ class AttentionTest(unittest.TestCase):
         self.assertEqual([q["body"] for q in result["questions"]], ["Decision"])
         self.assertTrue(result["more_questions"])
 
-    def test_subdirectory_review_does_not_cover_the_whole_checkout(self):
+    def test_subdirectory_review_uses_recorded_diff_root(self):
         self.review("partial", cwd=str(self.path / "subdirectory"))
         self.assertEqual(self.sample()["reviews"][0]["status"], "no qualifying review")
+
+        self.review("whole", cwd=str(self.path / "subdirectory"), diff_root=str(self.path))
+        self.assertEqual(self.sample()["reviews"][0]["status"], "same committed snapshot")
 
     def test_review_readme_and_cleanup_of_removed_stack(self):
         self.review("general")

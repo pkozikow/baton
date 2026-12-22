@@ -126,7 +126,7 @@ class ForceCleanupMixin(ManagerCore):
                     dirty = git(path, 'status', '--porcelain', '--untracked-files=all')
                     if dirty:
                         warn(f"Dirty or untracked files in {path} will be permanently discarded:\n{dirty}")
-                    notes = unarchived_notes(path, self.artifact_directory(project))
+                    notes = unarchived_notes(entry, self.artifact_directory(project))
                     if notes:
                         warn(f"Unarchived ignored note files in {path} will be deleted:\n" + '\n'.join(notes))
                 except FORCE_FAILURES as error:

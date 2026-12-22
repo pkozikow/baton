@@ -181,8 +181,9 @@ the shared-checkout publication pull requests. Baton merges one only when every
 file changed since the merge base with the default branch is under the artifacts
 root (the project's own directory for a project pull request), only reuses an
 open pull request whose base is the default branch and whose head is the commit it
-checked, and pins the merge to that commit. Agents still run cleanup only when the
-user asks, and never run `gh pr merge` themselves.
+checked, and pins the merge to that commit. Agents run cleanup only when the
+user asks and leave artifact PR merges to Baton. Code PRs follow the
+[merge approval rule](../agent-skills/baton-workflow/SKILL.md).
 
 ## Repository aliases
 

@@ -4,11 +4,11 @@
 
 When the user asks to find a Baton project from a description, start with
 `baton search 'keyword "exact phrase"' --json` from the current directory.
-No active project, coordinator slot, ownership claim, or new project is required.
+Discovery requires no project, slot or ownership claim.
 Search uses literal case-insensitive terms, all required within one project;
 quoted phrases can span wrapped lines. Refine focused keywords rather than
 passing an entire natural-language request unchanged. Default results cover
-current and archived projects; use `--state active|archived` or a larger `--limit`
+current and archived projects; use `--state active|paused|archived` or a larger `--limit`
 when useful. An empty result set is a successful search, not proof the project
 never existed: inspect the coverage warnings and try different terms.
 
@@ -39,24 +39,41 @@ artifact paths for direct inspection when needed.
 
 ## Resolve the project
 
-Use the installed `baton` CLI. If unavailable, run `install.sh` from a clean `main` checkout of the user's configured Baton source repository; it prints the bin directory that holds `baton`. Inspect effective paths with `baton config show`; do not assume personal checkout locations or replace configured roots. Use `baton list` before creating or renaming projects. `baton init` creates missing configured slots only within authorized setup.
+Start with the installed `baton status --json`. If unavailable, see
+[setup](#setup-and-creation). Outside a registered
+directory, pass `--selector` with a project name, full UUID or assigned slot.
+Use the UUID on subsequent project commands. Exit 3 means no matching project.
+For new work, ask which project and repositories to use if unclear. Never
+silently create one. For pending operations, follow the authorized resume
+command in `pending_operation.command` or plain `baton status`.
 
-A configured slot is a coordinator, not a code repository. Inspect its `project.json` and `baton status --json` for participating repositories, registered paths, and `owner`. If new project work requires an active project and none exists, ask which project and repositories to use; never guess or silently create one. Discovery and historical questions follow the read-only workflow above. Status exits 3 outside a project. When cwd and Git branch do not match a registered active entry, use `--selector <project>` on project-scoped commands, including `status`, `path`, `rename`, `cleanup`, `abandon`, and `add`. Select by name, full UUID, or current slot; active/archived eligibility still depends on the command. To create from anywhere, use `baton create <name> --selector p1 --repos <repo>...`: creation accepts only target slots `p1` through `p10`, and defaults to the current coordinator when omitted. Global `list`, `init`, `search`, and `doctor`, and aggregate `retro pending` and `retro summarize`, do not select a project. Plain `baton status` prints the exact resume command for pending operations: use that command rather than starting a competing operation.
+Use `coordinator` from status for `project.json` and the first ownership claim.
+On stable projects the slot's display branch and `project` link are for
+navigation. From the slot, `baton session start --provider NAME` launches a
+new owner in the coordinator and `baton session resume` launches the existing
+owner there. Baton tracks their exits. An owner launched directly must repeat
+its claim before working to invalidate any previous tracked exit.
+Inspect paused projects by name or UUID. Restore the slot with
+`baton resume --selector UUID --slot FREE_SLOT` before resuming work.
 
-The slot's `project` link and display branch are for navigation when the
-project has a stable coordinator. Use `baton session start --provider NAME`
-for a new owner and `baton session resume` for the existing owner so the
-provider starts in the recorded coordinator and Baton can track its exit.
-If launched directly through the provider, repeat the ownership claim before
-working so a previous tracked exit is not reused. Paused projects can be inspected
-by name or UUID. Resume their slot assignment before starting work.
-
-Take project `name`, `uuid`, `master_path`, `current_entry`, every `subplan_path`, `pr_base`, and diffable `base_ref` from status. If `base_reliable` is false, stop and report `base_error`; never substitute the default branch. A child's `needs_rebase: true` requires parent-coordinated group rebase before review or publication.
+Take `name`, `uuid`, `master_path`, `current_entry` and each entry's
+`subplan_path`, PR target `pr_base` and diffable `base_ref` from status.
+If `base_reliable` is false, stop and report `base_error`. Never substitute
+the default branch. A child with `needs_rebase: true` requires a
+parent-coordinated group rebase before review or publication.
 
 Resolve code paths with `baton path --selector <project> <repo> [--member <name>]`.
 Take member checkouts from status `entries[]` (`member`, `link`, `path`).
 Do not reconstruct paths from `project.json` keys, names, branch prefixes or
 current defaults. Projects retain their registered paths and branches.
+
+## Setup and creation
+
+If the CLI is missing, use `install.sh` from a clean `main` checkout of the
+configured Baton source repository. Check roots with `baton config show --section paths`.
+Run `baton init` only for authorized slot setup and `baton list` before
+creating or renaming. Use `baton create NAME --selector SLOT --repos REPO...`
+with a slot from p1 through p10. Omit the selector only inside the target slot.
 
 ## Session identity and authority
 
@@ -67,32 +84,74 @@ current code. Old instructions, tasks, worktree paths and ownership have no live
 authority. Follow predecessor context links manually when useful; do not assume
 old slots or worktrees still belong to the predecessor.
 
-Check `owner` when reading metadata. Discovery and historical questions do not claim. The first top-level agent beginning authorized work on an active unowned project claims it before continuing with `baton session claim --provider <your provider>`, following `provider_guidance[<your provider>]` from `baton status --json` for the exact claim command and where the current session ID comes from. Obtain identity only from the runtime as that guidance describes. Never guess from the newest transcript. If unavailable, report that registration cannot proceed instead of claiming another session.
+Check `owner` in status. For authorized work on an active unowned project,
+the first top-level agent claims it from `coordinator` before continuing.
+Use the claim command and runtime identity source in
+`provider_guidance[<your provider>]`. If identity is unavailable, report the
+blocker. Never infer it from transcripts. Discovery and historical questions
+require no claim.
 
-Ownership is permanent and requires both matching `owner.provider` and `owner.session_id`. The same session may safely repeat its claim; another session cannot overwrite it. Workers, reviewers, and exploratory forks never claim, even if unowned. Inherited history does not confer ownership. Use `baton session show|resume|fork [--selector <project-or-slot>]` to inspect, continue the owner, or explore; when the owner's provider cannot fork, `fork` starts a fresh session with no owner history. Forks answer questions without changing project state or directing workers unless the user explicitly authorizes those actions; that authorization does not make the fork the owner.
+Ownership is permanent. Match both `owner.provider` and `owner.session_id`.
+Only that session may repeat its claim. Workers, reviewers and exploratory
+forks never claim, even if unowned. Forks may change state or direct
+workers only with explicit user authorization. They remain non-owners
+even when they inherit history.
 
 ## Worktree and artifact safety
 
-Coordinator worktrees are read-only for agent work: no files/directories, notes, scripts, logs, test output, staging, or commits. Baton owns coordinator metadata and commits. Make code changes and commits only in registered participating worktrees, after reading their repository instructions. Never switch managed worktrees to other branches; never switch branches or detach HEAD in primary checkouts, even for inspection. Inspect another ref with `git -C <assigned-worktree> show <ref>:<path>`.
+Leave slots and coordinators read-only. Baton owns their metadata and
+commits. Read repository instructions and make code changes and commits
+only in assigned, registered worktrees. Never switch or detach managed
+or primary checkouts. Inspect other refs with
+`git -C WORKTREE show REF:PATH`.
 
-Put durable plans, retros, and project notes beside authoritative `master_path`; project artifact directories are stable `<creation-name>-<first-eight-UUID-characters>` directories, unchanged by renames. Put disposable agent drafts and scratch files in private, unique run directories under the system temporary directory, honoring `TMPDIR`; never use a path inside `.git`, including a resolved symlink target. Use a launcher-supplied workspace when one is provided. Put custom project validation harnesses and reports under `validation/` beside the
-plan ([validation artifacts](../../baton-plan/references/validation.md#artifacts));
-repository-specific harness locations and restrictions still apply.
-Never put generated output in slots.
+Keep plans, retros and notes beside `master_path`, which is stable across
+renames. Keep [validation artifacts](../../baton-plan/references/validation.md#artifacts)
+under `validation/` there. Respect repository restrictions. For scratch
+files use the supplied workspace or a unique private temporary directory
+honoring `TMPDIR`. Never write inside `.git`, even through symlinks.
 
-Authoritative project artifacts deliberately use the configured shared primary artifact checkout: this overrides the ordinary temporary-worktree rule for those artifact files only, including scoped validation artifacts. Commit with `baton artifacts commit [--selector <project>] -m <message> <absolute-path>...`; relative paths resolve against cwd. Workers commit only their own subplans; the parent owns the master, and multi-branch checkout scoping rejects other branches' subplans. The helper commits, fast-forwards and pushes only project artifacts inside the configured artifact area (`--no-push` commits locally); `baton rename` preserves the artifact directory. Report the specific publication outcome: network failures leave local commits for retry, while actual divergence needs user reconciliation. Never rebase, merge, or reset the shared artifact checkout. This exception grants no permission to edit other files in a primary checkout.
+Use the checkout containing `master_path` even when it is the shared primary
+checkout. Only project artifacts are exempt from general temporary-worktree
+rules in user and repository instructions. Follow explicit directions for
+the current task.
+The parent owns the master and architecture brief. Branch workers may commit
+only their own subplans and save their own authorized review runs. Validators
+write assigned reports and harnesses for the parent to commit.
 
-Where artifacts live depends on `dedicated_artifacts_branch` when the project was created; status is authoritative either way. A project with an `artifacts_branch` in status keeps its artifacts in that worktree, on that branch: commit with the same command, which pushes the branch and never touches the shared checkout or the default branch. Its cleanup merges the branch through a PR and archives the project in the shared checkout; a project in `cleaning`, or archived by force cleanup with its worktree retained, takes no new artifacts. Commits without a project branch (archived projects, retro summaries, projects created before the setting) stay in the shared checkout; with the setting on, they are published through a PR that Baton merges instead of a push, which also reconciles a checkout that was ahead and behind. With the setting on, divergence needs the user only when GitHub cannot merge the publication PR, a fast-forward is blocked by local files, or local commits change files outside the artifacts root.
+Check `gdoc_links` before using a Markdown artifact. For linked text the
+Google Doc is authoritative. Read [baton-gdoc](../../baton-gdoc/SKILL.md)
+completely before relying on it or making changes. If `gdoc_links_error`
+appears or a Doc header disagrees with status, report the issue and pause
+Markdown edits until the links are verified.
 
-Artifacts that status lists under `gdoc_links` are archives of a Google Doc, which is the source of truth for their text. Read [baton-gdoc](../../baton-gdoc/SKILL.md) before relying on or changing one.
+Before committing artifacts, follow [artifact publication](#artifact-publication).
 
+## Artifact publication
+
+Use `baton artifacts commit --selector UUID -m MESSAGE ABSOLUTE_PATH...`
+for the assigned files. It publishes by default. Use `--no-push` for a local
+commit only. Never rebase, merge or reset the shared artifact checkout.
+Projects in cleanup and force-archived projects with retained worktrees
+accept no new artifacts.
+
+- With `artifacts_branch` in status, the helper pushes that project branch.
+  Cleanup merges its PR and archives the project in the shared checkout.
+- Otherwise the helper uses the shared checkout. With
+  `dedicated_artifacts_branch` on, Baton publishes through a PR it merges,
+  including when the checkout is ahead and behind. Otherwise it fast-forwards
+  and pushes directly.
+
+Report the publication result. Network failures leave local commits for retry.
+Ask the user to reconcile direct-push divergence, an unmergeable publication
+PR, local files blocking fast-forward or commits outside the artifacts root.
 
 ## Create a follow-up from historical work
 
 Only when the user authorizes a new project, run
 `baton create follow-up --selector p1 --from FULL_UUID` using the archived predecessor's
 exact UUID and the intended target slot. Omit `--selector` when already in that
-coordinator slot. The command derives `original-followup`, then `original-followup2` and so on
+slot. The command derives `original-followup`, then `original-followup2` and so on
 from saved lineage metadata, even after a follow-up rename. Active names and
 previous-name collisions require resolution, never silently skip numbers.
 The verified recorded source checkouts supply freshly fetched current defaults;
