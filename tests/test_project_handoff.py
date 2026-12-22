@@ -257,7 +257,9 @@ class ProjectHandoffTest(unittest.TestCase):
         refreshed = self.run_command(self.refresh_command(output), self.root).stdout
         for handoff in (output, refreshed):
             for rule in ("full worker/task protocol, never review-only", "Ask the parent for any missing role or scope",
-                         "Ask through the board", "never re-ask", "Settle once.", "Refresh on a stale version",
+                         "Ask through the board", "Settle once.", "Refresh on a stale version",
+                         "If an ask or reply wait times out, resume with the same question ID and never re-ask.",
+                         "Wait for blocking replies before settling.",
                          "If refresh is refused, do not settle.",
                          "Never use a version from Read tasks or Read one task to settle.",
                          "post the outcome as an ordinary board entry"):
@@ -265,8 +267,7 @@ class ProjectHandoffTest(unittest.TestCase):
         self.assertIn("Before settling, run Recover task history.", refreshed)
         self.assertIn("Use Resume after an ask timeout with each relevant question ID from history "
                       "to retrieve replies.", refreshed)
-        self.assertIn("If a blocking reply is still pending after a timeout, wait again with the same question ID.", refreshed)
-        self.assertIn("Use the settlement command from this handoff once no blocking reply is pending.", refreshed)
+        self.assertIn("Then use the settlement command from this handoff.", refreshed)
         self.assertNotIn("Claim first", refreshed)
         self.assertNotIn("CLAIMED_VERSION", refreshed)
         self.assertIn(f"version: {updated['version']} | parent: pm\nAlready claimed by this agent: do not claim again.", refreshed)
