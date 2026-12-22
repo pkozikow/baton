@@ -94,6 +94,7 @@ class ProjectHandoffTest(unittest.TestCase):
         self.assertEqual((claimed["state"], claimed["assignee"]), ("in_progress", "worker"))
         ask = [value if value != "QUESTION" else "Which API?" for value in shlex.split(commands["Ask blocking questions"])]
         asked = json.loads(self.run_command([*ask, "--timeout", "0"], self.root).stdout)
+        self.assertTrue(asked["timed_out"])
         self.assertEqual(asked["entries"], [])
         self.cli("blackboard", "post", *board, "--agent", "pm", "--to", "worker", "--kind", "answer",
                  "--reply-to", asked["question"]["id"], "--text", "REST")
@@ -258,7 +259,8 @@ class ProjectHandoffTest(unittest.TestCase):
         for handoff in (output, refreshed):
             for rule in ("full worker/task protocol, never review-only", "Ask the parent for any missing role or scope",
                          "Ask through the board", "Settle once.", "Refresh on a stale version",
-                         "If an ask or reply wait times out, resume with the same question ID and never re-ask.",
+                         'If an ask or reply wait reports "timed_out": true, '
+                         "resume with the same question ID and never re-ask.",
                          "Wait for blocking replies before settling.",
                          "If refresh is refused, do not settle.",
                          "Never use a version from Read tasks or Read one task to settle.",
