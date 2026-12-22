@@ -1201,6 +1201,25 @@ class PeerReviewGoldenTest(ReviewRunnerFixture):
         self.env["PEER_REVIEW_REVIEWERS"] = reviewers
         return self.review("--kind=implementation", *args, *(() if args else ("main",)), cwd=self.repo, ok=ok)
 
+    def test_named_timeouts_per_kind_and_environment_precedence(self) -> None:
+        self.commit()
+        self.config.write_text(json.dumps({"reviewers": {
+            "first": {"provider": "cursor", "model": "one", "plan_timeout_seconds": 480,
+                      "implementation_timeout_seconds": 360},
+            "second": {"provider": "cursor", "model": "two"},
+        }}))
+
+        def timeouts(result: subprocess.CompletedProcess[str]) -> dict[str, int]:
+            return {entry["name"]: entry["timeout_seconds"] for entry in self.record(result)["reviewers"]}
+
+        self.assertEqual(timeouts(self.review("--kind=plan", str(self.plan))), {"first": 480, "second": 420})
+        self.assertEqual(timeouts(self.peer_review("", "--focus-area", "security", "main")),
+                         {"first": 360, "second": 300})
+        self.env["PEER_REVIEW_TIMEOUT_SECS"] = "500"
+        self.assertEqual(timeouts(self.peer_review("first")), {"first": 500})
+        self.env["PEER_REVIEW_CURSOR_TIMEOUT_SECS"] = "600"
+        self.assertEqual(timeouts(self.peer_review("first")), {"first": 600})
+
     def test_named_reviewers_share_opencode_in_parallel_alongside_native_claude(self) -> None:
         self.commit()
         calls, _ = self.start_opencode(barrier=threading.Barrier(2))

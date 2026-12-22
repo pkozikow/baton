@@ -16,7 +16,8 @@ from .errors import ProjectError
 from .gitutil import write_json
 from .review_loop import (REVIEW_LOOP_MODES, effective_review_loop, review_focus_catalog,
                           resolved_focused_review_models, review_project)
-from .providers import (MODEL_OPTIONS, MODEL_TIERS, REVIEW_MODEL_OPTIONS, default_review_models, effective_models,
+from .providers import (MODEL_OPTIONS, MODEL_TIERS, REVIEW_MODEL_OPTIONS, REVIEW_TIMEOUT_KEYS,
+                        default_review_models, effective_models,
                         provider_settings, reviewer_providers, resolved_models, resolved_worker_efforts, validate_model_tier_effort,
                         validate_model_tiers, validate_review_models, validate_tier_names)
 
@@ -173,6 +174,8 @@ def main(argv: list[str] | None = None) -> int:
     setter.add_argument("--selector")
     setter.add_argument("--reviewer", action="append", default=[], metavar="NAME=PROVIDER:MODEL",
                         help="Define a named reviewer (repeatable)")
+    setter.add_argument("--reviewer-timeout", action="append", default=[], metavar="NAME.KIND=SECONDS",
+                        help="Set a named reviewer's plan or implementation timeout (repeatable; default clears it)")
     setter.add_argument("--remove-reviewer", action="append", default=[], metavar="NAME")
     setter.add_argument("--inherit-review-loop", action="store_true")
     setter.add_argument("--focused-review-model", action="append", default=[], metavar="AREA.PROVIDER=MODEL")
@@ -267,7 +270,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("--inherit-review-loop requires --selector and is exclusive with review-loop changes")
             if args.clear_focused_review_models and (args.focused_review_model or args.remove_focused_review_model):
                 raise ValueError("--clear-focused-review-models is exclusive with model assignment/removal")
-            if args.selector and (args.reviewer or args.remove_reviewer or args.repo_alias or args.remove_repo_alias or args.model_tier
+            if args.selector and (args.reviewer or args.remove_reviewer or args.reviewer_timeout
+                    or args.repo_alias or args.remove_repo_alias or args.model_tier
                     or args.remove_model_tier or args.model_tier_effort or args.remove_model_tier_effort
                     or args.branch_prefix is not None or args.dedicated_artifacts_branch is not None
                     or args.artifacts_merge_method is not None
@@ -277,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
             changes = {key: str(getattr(args, key).expanduser().resolve())
                        for key in PATH_OPTIONS if getattr(args, key) is not None}
             original_routes = reviewer_providers(config)
-            if args.reviewer or args.remove_reviewer:
+            if args.reviewer or args.remove_reviewer or args.reviewer_timeout:
                 definitions = config.get("reviewers", {})
                 for name in args.remove_reviewer:
                     definitions.pop(name, None)
@@ -288,7 +292,20 @@ def main(argv: list[str] | None = None) -> int:
                         raise ValueError("--reviewer requires NAME=PROVIDER:MODEL")
                     if name in args.remove_reviewer:
                         raise ValueError(f"Cannot set and remove reviewer {name} in one command")
-                    definitions[name] = {"provider": provider, "model": model}
+                    definitions.setdefault(name, {}).update(provider=provider, model=model)
+                for assignment in args.reviewer_timeout:
+                    target, _, value = assignment.partition("=")
+                    name, _, kind = target.partition(".")
+                    if kind not in REVIEW_TIMEOUT_KEYS or not (value == "default" or value.isdecimal()):
+                        raise ValueError("--reviewer-timeout requires NAME.plan or NAME.implementation "
+                                         "followed by =SECONDS or =default")
+                    if name not in definitions:
+                        raise ValueError(f"Unknown named reviewer {name!r}; define it with --reviewer first")
+                    key = REVIEW_TIMEOUT_KEYS[kind]
+                    if value == "default":
+                        definitions[name].pop(key, None)
+                    else:
+                        definitions[name][key] = int(value)
                 if definitions:
                     config["reviewers"] = definitions
             routes = reviewer_providers(config)
@@ -317,7 +334,7 @@ def main(argv: list[str] | None = None) -> int:
             effort_changes, effort_removals = _tier_changes("model_tier_effort", "model-tier-effort", "EFFORT",
                                                             args.model_tier_effort, args.remove_model_tier_effort)
             validate_model_tier_effort(effort_changes)
-            if (not changes and not args.reviewer and not args.remove_reviewer
+            if (not changes and not args.reviewer and not args.remove_reviewer and not args.reviewer_timeout
                     and not args.repo_alias and not args.remove_repo_alias and not model_changes
                     and not model_removals and not tier_changes and not tier_removals and not effort_changes
                     and not effort_removals and args.branch_prefix is None and args.dedicated_artifacts_branch is None

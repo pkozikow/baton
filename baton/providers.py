@@ -1100,6 +1100,7 @@ PROVIDERS: dict[str, Provider] = {
                           "verify the selected subagent supports that model before dispatch."),
 }
 REVIEW_MODEL_OPTIONS = ("plan_review_model", "implementation_review_model")
+REVIEW_TIMEOUT_KEYS = {"plan": "plan_timeout_seconds", "implementation": "implementation_timeout_seconds"}
 MODEL_OPTIONS = (*REVIEW_MODEL_OPTIONS, "worker_model")
 MODEL_TIERS = ("strong", "medium", "weak")
 
@@ -1148,8 +1149,13 @@ def reviewer_providers(config: dict[str, Any]) -> dict[str, str]:
     for name, definition in definitions.items():
         if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", name):
             raise ValueError(f"Invalid reviewer name: {name!r}")
-        if not isinstance(definition, dict) or definition.keys() != {"provider", "model"}:
+        if not isinstance(definition, dict) or not {"provider", "model"} <= definition.keys():
             raise ValueError(f"reviewers.{name} requires provider and model")
+        for key in definition.keys() - {"provider", "model"}:
+            if key not in REVIEW_TIMEOUT_KEYS.values():
+                raise ValueError(f"Unknown reviewer setting: reviewers.{name}.{key}")
+            if type(definition[key]) is not int or definition[key] <= 0:
+                raise ValueError(f"reviewers.{name}.{key} must be a positive integer")
         provider = definition["provider"]
         if not isinstance(provider, str) or provider not in PROVIDERS:
             raise ValueError(f"Unknown provider in reviewers.{name}: {provider}")
