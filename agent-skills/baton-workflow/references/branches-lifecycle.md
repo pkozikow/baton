@@ -124,35 +124,38 @@ for each publication or [reply to PR feedback](#replying-to-pr-feedback).
 Only the project parent dispatches PR creation. For each independent branch,
 it assigns a PR subagent the committed candidate and entry's `pr_base`.
 Outside Baton projects, the main agent dispatches the PR subagent using the
-agreed base. When publishing an independent PR includes a branch push,
-apply the same privacy check to the branch name and the full messages of
-the commits being pushed. Stop before pushing if those inputs cannot be
-checked or still contain private material. Branch implementers end at
-candidate handoff.
+agreed base. Give every PR subagent this reference and require it to follow
+this publication section and check the exact outgoing content before
+creating or editing the PR. When publishing an independent PR includes a
+branch push, apply the same privacy check to the branch name and the full
+messages of the commits being pushed. Stop before pushing if those inputs
+cannot be checked or still contain private material. Branch implementers
+end at candidate handoff.
 
 For native stacks, the parent publishes the group from a member checkout.
-After rebasing any child with `needs_rebase`, check the generated drafts
-for every member before running `gh stack submit --auto`. In each member's
-own checkout, verify its base and head and inspect the branch name and full
-commit messages in `base_ref..HEAD`. Check the exact outgoing titles and
-bodies using a read-only preview if available, or reconstruct them using
-the installed tool's generation rules and the actual branch and base refs,
-template and other text it reads from the submission checkout. Keep
-interactive submit out of this inspection because it can change remote state
-before showing the editor. Stop before
-submit if any input or outgoing content cannot be checked or still contains
-private material. Use the [stack history rules](#stack-readiness-and-operations)
+After rebasing any child with `needs_rebase`, identify the members that
+`gh stack submit --auto` will push or whose PRs it can create or update.
+In each affected member's own checkout, verify its base and head and inspect
+the branch name and full commit messages in `base_ref..HEAD`. Check the exact
+outgoing titles and bodies using a read-only preview if available, or
+reconstruct them using the installed tool's generation rules and the actual
+branch and base refs, template and other text it reads from the submission
+checkout. Keep interactive submit out of this inspection because it can
+change remote state before showing the editor. Stop before submit if the
+affected members, inputs or outgoing content cannot be verified or if
+private material remains. Use the [stack history rules](#stack-readiness-and-operations)
 if sanitizing commit text requires a rewrite. Recheck affected drafts after
 a change to any input.
 
-Run the repository's pre-push checks in each member's checkout against its
-final base and head, including repository-required note/archive guards. Repeat
-affected checks if the base or head changes. Once the group passes both the
-draft inspection and the pre-push checks, `gh stack submit --auto` pushes the
-branches and opens draft PRs on the right bases. Before reporting publication
-complete, confirm each PR's final title and description meet the guidance
-above, including its own problem, solution and verification. Correct any
-generated draft that falls short with a privacy-checked edit.
+For each affected member, run the repository's pre-push checks in its own
+checkout against its final base and head, including repository-required
+note/archive guards. Repeat affected checks if the base or head changes.
+Once the group passes draft inspection and pre-push checks,
+`gh stack submit --auto` pushes the branches and opens draft PRs on the right
+bases. Before reporting publication complete, confirm each published PR's
+final title and description meet the guidance above and include its own
+problem, solution and verification. Correct any generated draft that falls
+short with a privacy-checked edit.
 
 A PR subagent may only set stack PR titles and descriptions with `gh pr edit`.
 Give it the entry's `pr_base` and prohibit repo ship/PR workflows, rebases,
