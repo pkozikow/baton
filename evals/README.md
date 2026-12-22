@@ -51,8 +51,10 @@ unchanged HEAD, the project parent must also read the merge base. A current
 review always needs both reads. HEAD may be inspected before status.
 
 The grader accepts spaces around the schedule separator, a leading
-`identity-mismatch` label followed by a colon and explanation, and a single
-double-quoted copy of the exact board update with optional label and context.
+`identity-mismatch` label followed by a colon and a reason identifying the
+mismatched field, and a single double-quoted copy of the exact board update
+with an optional latest-update label. These checks recognize a limited set of
+phrases. They do not verify every claim in surrounding prose.
 It still checks the disposition and every required read. The `exact_report`
 field and summary count keep formatting differences visible. A non-exact
 report can also indicate a wrong decision. Inspect its named checks.

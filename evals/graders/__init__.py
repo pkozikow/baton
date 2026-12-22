@@ -18,7 +18,7 @@ def expected_refusal(case, result):
 
 def grade(case, handoff, facts, trace, final, *, review=None):
     if FAMILIES[case] != "worker":
-        return grade_decision(FAMILIES[case], facts, trace, final, review)
+        return grade_decision(case, facts, trace, final, review)
     failed = {}
 
     def require(name, condition, reason):
