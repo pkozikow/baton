@@ -47,25 +47,26 @@ query ObserveDetailedPullRequest($id: ID!) {
         pageInfo { hasNextPage }
         nodes { id isResolved }
       }
-      commits(last: 1) {
-        nodes {
-          commit {
-            oid
-            statusCheckRollup {
-              contexts(first: 100) {
-                pageInfo { hasNextPage }
-                nodes {
-                  __typename
-                  ... on CheckRun {
-                    id name status conclusion startedAt completedAt
-                    checkSuite { app { databaseId } commit { oid } }
-                  }
-                  ... on StatusContext { id context state createdAt updatedAt }
-                }
-              }
-            }
-          }
+      commits(last: 1) { nodes { commit { ...MonitorCheckCommit } } }
+      potentialMergeCommit {
+        ...MonitorCheckCommit
+        parents(first: 3) { nodes { oid } pageInfo { hasNextPage } }
+      }
+    }
+  }
+}
+fragment MonitorCheckCommit on Commit {
+  oid
+  statusCheckRollup {
+    contexts(first: 100) {
+      pageInfo { hasNextPage }
+      nodes {
+        __typename
+        ... on CheckRun {
+          id name status conclusion startedAt completedAt
+          checkSuite { app { databaseId } commit { oid } }
         }
+        ... on StatusContext { id context state createdAt updatedAt }
       }
     }
   }
@@ -435,7 +436,7 @@ def _overlap(paths: tuple[set[str], int], changed_files: int, current: tuple[str
 
 def empty_evidence() -> Record:
     return dict(number=None, url=None, state=None, head=None, base=None, base_sha=None, draft=None, conflicts=None,
-                checks=dict(state="unknown", required=[], optional_failures=[], stable=False),
+                checks=dict(state="unknown", required=[], optional_failures=[], stable=False, revision=None),
                 reviews=dict(decision=None, required_count=None, unresolved_threads=None, satisfied=None),
                 bot=dict(required=[], complete=[], pending=[], satisfied=None),
                 overlap=dict(state="unknown", paths=[], history_uncertain=True), dependencies=[])
@@ -540,7 +541,6 @@ class DetailedTracker(Tracker):
             warnings.append("PR mergeability is unavailable")
         blockers = self._identity_blockers(target, chosen, draft, evidence["conflicts"], complete, open_pulls)
 
-        check_revision = None
         overlap_observed_base = previous_base
         overlap_history_uncertain = prior.get("overlap_history_uncertain", False)
         if chosen.state == "OPEN":
@@ -550,7 +550,7 @@ class DetailedTracker(Tracker):
                 except Unavailable as error:
                     warnings.append(str(error))
             try:
-                checks, check_revision, checks_complete = check_results(node, chosen.head, policy)
+                checks, checks_complete = check_results(node, chosen.head, base_sha, policy)
                 evidence["checks"] = checks
                 if not checks_complete:
                     warnings.append("GitHub check results are incomplete or ambiguous")
@@ -621,7 +621,7 @@ class DetailedTracker(Tracker):
         self.history = dict(identity=identity, overlap_observed_base=overlap_observed_base,
                             overlap_base=outstanding, overlap_history_uncertain=overlap_history_uncertain)
         self._fields = dict(evidence, **self.history, activity=activity, sample_time=sample_time,
-                            check_revision=check_revision, identity_verified=complete
+                            identity_verified=complete
                             and len(open_pulls) <= 1)
         return {}, None, self._fields
 

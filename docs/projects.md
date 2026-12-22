@@ -119,11 +119,14 @@ sampled twice in the time available.
   comments, thread resolution, bot feedback, retargeting or closure.
 - `green` needs two complete passing sweeps with samples at least a minute
   apart on identical PR heads, base commits and effective policy. Checks must
-  match every configured required context and App binding. Wait starts with
-  zero trusted samples.
+  match every configured required context and App binding. When GitHub has
+  reported checks on a verified test merge commit, Baton evaluates those checks.
+  It uses head checks when the test merge commit has no reported status. Wait
+  starts with zero trusted samples.
 - `ready` also needs open non-draft PRs, expected bases, matching local tips,
   verified mergeability, satisfied reviews and [configured review bots](configuration.md#review-bots),
-  resolved threads, and verified clearance of predecessor and file-overlap checks.
+  resolved threads, verified clearance of predecessor and file-overlap checks,
+  and complete feedback coverage across issue and inline comments.
 
 Check access and coverage on each row. The authenticated GitHub reads for
 classic protection need Administration read access for fine-grained credentials.
@@ -139,7 +142,10 @@ A GitHub rate-limit response pauses remote polling for five minutes.
 JSON mode emits one versioned object with `reason`, `warnings`, `partial`,
 `cursor`, `changes` and `rows`. Each row includes its UUID, repository,
 member and branch, PR identity, observed commits, nested gate evidence,
-blockers and observation age. Rows with `coverage` of `deferred` were outside
+blockers and observation age. `checks.revision` is an opaque comparison digest
+for verified CI evidence. It changes when the evaluated commit, policy, or
+observed required runs change and is null when verification is unavailable.
+Rows with `coverage` of `deferred` were outside
 this round's batch. A missing cursor with a coverage warning means the result
 cannot resume within the 64 KiB or 100-target limits. Cursors keep bounded
 comparison and polling hints, and resume requires the same project and

@@ -1,10 +1,10 @@
-"""Evaluate verified head checks against explicit effective GitHub policy."""
+"""Evaluate verified PR checks against explicit effective GitHub policy."""
 
 from dataclasses import dataclass
 from typing import Any
 
 from .pr_monitor import (_check_outcome, _more, _nodes, _object, _text,
-                         fingerprint, Unavailable)
+                         fingerprint, SHA, Unavailable)
 
 PASSING = {"SUCCESS", "NEUTRAL", "SKIPPED"}
 PENDING = {"EXPECTED", "PENDING"}
@@ -103,20 +103,36 @@ def effective_policy(classic: dict[str, Any], rules: list[Any]) -> Policy:
                   fingerprint([classic, sorted(fingerprint(rule) for rule in rules)]))
 
 
-def check_results(node: dict[str, Any], head: str, policy: Policy | None
-                  ) -> tuple[dict[str, Any], str | None, bool]:
+def _contexts(commit: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
+    rollup = commit["statusCheckRollup"]
+    if rollup is None:
+        return [], True
+    contexts = _object(_object(rollup).get("contexts"))
+    return _nodes(contexts, CHECK_LIMIT), not _more(contexts)
+
+
+def check_results(node: dict[str, Any], head: str, base: str | None, policy: Policy | None
+                  ) -> tuple[dict[str, Any], bool]:
     commits = _nodes(node.get("commits"), 1)
     if not commits or _object(commits[0].get("commit")).get("oid") != head:
         raise Unavailable("PR head checks could not be verified")
-    commit = commits[0]["commit"]
-    rollup = commit["statusCheckRollup"]
-    if rollup is None:
-        observations = []
-        complete = True
-    else:
-        contexts = _object(_object(rollup).get("contexts"))
-        observations = _nodes(contexts, CHECK_LIMIT)
-        complete = not _more(contexts)
+    commit_oid = head
+    alternate = None
+    merge = node["potentialMergeCommit"]
+    if merge is not None:
+        merge = _object(merge)
+        merge_oid = _text(merge.get("oid"))
+        if not SHA.fullmatch(merge_oid) or merge_oid in (base, head):
+            raise Unavailable("PR test merge commit identity is unavailable")
+        observations, complete = _contexts(merge)
+        # GitHub considers the head when the test merge commit has no reported status.
+        if observations or not complete:
+            parents = _object(merge.get("parents"))
+            if base is None or _more(parents) or [parent.get("oid") for parent in _nodes(parents, 3)] != [base, head]:
+                raise Unavailable("PR test merge commit does not match the current base and head")
+            commit_oid = merge_oid
+            alternate = observations, complete
+    observations, complete = alternate or _contexts(commits[0]["commit"])
     runs = []
     for item in observations:
         identity = _text(item.get("id"))
@@ -124,8 +140,8 @@ def check_results(node: dict[str, Any], head: str, policy: Policy | None
         if item["__typename"] == "CheckRun":
             context = _text(item.get("name"))
             suite = _object(item.get("checkSuite"))
-            if _object(suite.get("commit")).get("oid") != head:
-                raise Unavailable("GitHub check run commit does not match the PR head")
+            if _object(suite.get("commit")).get("oid") != commit_oid:
+                raise Unavailable("GitHub check run does not match the verified commit")
             app = suite["app"]
             app_id = None if app is None else _app(_object(app)["databaseId"])
             timing = (item.get("startedAt"), item.get("completedAt"))
@@ -169,8 +185,8 @@ def check_results(node: dict[str, Any], head: str, policy: Policy | None
     optional_failures = [dict(context=name, app_id=app_id, outcome=outcome)
                          for name, app_id, outcome, identity, _ in runs
                          if policy is not None and identity not in possibly_required and outcome not in PASSING | PENDING]
-    revision = (fingerprint([policy.revision, sorted((run for run in runs if run[3] in used), key=lambda run: run[3])])
-                if policy else None)
-    return dict(state=state, required=required, optional_failures=optional_failures, stable=False), (
-        revision if state in {"passed", "not_required"} else None
-    ), complete and not ambiguous
+    revision = (fingerprint([commit_oid, policy.revision,
+                             sorted((run for run in runs if run[3] in used), key=lambda run: run[3])])
+                if policy and state != "unknown" else None)
+    return dict(state=state, required=required, optional_failures=optional_failures, stable=False,
+                revision=revision), complete and not ambiguous

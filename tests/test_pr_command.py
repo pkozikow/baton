@@ -43,7 +43,8 @@ def _page(nodes=(), *, more=False):
 def _detail(pr, checks=(), reviews=(), threads=(), comments=(), **kwargs):
     result = pulls.detail(pr, checks=checks)
     result.update(isDraft=False, changedFiles=1, reviews=_page(reviews), comments=_page(comments),
-                  reviewThreads=_page(threads), **kwargs)
+                  reviewThreads=_page(threads), potentialMergeCommit=None)
+    result.update(kwargs)
     return result
 
 
@@ -55,35 +56,68 @@ class PolicyTest(unittest.TestCase):
         wrong = _run_check(head, app=APP + 1, run_id="wrong")
         right = _run_check(head)
         test = _run_check(head, name="test", run_id="test")
-        check, revision, _ = check_results(_detail(pr, [wrong, test]), head, policy)
+        check, _ = check_results(_detail(pr, [wrong, test]), head, BASE, policy)
         self.assertEqual(check["state"], "pending")
-        self.assertIsNone(revision)
-        result, revision, complete = check_results(_detail(pr, [wrong, right, test]), head, policy)
+        self.assertIsNotNone(check["revision"])
+        result, complete = check_results(_detail(pr, [wrong, right, test]), head, BASE, policy)
         self.assertTrue(complete)
         self.assertEqual(result["state"], "passed")
-        self.assertIsNotNone(revision)
-        _, rerun, _ = check_results(_detail(pr, [_run_check(head, run_id="rerun"), test]), head, policy)
-        self.assertNotEqual(rerun, revision)
+        self.assertIsNotNone(result["revision"])
+        rerun, _ = check_results(_detail(pr, [_run_check(head, run_id="rerun"), test]), head, BASE, policy)
+        self.assertNotEqual(rerun["revision"], result["revision"])
 
     def test_explicit_empty_ambiguous_truncated_and_unverified_head(self):
         pr = pulls.pull()
         head = pr["headRefOid"]
         optional = _run_check(head, "FAILURE")
-        result, _, _ = check_results(_detail(pr, [optional]), head, effective_policy({}, []))
+        result, _ = check_results(_detail(pr, [optional]), head, BASE, effective_policy({}, []))
         self.assertEqual(result["state"], "not_required")
         self.assertEqual(result["optional_failures"][0]["outcome"], "FAILURE")
         policy = effective_policy({}, [RULE])
         other = _run_check(head, run_id="interesting")
-        result, _, complete = check_results(_detail(pr, [optional, other]), head, policy)
+        result, complete = check_results(_detail(pr, [optional, other]), head, BASE, policy)
         self.assertEqual(result["state"], "unknown")
         self.assertFalse(complete)
-        truncated = pulls.detail(pr, checks=[other], more=True)
-        self.assertEqual(check_results(truncated, head, policy)[0]["state"], "unknown")
-        self.assertEqual(check_results(truncated, head, None)[0]["state"], "unknown")
+        truncated = pulls.detail(pr, checks=[other], more=True, potentialMergeCommit=None)
+        self.assertEqual(check_results(truncated, head, BASE, policy)[0]["state"], "unknown")
+        self.assertEqual(check_results(truncated, head, BASE, None)[0]["state"], "unknown")
         with self.assertRaises(Unavailable):
-            check_results(pulls.detail(pr, sha=pulls.NEW_HEAD), head, policy)
+            check_results(pulls.detail(pr, sha=pulls.NEW_HEAD), head, BASE, policy)
         with self.assertRaises(Unavailable):
             effective_policy({"required_status_checks": {"contexts": ["build"]}}, [])
+
+    def test_test_merge_checks_take_precedence_and_require_current_parents(self):
+        pr = pulls.pull()
+        head = pr["headRefOid"]
+        merge = "4" * 40
+        policy = effective_policy({}, [RULE])
+        parents = _page([{"oid": BASE}, {"oid": head}])
+        node = _detail(pr, [_run_check(head)], potentialMergeCommit={
+            "oid": merge, "parents": parents, "statusCheckRollup": None,
+        })
+        head_checks, _ = check_results(node, head, BASE, policy)
+        self.assertEqual(head_checks["state"], "passed")
+
+        alternate = node["potentialMergeCommit"]
+        alternate["statusCheckRollup"] = {"contexts": _page([_run_check(merge, "FAILURE")])}
+        failed, _ = check_results(node, head, BASE, policy)
+        self.assertEqual(failed["state"], "failed")
+        self.assertNotEqual(failed["revision"], head_checks["revision"])
+
+        alternate["statusCheckRollup"]["contexts"] = _page([_run_check(merge)])
+        passing, _ = check_results(node, head, BASE, policy)
+        self.assertEqual(passing["state"], "passed")
+        self.assertNotEqual(passing["revision"], head_checks["revision"])
+
+        alternate["statusCheckRollup"]["contexts"] = _page(more=True)
+        incomplete, complete = check_results(node, head, BASE, policy)
+        self.assertEqual(incomplete["state"], "unknown")
+        self.assertIsNone(incomplete["revision"])
+        self.assertFalse(complete)
+
+        alternate["parents"] = _page([{"oid": "5" * 40}, {"oid": head}])
+        with self.assertRaisesRegex(Unavailable, "current base and head"):
+            check_results(node, head, BASE, policy)
 
     def test_bot_reviews_bind_to_verified_head_and_not_dismissed(self):
         pr = pulls.pull()
@@ -750,3 +784,58 @@ raise SystemExit(0 if status == 200 else 1)
         dependency = dict(state="MERGED", branch="predecessor", head=merge, local_tip=merge, merge_commit=merge)
         downstream = dict(head=merge, base="main", base_sha=base)
         self.assertFalse(_dependency_stale(dependency, downstream, checkout, time.monotonic() + 2))
+
+    def test_wait_cannot_report_ready_with_incomplete_feedback(self):
+        for source in ("issue_comments", "inline"):
+            with self.subTest(source=source):
+                self._fixture(check="SUCCESS")
+                fixture = self.root / "remote"
+                data = json.loads(fixture.read_text())
+                remote, = data.values()
+                node, = remote["nodes"].values()
+                if source == "issue_comments":
+                    node["comments"]["pageInfo"]["hasPreviousPage"] = True
+                else:
+                    remote["inline"] = {"message": "Resource not accessible"}
+                fixture.write_text(json.dumps(data))
+                result = self.run_command([sys.executable, "-c",
+                    "import sys; from baton import pr_command; pr_command.INTERVAL=.06; "
+                    "raise SystemExit(pr_command.main(sys.argv[1:]))",
+                    "wait", "--selector", "p3", "--until", "ready", "--timeout", "2.2", "--json"],
+                    projects.SCRIPT.parents[1], ok=False)
+                output = json.loads(result.stdout)
+                self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+                row = output["rows"][0]
+                self.assertEqual(row["checks"]["state"], "passed")
+                self.assertEqual(row["coverage"], "partial")
+                self.assertIn("coverage_incomplete", row["blockers"])
+
+    def test_green_wait_checks_the_test_merge_and_status_exposes_its_revision(self):
+        self._fixture(check="SUCCESS")
+        baseline = self._json_cli("status", "--selector", "p3")
+        self.assertRegex(baseline["rows"][0]["checks"]["revision"], r"^[0-9a-f]{64}$")
+        fixture = self.root / "remote"
+        data = json.loads(fixture.read_text())
+        remote, = data.values()
+        node, = remote["nodes"].values()
+        merge = "4" * 40
+        node["potentialMergeCommit"] = {
+            "oid": merge,
+            "parents": _page([{"oid": node["baseRefOid"]}, {"oid": node["headRefOid"]}]),
+            "statusCheckRollup": {"contexts": _page([_run_check(merge, "FAILURE")])},
+        }
+        fixture.write_text(json.dumps(data))
+        blocked = self._json_cli("wait", "--selector", "p3", "--until", "green", "--timeout", "3", code=3)
+        self.assertEqual(blocked["rows"][0]["checks"]["state"], "failed")
+
+        reports = node["potentialMergeCommit"]["statusCheckRollup"]["contexts"]
+        reports["nodes"] = [_run_check(merge, run_id="merge-rerun")]
+        fixture.write_text(json.dumps(data))
+        fixed = self._json_cli("status", "--selector", "p3")
+        self.assertEqual(fixed["rows"][0]["checks"]["state"], "passed")
+        self.assertNotEqual(fixed["rows"][0]["checks"]["revision"], baseline["rows"][0]["checks"]["revision"])
+        reports["nodes"] = [_run_check(merge, run_id="same-commit-rerun")]
+        fixture.write_text(json.dumps(data))
+        rerun = self._json_cli("status", "--selector", "p3")
+        self.assertEqual(rerun["rows"][0]["head"], fixed["rows"][0]["head"])
+        self.assertNotEqual(rerun["rows"][0]["checks"]["revision"], fixed["rows"][0]["checks"]["revision"])

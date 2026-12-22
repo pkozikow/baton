@@ -130,7 +130,9 @@ def _envelope(reason: str, warnings: list[str] | None = None, *, partial: bool =
 def _blockers(detail: Record) -> list[str]:
     blockers = detail.get("blockers", ["stale_observation"])
     if detail.get("dependency_recheck_stale") and "dependency_stale" not in blockers:
-        return [*blockers, "dependency_stale"]
+        blockers = [*blockers, "dependency_stale"]
+    if detail.get("coverage") == "partial":
+        blockers = [*blockers, "coverage_incomplete"]
     return blockers
 
 
@@ -153,7 +155,7 @@ def _observation_values(row: Record) -> Record:
     result.setdefault("state", None)
     if row["checks"]["state"] != "unknown":
         result["checks"] = row["checks"]["state"]
-        result["required_checks"] = fingerprint([row["checks"]["required"], row.get("check_revision")])
+        result["required_checks"] = fingerprint([row["checks"]["required"], row["checks"]["revision"]])
         result["optional_failures"] = fingerprint(sorted(
             fingerprint(check) for check in row["checks"]["optional_failures"]))
     if "review" in row["activity"]:
@@ -296,9 +298,12 @@ class Observation:
             self.rows[key] = dict(row, coverage="partial" if row.get("warning") else "complete",
                                   dependency_recheck_stale=last_dependency_state)
             self._remember(key, row)
-            if (not cooling_down and row.get("check_revision") and row.get("identity_verified")
-                    and row.get("state") == "OPEN" and not row.get("deferred")):
-                revision = fingerprint([row["identity"], row["head"], row["base"], row["base_sha"], row["check_revision"]])
+            checks = row["checks"]
+            ready_coverage = not row.get("warning") and not self.monitor.registry_warnings
+            if (not cooling_down and checks["revision"] and checks["state"] in ("passed", "not_required")
+                    and row.get("identity_verified") and row.get("state") == "OPEN" and not row.get("deferred")
+                    and (self.args.until != "ready" or ready_coverage)):
+                revision = fingerprint([row["identity"], row["head"], row["base"], row["base_sha"], checks["revision"]])
                 self.passing[key] = PassingSample(row["sample_time"], revision)
         self.visited += len(batch)
         self.offset = (self.offset + len(batch)) % len(self.keys)
