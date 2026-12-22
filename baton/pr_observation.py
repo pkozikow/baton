@@ -291,7 +291,7 @@ def _predecessor(target: Record, pull: Pull, base_sha: str | None, deadline: flo
     contained = (local_git(Path(entry["path"]), deadline, "merge-base", "--is-ancestor",
                            required_base, pull.head)[0] if required_base else -1)
     stale = (choice.head != tip or choice.state == "CLOSED" or bases[entry["branch"]]["needs_rebase"]
-             or (choice.state == "OPEN" and (pull.base != branch or base_sha != choice.head))
+             or (choice.state == "OPEN" and (choice.base != base or pull.base != branch or base_sha != choice.head))
              or (choice.state == "MERGED" and pull.base == branch))
     ancestry = {0: False, 1: True}.get(contained)
     return dict(branch=branch, member=member_name(prior), id=choice.id, state=choice.state, head=choice.head,
@@ -435,6 +435,8 @@ class DetailedTracker(Tracker):
         if base_sha is not None and _base_oid(node) != base_sha:
             raise Unavailable("PR base changed during lookup")
 
+        if chosen.state != "OPEN" and SHA.fullmatch(str(node.get("baseRefOid", ""))):
+            base_sha = node["baseRefOid"]
         evidence["base_sha"] = base_sha
         draft = _bool(node, "isDraft", True)
         evidence["draft"] = draft

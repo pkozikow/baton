@@ -188,6 +188,7 @@ def build_parser() -> argparse.ArgumentParser:
     pause.add_argument("--selector", help=selector_help)
     pause.add_argument("--confirm-stopped", action="store_true",
                        help="Confirm the owner and workers have exited when Baton cannot verify it")
+    commands.add_parser("pr", help="Inspect or wait for pull requests in one project")
     rename = commands.add_parser("rename")
     rename.add_argument("name")
     resume = commands.add_parser("resume", help="Assign a paused project to a free slot")
@@ -271,7 +272,6 @@ def build_parser() -> argparse.ArgumentParser:
             query.add_argument("--blocked", action="store_true")
             query.add_argument("--held", action="store_true",
                                help="Tasks held after a failed settlement until the parent assigns or cancels them")
-    commands.add_parser("pr", help="Inspect or wait for pull requests in one project")
     commands.add_parser("watch", help="Monitor active project pull requests for changes")
     commands.add_parser("web", help="Serve a local, read-only web UI over project status and saved artifacts")
     for command in (status, rename, abandon, cleanup):
