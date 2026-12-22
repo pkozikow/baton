@@ -18,7 +18,7 @@ COOLDOWN = 300
 DIGEST = re.compile(r"[0-9a-f]{64}")
 EVENT_FIELDS = {
     "state", "head", "base_sha", "number", "draft", "checks", "review_decision", "bot", "conflict",
-    "overlap", "dependencies", "optional_failures",
+    "overlap", "dependencies", "optional_failures", "required_checks",
 }
 ACTIVITY = {"review", "issue_comment", "inline_comment", "thread_resolution"}
 Record = dict[str, Any]
@@ -65,7 +65,7 @@ def _prior(row: Any, now: float) -> bool:
             continue
         if field in ("head", "base_sha") and _pattern(value, SHA):
             continue
-        if field in ("dependencies", "bot", "optional_failures") and _pattern(value, DIGEST):
+        if field in ("dependencies", "bot", "optional_failures", "required_checks") and _pattern(value, DIGEST):
             continue
         if field in ("draft", "conflict") and type(value) is bool:
             continue

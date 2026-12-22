@@ -140,6 +140,7 @@ def _observation_values(row: Record) -> Record:
     result.setdefault("state", None)
     if row["checks"]["state"] != "unknown":
         result["checks"] = row["checks"]["state"]
+        result["required_checks"] = fingerprint([row["checks"]["required"], row.get("check_revision")])
         result["optional_failures"] = fingerprint(sorted(
             fingerprint(check) for check in row["checks"]["optional_failures"]))
     if "review" in row["activity"]:
@@ -201,6 +202,8 @@ class Observation:
         if prior is not None and not same_pr:
             self._event(key, "state", prior["values"].get("state"), values.get("state"))
         for name, value in values.items():
+            if name == "required_checks" and old_values.get("checks") != values.get("checks"):
+                continue
             if name in old_values and old_values[name] != value:
                 self._event(key, name, old_values[name], value)
         activity = dict(prior["activity"]) if same_pr else {}

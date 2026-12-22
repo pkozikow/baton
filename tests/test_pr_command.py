@@ -418,3 +418,21 @@ raise SystemExit(1 if match == "protect" else 0)
                                    projects.SCRIPT.parents[1], ok=False)
         self.assertEqual(resumed.returncode, 3, resumed.stdout + resumed.stderr)
         self.assertEqual(json.loads(resumed.stdout)["changes"], [])
+
+    def test_any_change_observes_a_job_transition_while_checks_remain_pending(self):
+        self._fixture()
+        fixture = self.root / "remote"
+        data = json.loads(fixture.read_text())
+        remote = data[str((self.repos / "alpha").resolve())]
+        required = remote["rules"][0]["parameters"]["required_status_checks"]
+        required.append({"context": "lint", "integration_id": APP})
+        fixture.write_text(json.dumps(data))
+        baseline = self._json_cli("status", "--selector", "p3")
+
+        node, = remote["nodes"].values()
+        commit = node["commits"]["nodes"][0]["commit"]
+        commit["statusCheckRollup"]["contexts"]["nodes"] = [_run_check(commit["oid"])]
+        fixture.write_text(json.dumps(data))
+        result = self._json_cli("wait", "--selector", "p3", "--since", baseline["cursor"], "--timeout", "2")
+        self.assertEqual(result["rows"][0]["checks"]["state"], "pending")
+        self.assertEqual([event["kind"] for event in result["changes"]], ["required_checks"])
