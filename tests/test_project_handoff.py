@@ -258,12 +258,13 @@ class ProjectHandoffTest(unittest.TestCase):
         for handoff in (output, refreshed):
             for rule in ("full worker/task protocol, never review-only", "Ask the parent for any missing role or scope",
                          "Ask through the board", "never re-ask", "Settle once.", "Refresh on a stale version",
-                         "If refresh is refused, do not settle. Never take the settlement version from a task read.",
+                         "If refresh is refused, do not settle.",
+                         "Never use a version from Read tasks or Read one task to settle.",
                          "post the outcome as an ordinary board entry"):
                 self.assertIn(rule, handoff)
         self.assertIn("Before settling, run Recover task history.", refreshed)
         self.assertIn("Use Resume after an ask timeout with each relevant question ID from history "
-                      "to retrieve its reply. Wait by ID for pending blocking replies.", refreshed)
+                      "to retrieve replies and wait for pending blocking replies.", refreshed)
         self.assertIn("Then use the settlement command from this handoff.", refreshed)
         self.assertNotIn("Claim first", refreshed)
         self.assertNotIn("CLAIMED_VERSION", refreshed)

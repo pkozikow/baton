@@ -280,7 +280,7 @@ class StatusMixin(ManagerCore):
             # Answers are not task-linked, so the history shows question IDs but not whether they were answered.
             guidance = ("Before settling, run Recover task history. "
                         "Use Resume after an ask timeout with each relevant question ID from history "
-                        "to retrieve its reply. Wait by ID for pending blocking replies. "
+                        "to retrieve replies and wait for pending blocking replies. "
                         "Then use the settlement command from this handoff.")
         else:
             header = f"\nClaim first: {claim}\n"
@@ -293,7 +293,7 @@ class StatusMixin(ManagerCore):
                 f"{guidance}\n"
                 "Ask through the board. Resume by question ID after timeout, never re-ask. "
                 "Settle once. Refresh on a stale version or after context loss by running Refresh instructions. "
-                "If refresh is refused, do not settle. Never take the settlement version from a task read. "
+                "If refresh is refused, do not settle. Never use a version from Read tasks or Read one task to settle. "
                 "Never re-claim a settled task. "
                 "If reassignment or completion prevents settlement, post the outcome as an ordinary board entry.\n"), claimed
 
