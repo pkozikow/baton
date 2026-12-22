@@ -58,11 +58,11 @@ Use `any-change` while gates need attention. In a quiet period, reassess the
 latest rows at one-minute activity timeout checkpoints, preserving the cursor
 and avoiding faster repolls. When the full selection has no known actionable
 blockers and only confirmation of freshness or stability remains, make an
-uninterrupted `ready` wait if the remaining time allows two complete sweeps and
-a final feedback check. Each round
-visits up to three targets at the one-minute cadence, and each readiness
-invocation starts with zero trusted samples. After interruption
-recheck the remaining time needed for both sweeps. A status snapshot, an
+uninterrupted `ready` wait if time allows two complete sweeps. Reserve part
+of the remaining budget for a final feedback check. Each round visits up to
+three targets at the one-minute cadence, and each readiness invocation starts
+with zero trusted samples. After a planned cancellation, recheck the time
+needed for both sweeps. A status snapshot, an
 activity match or a saved cursor cannot establish stable readiness.
 
 Keep one joinable PR waiter and a separate blackboard cursor. Resume from
@@ -89,7 +89,7 @@ PR, stop for human disposition and preserve unpublished work.
 - On `status` or `matched`, inspect changed and pending rows and carry the
   latest cursor forward. Before concluding on a `ready` match, make a bounded
   check of current feedback on each verified PR and confirm its observed head
-  and base. Comments may have been edited since the last event. Record which
+  and base SHAs. Comments may have been edited since the last event. Record which
   material findings were addressed, ruled out or handed off to an owner
   with a next action. Material work left open remains a blocker. Revalidate
   after a fix. If current feedback coverage is incomplete, report readiness
@@ -120,13 +120,13 @@ Within authorized implementation scope, use existing branch tasks, worker
 handoffs and settlement to address verified findings. Before starting a fix,
 review or validation, check whether it fits in the remaining time. Hand off
 work that does not fit, and account for every process launched during the
-window. Coordinate stack rebases
-in dependency order after affected workers and reviews have returned. Follow
+window. Coordinate stack rebases in dependency order after affected workers
+and reviews have returned. Follow
 [stack operations](../baton-workflow/references/branches-lifecycle.md#stack-readiness-and-operations)
 and member retirement. Rerun the affected tests, material review and independent
 execution validation. When artifact publication is outside scope, keep any
-authorized artifact commits local and leave review runs unsaved. Check authorization for the full
-remote operation before entering [publishing PRs](../baton-workflow/references/branches-lifecycle.md#publishing-prs).
+authorized artifact commits local and leave review runs unsaved. Check
+authorization for the full remote operation before entering [publishing PRs](../baton-workflow/references/branches-lifecycle.md#publishing-prs).
 A stack submit can publish multiple members. If publication is outside scope,
 hand off the validated commits. Obtain explicit authorization before pushing,
 submitting a stack, rerunning remote CI, posting comments or replies, resolving
@@ -138,5 +138,6 @@ PRs against fresh evidence after each change.
 Stop on user request, an exhausted budget, a required human decision or a
 verified ready match for the entire scope. Report each PR's link and observed
 head, state, evidence, next action and responsible party. Include gaps, known
-rate-limit cooldown, drafts awaiting promotion and approval blockers. Preserve pending rows and hand
-back the latest resumable cursor in the private owner conversation.
+rate-limit cooldown, drafts awaiting promotion and approval blockers. Preserve
+pending rows and hand back the latest resumable cursor in the private owner
+conversation.
