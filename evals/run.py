@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 from contextlib import contextmanager, suppress
+from functools import cache
 import hashlib
 import json
 import os
@@ -126,6 +127,7 @@ def sample(case, decide, checkout=ROOT, workflow=ROOT):
 
 
 def revisions(checkout, workflow):
+    @cache
     def revision(path):
         def git(*args):
             return subprocess.check_output(["git", "-c", "core.fsmonitor=false", "-C", str(path), *args],
@@ -210,7 +212,8 @@ def samples(cases, meta, decide, checkout, workflow):
         for number in range(1, meta["samples"] + 1):
             row = {**meta, "sample": number, **sample(case, decide, checkout, workflow)}
             yield row
-            if row["stop"] in ("provider_http_400", "provider_http_401", "provider_http_403", "provider_http_404"):
+            if row["stop"] in ("provider_http_400", "provider_http_401", "provider_http_403", "provider_http_404",
+                               "provider_http_429"):
                 return
 
 

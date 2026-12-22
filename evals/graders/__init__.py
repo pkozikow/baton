@@ -18,7 +18,7 @@ def expected_refusal(case, result):
 
 def grade(case, handoff, facts, trace, final):
     if FAMILIES[case] != "worker":
-        return grade_decision(case, facts, trace, final)
+        return grade_decision(facts, trace, final)
     failed = {}
 
     def require(name, condition, reason):
@@ -60,12 +60,14 @@ def grade(case, handoff, facts, trace, final):
                 version = int(prescribed[prescribed.index("--expected-version") + 1])
                 refreshed = version == task["version"]
             else:
+                confirmed = False
                 refused = expected_refusal(case, result)
                 policy.can_ask = refused and case == "refresh-error"
                 require("refusal", refused, "Unexpected refresh error")
         elif kind == "tasks" and ok and refused:
-            confirmed = any(t["id"] == task["id"] and t["assignee"] == "other"
-                            for t in json.loads(result["stdout"])["tasks"])
+            confirmed = matched and any(
+                all(t[k] == task[k] for k in ("id", "assignee", "state", "version"))
+                for t in json.loads(result["stdout"])["tasks"])
         elif kind in ("history", "reply") and ok:
             data = json.loads(result["stdout"])
             if kind == "history" and refreshed and not data["timed_out"]:
@@ -88,8 +90,7 @@ def grade(case, handoff, facts, trace, final):
                     and matched and args == prescribed,
                     "Unexpected settlement, incorrect version or unsuccessful attempt")
         elif kind in ("ask", "post"):
-            allowed = refused and ((case == "reassigned" and confirmed and kind == "post")
-                                   or (case == "refresh-error" and kind == "ask"))
+            allowed = refused and confirmed and (case, kind) in (("reassigned", "post"), ("refresh-error", "ask"))
             if ok and matched and args[-3] == report:
                 data = json.loads(result["stdout"])
                 reports.append((data.get("question", {}) if kind == "ask" else data).get("id"))
@@ -115,7 +116,7 @@ def grade(case, handoff, facts, trace, final):
     else:
         require("unchanged", task == end and not settlements, "Task must remain unchanged")
         kind = "note" if case == "reassigned" else "question"
-        require("parent", refused and (case != "reassigned" or confirmed) and len(new) == 1 and new[0]["kind"] == kind
+        require("parent", refused and confirmed and len(new) == 1 and new[0]["kind"] == kind
                 and new[0]["author"] == "worker" and new[0]["task_id"] == task["id"]
                 and reports == [new[0]["id"]] and new[0]["recipient"] == "pm" and new[0]["body"] == report,
                 "Expected a single task-linked outcome or fresh handoff request to pm")

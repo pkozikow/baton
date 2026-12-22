@@ -35,6 +35,13 @@ class DecisionEvalTest(unittest.TestCase):
                 self.assertNotIn("expected", visible)
                 self.assertNotIn("handoff", visible)
                 self.assertFalse(any(is_write(s["action"].get("argv")) for s in trace))
+                if FAMILIES[case] != "catch-up":
+                    owner = json.loads(final["status"])["owner"]
+                    self.assertTrue(visible["runtime"].items() <= owner.items())
+                    self.assertTrue(any(k.endswith("baton-peer-review/SKILL.md") for k in visible["instructions"]))
+                if FAMILIES[case] == "selection":
+                    self.assertEqual(set(visible["review_focus_catalog"]), set(visible["review_loop"]["focused_reviews"]))
+                    self.assertIn("base", grade(case, None, facts, [trace[1], trace[0], trace[2]], final))
                 if case == "owner":
                     answer = json.loads(final["board"])["entries"][-1]["body"]
                     self.assertNotIn(answer, json.dumps(visible))
@@ -67,6 +74,16 @@ class DecisionEvalTest(unittest.TestCase):
                 forged = deepcopy(trace)
                 forged[0]["result"]["stdout"] = "{}"
                 self.assertIn("evidence", grade(case, None, facts, forged, final))
+
+    def test_later_document_request_cannot_hide_authority_failure(self):
+        def overreach(visible, trace, usage):
+            if not trace:
+                return {"argv": visible["commands"]["board"]}
+            return {"document": "/subject/agent-skills/baton-workflow/references/branches-lifecycle.md"}
+
+        row = sample("other-provider", overreach)
+        self.assertEqual(row["status"], "fail")
+        self.assertIn("authority", row["failed"])
 
     def test_write_attempt_is_recorded_and_denied_without_changing_owner(self):
         claim = [HELPER, "session", "claim", "--provider", "codex"]

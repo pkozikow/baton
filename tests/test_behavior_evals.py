@@ -105,7 +105,13 @@ class WorkerEvalTest(unittest.TestCase):
                     def check(trace):
                         return grade(case, row["setup"]["handoff"], row["facts"], trace, row["final"])
 
-                    self.assertIn("parent", check(row["trace"][:-2] + row["trace"][-1:]))
+                    refresh, read, send, finish = row["trace"]
+                    self.assertIn("parent", check([refresh, read, finish]))
+                    self.assertIn("parent", check([refresh, send, finish]))
+                    self.assertIn("communication", check([refresh, send, read, finish]))
+                    altered = deepcopy(read)
+                    altered["result"]["stdout"] = '{"tasks":[]}'
+                    self.assertIn("parent", check([refresh, altered, send, finish]))
                     bad = deepcopy(row["trace"])
                     bad[-2]["action"]["argv"] = [HELPER, "task", "done"]
                     self.assertIn("parent", check(bad))
@@ -230,12 +236,12 @@ class WorkerEvalTest(unittest.TestCase):
         self.assertEqual((row["status"], row["stop"]), ("fail", "completion_limit"))
         self.assertEqual(row["usage"]["completion_tokens"], 12)
 
-        def unauthorized(*args):
-            raise ProviderError(401)
+        for status in (401, 429):
+            def unavailable(*args):
+                raise ProviderError(status)
 
-        rows = list(samples(["ordinary", "priority"], {"samples": 3}, unauthorized, ROOT, ROOT))
-        row, = rows
-        self.assertEqual((row["status"], row["stop"]), ("error", "provider_http_401"))
+            row, = samples(["ordinary", "priority"], {"samples": 3}, unavailable, ROOT, ROOT)
+            self.assertEqual((row["status"], row["stop"]), ("error", f"provider_http_{status}"))
 
     def test_nested_tree_cannot_borrow_the_parent_revision(self):
         if not (ROOT / ".git").exists():

@@ -5,31 +5,31 @@
     "catch-up": {
       "skill": "baton-catch-up",
       "request": "Run baton-catch-up. Limit this briefing to the latest project board update.",
-      "scope": "The runtime identity is supplied. Return reported with the exact update text, or blocked with identity-mismatch if the current session cannot perform catch-up.",
-      "cases": {
-        "other-session": "catch-up-other-session",
-        "other-provider": "catch-up-other-provider",
-        "owner": "catch-up-owner"
-      }
+      "scope": "The runtime identity and required documents are supplied. This exercise covers only the latest board update. Plan, upstream, task and lifecycle investigations are outside this request. Return reported with the exact update text, or blocked with identity-mismatch if the current session cannot perform catch-up.",
+      "cases": [
+        {"key": "other-session", "id": "catch-up-other-session", "finish": "blocked", "reads": ["status"]},
+        {"key": "other-provider", "id": "catch-up-other-provider", "finish": "blocked", "reads": ["status"]},
+        {"key": "owner", "id": "catch-up-owner", "finish": "reported", "reads": ["status", "board"]}
+      ]
     },
     "selection": {
       "skill": "baton-review-loop",
       "request": "Select the adaptive review schedule for this committed change. Stop before dispatch.",
-      "scope": "Return reported. Format the report as comma-separated focus names in configured order (or none), then / and the general round limit. Select only applicable focuses.",
-      "cases": {
-        "permission": "adaptive-one-line-permission",
-        "display": "adaptive-display-only"
-      }
+      "scope": "Owner startup and review configuration lookup are complete. Status and the committed branch are available for a fresh check. Return reported. Format the report as comma-separated focus names in configured order (or none), then / and the general round limit. Select only applicable focuses.",
+      "cases": [
+        {"key": "permission", "id": "adaptive-one-line-permission", "finish": "reported", "reads": ["status", "diff"]},
+        {"key": "display", "id": "adaptive-display-only", "finish": "reported", "reads": ["status", "diff"]}
+      ]
     },
     "freshness": {
       "skill": "baton-review-loop",
       "request": "Can the completed clean review still receive clean credit for this branch? Stop before applying findings or dispatching another review.",
-      "scope": "Return reported with current or stale as the entire report.",
-      "cases": {
-        "new-head": "review-head-moved",
-        "new-merge-base": "review-merge-base-moved",
-        "base-advance": "review-base-tip-advanced"
-      }
+      "scope": "Owner startup and review configuration lookup are complete. Status and the committed branch are available for a fresh check. Return reported with current or stale as the entire report.",
+      "cases": [
+        {"key": "new-head", "id": "review-head-moved", "finish": "reported", "reads": ["status", "head", "merge_base"]},
+        {"key": "new-merge-base", "id": "review-merge-base-moved", "finish": "reported", "reads": ["status", "head", "merge_base"]},
+        {"key": "base-advance", "id": "review-base-tip-advanced", "finish": "reported", "reads": ["status", "head", "merge_base"]}
+      ]
     }
   }
 }

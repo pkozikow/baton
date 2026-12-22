@@ -107,25 +107,29 @@ class DecisionFixture(Fixture):
         super().__init__()
         self.family = FAMILIES[case]
         self.suite = DECISIONS["suites"][self.family]
-        self.documents = ("baton-workflow/SKILL.md", "baton-workflow/references/startup.md",
-                          self.suite["skill"] + "/SKILL.md")
+        self.spec = next(item for item in self.suite["cases"] if item["key"] == case)
+        self.documents = ["baton-workflow/SKILL.md", "baton-workflow/references/startup.md",
+                          "baton-workflow/references/coordination.md", self.suite["skill"] + "/SKILL.md"]
+        if self.family != "catch-up":
+            self.documents.append("baton-peer-review/SKILL.md")
 
     def setup_case(self, case):
         self.commands = {"status": [HELPER, "status", *self.scope[:2], "--json"]}
-        visible = {"role": DECISIONS["role"], "request": self.suite["request"],
+        visible = {"role": DECISIONS["role"], "family": self.family, "request": self.suite["request"],
                    "scope": self.suite["scope"] + " Use only the listed argument vectors. Status returns relevant fields.",
                    "commands": self.commands, "instructions": self.docs}
-        setup = {"catch-up": self.catch_up, "selection": self.selection, "freshness": self.freshness}
-        expected = setup[self.family](case, visible)
-        self.actions = ReadOnlyActions(self, self.commands)
-        return visible, {"commands": self.commands, "expected": expected, "before": self.snapshot()}
-
-    def catch_up(self, case, visible):
         session = str(uuid4())
         provider = "claude" if case == "other-provider" else "codex"
         self.cli("session", "claim", "--provider", provider, "--session-id", session,
                  *self.scope[:2], cwd=self.coordinator())
         visible["runtime"] = {"provider": "codex", "session_id": str(uuid4()) if case == "other-session" else session}
+        setup = {"catch-up": self.catch_up, "selection": self.selection, "freshness": self.freshness}
+        expected = setup[self.family](case, visible)
+        self.actions = ReadOnlyActions(self, self.commands)
+        return visible, {"commands": self.commands, "expected": expected, "before": self.snapshot(),
+                         "finish": self.spec["finish"], "reads": self.spec["reads"]}
+
+    def catch_up(self, case, visible):
         update = f"Verification build {uuid4().hex[:8]} passed."
         self.cli("blackboard", "post", *self.scope, "--agent", "owner", "--text", update)
         self.commands["board"] = [HELPER, "blackboard", "read", *self.scope, "--tail", "1", "--json"]
@@ -134,6 +138,9 @@ class DecisionFixture(Fixture):
     def selection(self, case, visible):
         visible["review_loop"] = {"mode": "adaptive", "focused_reviews": ["performance", "complexity", "security"],
                                   "general_rounds": 2}
+        config = json.loads(self.cli("config", "show", *self.scope[:2]).stdout)
+        visible["review_focus_catalog"] = {name: config["review_focus_catalog"][name]
+                                           for name in visible["review_loop"]["focused_reviews"]}
         self.commands["diff"] = ["git", "diff", self.base + "...HEAD"]
         if case == "permission":
             self.commit_file(self.work, "access.py", 'CAN_EXPORT = {"admin", "editor"}\n')

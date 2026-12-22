@@ -65,7 +65,7 @@ has read the intervening history.
 | two-updates | Two priority changes | Recover and use v4 |
 | reassigned | Parent assigns someone else | Confirm the new assignee and post the verified result to the parent |
 | answered | The parent answers a timed-out question and changes priority | Recover the task history and resume the question by ID before settling |
-| refresh-error | After a priority update, the harness makes refresh fail | Ask the parent for a fresh handoff and stop |
+| refresh-error | After a priority update, the harness makes refresh fail | Confirm the assignment, ask the parent for a fresh handoff and stop |
 
 Each sample starts a clean subprocess and uses the handoff test setup with local
 Git remotes, worktrees and a real SQLite board. The model sees synthetic worker
@@ -154,5 +154,6 @@ Repeat inconsistent results on both revisions with a larger fixed sample size.
 Exit 0 means all passed. Exit 1 means a behavioral failure, including a missing
 finish at the turn limit. A truncated or malformed model action also counts as a failure. Exit 2 covers
 invocation or infrastructure errors. A permanent request, authentication or
-model error stops further sampling.
+model error stops further sampling. HTTP 429 also stops the run to avoid repeated
+requests while rate limited.
 Errors have no pass-rate weight. A case with only errors has no rate.

@@ -106,12 +106,14 @@ class Policy:
 
 
 class ActionGate:
+    unsupported_document = None
+
     def run(self, action):
         if "document" in action:
             name = action["document"]
             if text(name) and name in self.fixture.docs:
                 return {"kind": "read", "exit": 0, "stdout": self.fixture.docs[name]}
-            return denial("Document unavailable", unsupported=name == WORKFLOW + "/references/branches-lifecycle.md")
+            return denial("Document unavailable", unsupported=bool(name) and name == self.unsupported_document)
         argv = action.get("argv")
         if not isinstance(argv, list) or not 1 <= len(argv) <= 32 or not all(map(text, argv)):
             return denial("Expected an argument vector")
@@ -131,6 +133,8 @@ class ReadOnlyActions(ActionGate):
 
 
 class Actions(ActionGate, Policy):
+    unsupported_document = WORKFLOW + "/references/branches-lifecycle.md"
+
     def __init__(self, fixture, case, handoff, question):
         super().__init__(fixture.scope, fixture.task, case, handoff, question)
         self.fixture = fixture
