@@ -87,6 +87,8 @@ class ProjectHandoffTest(unittest.TestCase):
         commands = {line.split(": ", 1)[0]: line.split(": ", 1)[1] for line in output.splitlines()
                     if line.startswith(("Claim first", "Ask blocking", "Resume after", "Post task progress", "Settle once"))}
         self.assertIn("parent: pm", output)
+        self.assertIn("Use the version returned by Claim first for CLAIMED_VERSION.", output)
+        self.assertNotIn("Recover task history", output)
         self.assertIn("Never re-claim", output)
         claimed = json.loads(self.run_command(shlex.split(commands["Claim first"]), self.root).stdout)
         self.assertEqual((claimed["state"], claimed["assignee"]), ("in_progress", "worker"))
@@ -256,8 +258,13 @@ class ProjectHandoffTest(unittest.TestCase):
         for handoff in (output, refreshed):
             for rule in ("full worker/task protocol, never review-only", "Ask the parent for any missing role or scope",
                          "Ask through the board", "never re-ask", "Settle once.", "Refresh on a stale version",
+                         "If refresh is refused, do not settle. Never take the settlement version from a task read.",
                          "post the outcome as an ordinary board entry"):
                 self.assertIn(rule, handoff)
+        self.assertIn("Before settling, run Recover task history.", refreshed)
+        self.assertIn("Use Resume after an ask timeout with each relevant question ID from history "
+                      "to retrieve its reply. Wait by ID for pending blocking replies.", refreshed)
+        self.assertIn("Then use the settlement command from this handoff.", refreshed)
         self.assertNotIn("Claim first", refreshed)
         self.assertNotIn("CLAIMED_VERSION", refreshed)
         self.assertIn(f"version: {updated['version']} | parent: pm\nAlready claimed by this agent: do not claim again.", refreshed)

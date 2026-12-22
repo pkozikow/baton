@@ -278,17 +278,23 @@ class StatusMixin(ManagerCore):
                                   "--timeout", "0", "--json"])
             header = f"\nAlready claimed by this agent: do not claim again.\nRecover task history: {history}\n"
             # Answers are not task-linked, so the history shows question IDs but not whether they were answered.
-            versions = "Resume each recorded question by ID to retrieve replies. Use the printed settlement version."
+            guidance = ("Before settling, run Recover task history. "
+                        "Use Resume after an ask timeout with each relevant question ID from history "
+                        "to retrieve its reply. Wait by ID for pending blocking replies. "
+                        "Then use the settlement command from this handoff.")
         else:
             header = f"\nClaim first: {claim}\n"
-            versions = "Take CLAIMED_VERSION from the claim output."
+            guidance = "Use the version returned by Claim first for CLAIMED_VERSION."
         return (f"Task: {identifier} ({task['title']}) | version: {task['version']} | parent: {parent}{header}"
                 f"Ask blocking questions: {ask}\n"
                 f"Resume after an ask timeout: {resume}\n"
                 f"Post task progress: {progress}\n"
                 f"Settle once before returning: {settle} [--files PATH ...] [--report PATH]\n"
+                f"{guidance}\n"
                 "Ask through the board. Resume by question ID after timeout, never re-ask. "
-                f"{versions} Settle once. Refresh on a stale version. Never re-claim a settled task. "
+                "Settle once. Refresh on a stale version or after context loss by running Refresh instructions. "
+                "If refresh is refused, do not settle. Never take the settlement version from a task read. "
+                "Never re-claim a settled task. "
                 "If reassignment or completion prevents settlement, post the outcome as an ordinary board entry.\n"), claimed
 
     def handoff(self, selector: str | None, agent: str, repo: str, member: str | None,
