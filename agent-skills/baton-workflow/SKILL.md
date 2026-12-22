@@ -13,9 +13,9 @@ owns current project identity and paths. Operate only within the user's scope.
 The project parent (main agent outside projects) may merge a code PR or
 enable auto-merge only when the user explicitly approves that action for that PR.
 Approving a plan or asking for implementation or PR creation grants neither.
-Use GitHub's merge or auto-merge action through the PR page, API or GitHub
-integration. Respect required checks and branch protections. Never bypass a
-PR by pushing to its target branch. Agents never run `gh pr merge` themselves.
+Use `gh pr merge`, the GitHub PR page, API or GitHub integration for the
+approved action. Respect required checks, branch protections and permission
+rules across all methods. Never bypass a PR by pushing to its target branch.
 
 Leave artifact PR merges to Baton. When the user has turned on
 `dedicated_artifacts_branch`, Baton itself merges the artifacts-repository PRs it
