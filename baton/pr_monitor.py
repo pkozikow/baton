@@ -348,6 +348,9 @@ class Tracker:
             warnings.append("Multiple open PRs for this branch")
         if any(p.base != target["base"] for p in open_pulls):
             warnings.append("Open PR targets an unexpected base")
+        if (allow_wrong_base and complete and known and known.state != "OPEN"
+                and len(open_pulls) == 1 and open_pulls[0].head == target["tip"]):
+            return open_pulls[0]
         if previous and known and (previous.state == "OPEN" or known.state == "OPEN"):
             return known
         if complete and len(expected) == 1:

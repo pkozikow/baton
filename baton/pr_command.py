@@ -169,6 +169,10 @@ def _observation_values(row: Record) -> Record:
     return result
 
 
+def _bot_logins(config: dict[str, list[str]], repository: str) -> list[str]:
+    return config.get(repository.removeprefix("github.com/").casefold(), [])
+
+
 @dataclass
 class PassingSample:
     time: float
@@ -197,7 +201,7 @@ class Observation:
                 self.warn.append("PR activity may have been missed since the cursor")
 
     def _tracker(self, identity: tuple) -> DetailedTracker:
-        bots = self.scope.manager.review_bots.get(identity[-1].removeprefix("github.com/").casefold(), [])
+        bots = _bot_logins(self.scope.manager.review_bots, identity[-1])
         return DetailedTracker(self.history.get(fingerprint(identity[:-1]), {}), bots)
 
     def _event(self, key: tuple, kind: str, before: Any, after: Any) -> None:
@@ -388,7 +392,10 @@ class Observation:
         registry = ObservationManager(deadline)
         warnings = load_projects(registry)
         self.scope.verify(list(registry.state["projects"].values()), warnings)
-        if registry.review_bots != self.scope.manager.review_bots:
+        if ready and any(
+            _bot_logins(registry.review_bots, self.rows[key]["repository"]) != self.rows[key]["bot"]["required"]
+            for key in self.keys
+        ):
             raise ProjectError("Configured review bots changed during the sweep")
 
         invalid = {key for key, dep in predecessors
@@ -536,10 +543,10 @@ def _observe(args: argparse.Namespace, stopped: threading.Event, deadline: float
             observation.warn.extend(warnings)
             current = observation.scope.verify(list(manager.state["projects"].values()), warnings)
             if manager.review_bots != observation.scope.manager.review_bots:
-                observation.previous.clear()
-                observation.passing.clear()
-                observation.monitor.trackers.clear()
                 observation.scope.manager.review_bots = manager.review_bots
+                for identity, tracker in observation.monitor.trackers.items():
+                    if isinstance(tracker, DetailedTracker):
+                        tracker.bots = _bot_logins(manager.review_bots, identity[-1])
 
             batch = observation.batch()
             observation.poll(current, batch, until)

@@ -248,11 +248,10 @@ def _reviews(node: Record, head: str, logins: list[str], policy: Policy | None
         if state in ("APPROVED", "CHANGES_REQUESTED"):
             approvals[login] = state
         commit = review.get("commit")
-        if state != "DISMISSED" and commit is not None and _object(commit).get("oid") == head:
-            bots.add(login)
-            if actor.get("__typename") == "Bot":
-                name = login.removesuffix("[bot]")
-                bots.update((name, f"{name}[bot]"))
+        if (actor.get("__typename") == "Bot" and state != "DISMISSED" and commit is not None
+                and _object(commit).get("oid") == head):
+            name = login.removesuffix("[bot]")
+            bots.update((name, f"{name}[bot]"))
     done = sorted(bots.intersection(logins))
     pending = [] if more_reviews else sorted(set(logins) - bots)
     satisfied = None
@@ -370,9 +369,11 @@ def _dependency_stale(dependency: Record, downstream: Record, checkout: Path, de
     base = downstream["base_sha"]
     if base is None:
         return None
-    contained = local_git(checkout, deadline, "--no-replace-objects", "merge-base", "--is-ancestor", base, downstream["head"])[0]
-    integrated = (local_git(checkout, deadline, "--no-replace-objects", "merge-base", "--is-ancestor", dependency["merge_commit"], base)[0]
-                  if dependency["merge_commit"] is not None else 0)
+    merge = dependency["merge_commit"]
+    required = merge or base
+    args = ("--no-replace-objects", "merge-base", "--is-ancestor")
+    contained = local_git(checkout, deadline, *args, required, downstream["head"])[0]
+    integrated = local_git(checkout, deadline, *args, merge, base)[0] if merge is not None else 0
     if 1 in (contained, integrated):
         return True
     return False if contained == integrated == 0 else None

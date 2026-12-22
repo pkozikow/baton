@@ -13,8 +13,8 @@ from baton.errors import ProjectError
 from baton.gitutil import file_lock
 from baton.web import prs
 from baton.pr_cursor import decode_cursor, encode_cursor, InvalidCursor
-from baton.pr_monitor import fingerprint, Unavailable
-from baton.pr_observation import _file_paths, _overlap, _reviews
+from baton.pr_monitor import Pull, Tracker, fingerprint, Unavailable
+from baton.pr_observation import _dependency_stale, _file_paths, _overlap, _reviews
 from baton.pr_policy import check_results, effective_policy
 import test_pr_monitor as pulls
 import test_project_manager as projects
@@ -93,6 +93,8 @@ class PolicyTest(unittest.TestCase):
         dismissed = dict(bot, id="bot-dismissed", state="DISMISSED", commit=dict(oid=head))
         active = dict(bot, id="bot-active", commit=dict(oid=head))
         human = dict(active, author=dict(login="Checker", __typename="User"))
+        self.assertFalse(_reviews(_detail(pr, reviews=[human]), head, ["checker"],
+                                  effective_policy({}, []))[1]["satisfied"])
         for reviews, expected in (([bot, dismissed], False), ([bot, active], True), ([bot, human], False)):
             with self.subTest(reviews=reviews):
                 _, result, _, _ = _reviews(_detail(pr, reviews=reviews), head,
@@ -118,6 +120,15 @@ class PolicyTest(unittest.TestCase):
                              first["history_uncertain"])
         self.assertEqual(first["state"], "unknown")
         self.assertEqual(second["state"], "unknown")
+
+    def test_detailed_discovery_prefers_an_open_replacement_at_the_local_tip(self):
+        tracker = Tracker()
+        tracker._pull = Pull("old", 5, "OPEN", pulls.HEAD, "main")
+        closed = Pull("old", 5, "CLOSED", pulls.HEAD, "main")
+        replacement = Pull("new", 6, "OPEN", pulls.NEW_HEAD, "main")
+        chosen = tracker._select([closed, replacement], [replacement], True,
+                                 dict(tip=pulls.NEW_HEAD, base="main"), [], allow_wrong_base=True)
+        self.assertEqual(chosen, replacement)
 
     def test_cursor_only_accepts_comparison_history(self):
         now = time.time()
@@ -226,6 +237,15 @@ elif match == "predecessors":
         repository[key] = {{"pageInfo": {{"hasNextPage": False}}, "nodes": [fixture["pulls"][branch]]}}
     data = {{"data": {{"repository": repository}}}}
 elif match == "detail":
+    if fixture.get("unrelated_bot_churn"):
+        import os
+        config = Path(os.environ["BATON_CONFIG_FILE"])
+        saved = json.loads(config.read_text()) if config.exists() else {{}}
+        unrelated = saved.get("review_bots", {{}}).get("unrelated/project")
+        saved["review_bots"] = {{"unrelated/project": ["a-bot" if unrelated == ["b-bot"] else "b-bot"]}}
+        pending = config.with_suffix(".new")
+        pending.write_text(json.dumps(saved))
+        pending.replace(config)
     if target := fixture.get("late_change_path"):
         counter = root / "late-change"
         count = int(counter.read_text()) + 1 if counter.exists() else 1
@@ -703,3 +723,30 @@ raise SystemExit(0 if status == 200 else 1)
         changed = self._json_cli("status", "--selector", "p3", code=1)
         self.assertEqual(changed["rows"][0]["checks"]["state"], "unknown")
         self.assertTrue(any("base changed" in message for message in changed["rows"][0]["warnings"]))
+
+    def test_green_keeps_its_streak_when_unrelated_bot_config_changes(self):
+        self._fixture(check="SUCCESS")
+        fixture = self.root / "remote"
+        data = json.loads(fixture.read_text())
+        remote, = data.values()
+        remote["unrelated_bot_churn"] = True
+        fixture.write_text(json.dumps(data))
+        result = self.run_command([sys.executable, "-c",
+            "import sys; from baton import pr_command; pr_command.INTERVAL=.06; "
+            "raise SystemExit(pr_command.main(sys.argv[1:]))",
+            "wait", "--selector", "p3", "--until", "green", "--timeout", "4", "--json"],
+            projects.SCRIPT.parents[1])
+        self.assertEqual(json.loads(result.stdout)["reason"], "matched")
+
+    def test_later_base_commit_does_not_undo_verified_merge_containment(self):
+        repo = self.project["repos"][0]
+        checkout = Path(repo["path"])
+        source = Path(repo["source"])
+        self.git(checkout, "commit", "--allow-empty", "-m", "Squash")
+        merge = self.git(checkout, "rev-parse", "HEAD")
+        self.git(source, "merge", "--ff-only", repo["branch"])
+        self.git(source, "commit", "--allow-empty", "-m", "Later independent commit")
+        base = self.git(source, "rev-parse", "HEAD")
+        dependency = dict(state="MERGED", branch="predecessor", head=merge, local_tip=merge, merge_commit=merge)
+        downstream = dict(head=merge, base="main", base_sha=base)
+        self.assertFalse(_dependency_stale(dependency, downstream, checkout, time.monotonic() + 2))

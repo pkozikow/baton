@@ -65,6 +65,7 @@ non-dismissed review on the current PR head. Set the repository using its GitHub
 owner and name. Repeat the flag to replace the repository's list with multiple
 logins. Repository names and logins are normalized case-insensitively. A
 GitHub Bot review can match its login with or without the `[bot]` suffix.
+Only reviews from GitHub Bot actors count toward this gate.
 
 ```sh
 baton config set --review-bot org/repo='review-bot[bot]' --review-bot org/repo=second-bot
