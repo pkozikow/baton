@@ -277,14 +277,19 @@ PROJECT`, which resolves the catalog text (`baton review focus NAME` prints it) 
 injects it once. Ad-hoc `--extra-prompt` text is additive. General passes omit
 focused context; plan reviews reject a focus area.
 
+Each implementation review gets a brief with the original intent, non-goals,
+decisions, candidate SHA, check outcomes and gaps. The loop parent reconciles
+findings by ID, carries all dispositions into later passes and rechecks
+accepted issues against the candidate. Pinned Git comparisons show branch
+changes and churn between fixes. See [implementation evidence](../agent-skills/baton-peer-review/SKILL.md#implementation-evidence).
+
 A clean general round requires a fresh report, no accepted P0/P1/P2 findings
-and reviews from at least two reviewers (one if only one is configured).
-After a non-clean round, continue up to `general_rounds`, even if the only
-issue was a stale snapshot or a first timeout that left too few reviews.
-If the next round would repeat a failure that prevents a clean result, finish
-the fixes and report a coverage blocker instead. From the second round on,
-reviewers receive earlier rounds' rejected and deferred findings as quoted
-evidence and re-raise them only with new evidence.
+in the report, no open or reopened accepted findings at those priorities
+in the table, and reviews from at least two reviewers (one if only one is
+configured). After a non-clean round, continue up to `general_rounds`, even
+after a stale snapshot or a first timeout that left too few reviews. If the
+next round would repeat a failure that prevents a clean result, finish the
+fixes and report a coverage blocker instead.
 
 The dispatcher awaits every reviewer and owns durable outcome reporting, including
 saving finished runs inside a project when permitted. Review-only

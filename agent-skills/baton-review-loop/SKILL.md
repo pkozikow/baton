@@ -68,6 +68,29 @@ Keep the configured providers and models. A display-only change might skip
 every focus, while a small access check still warrants a configured security
 pass. Neither decision changes the general-round limit.
 
+## Track implementation evidence
+
+The loop parent owns the [finding table and diff comparisons](../baton-peer-review/SKILL.md#implementation-evidence)
+for this branch and invocation. Capture the initial comparison before any
+dispatch. Before every dispatch refresh the implementation brief and include
+the current finding table in `Evidence`, carrying every prior disposition
+with its reason from the first subsequent pass. In `Extra review focus`,
+ask reviewers to verify relevant accepted issues and to revisit rejected
+or deferred issues only with new evidence.
+
+After a focused batch, general round or confirmation, reconcile triage and
+factual disagreements together. Update the table once per batch or round.
+Recheck accepted issues after fixes and at the next pass against the candidate SHA, using a
+test or concrete code evidence. Reopen an item on evidence that the issue
+recurred. Reviewer silence, including a report with no findings, does not
+resolve a carried issue.
+
+After each batch or round and its fixes, record the candidate and compare
+its branch totals and its change from the previous head. Apply the growth
+check before another dispatch or handoff, including when no further pass
+is available. Keep the compact table and comparison history in existing
+board notes when authorized and in the final report.
+
 ## Run the Configured Phases
 
 At any point, stop and report the blocker for a required external dependency,
@@ -115,10 +138,8 @@ Make this determination before applying the pass's own fixes.
    those changes.
 4. Run general rounds sequentially up to `general_rounds`. Each is a fresh
    report-only dispatcher pass with `Focus area: none` and no catalog guidance or
-   focused model override. From round two, include rejected and deferred
-   findings from earlier rounds with one-line rationales in `Evidence`.
-   In `Extra review focus`, ask reviewers to re-raise them only with new evidence.
-   Read its final triaged report. Use the same [dispute rules](#reproduce-a-disputed-finding)
+   focused model override. Read its final triaged report. Use the same
+   [dispute rules](#reproduce-a-disputed-finding)
    before applying fixes or crediting the round as clean. Apply accepted fixes as the
    parent under the same rules as step 3, and validate and commit changes before
    another round.
@@ -130,7 +151,8 @@ Make this determination before applying the pass's own fixes.
    and keep the general round count unchanged.
 5. In both modes, stop on a clean round. This requires a fresh, completed
    report with no accepted P0/P1/P2 findings and reviews from at least two
-   reviewers (one if only one is configured).
+   reviewers (one if only one is configured). An open or reopened accepted
+   P0/P1/P2 in the finding table also precludes clean credit.
    Fixing a report's findings does not turn that report into a clean review, and a
    round below that coverage is never the clean stopping round. If a late
    focused pass or P3 fix changes behavior after a clean report, credit only the
@@ -151,8 +173,10 @@ Make this determination before applying the pass's own fixes.
 Finish with configured, selected and completed focused-pass counts, general
 rounds used and limit, each pass's coverage (N of M reviewers, with failed
 reviewers and their reasons), accepted fixes, validation, rejected/deferred or
-unresolved findings, and the stopping reason. Distinguish a clean general
-review from a skipped phase, a coverage blocker or an exhausted budget.
+unresolved findings, and the stopping reason. Include the final finding table,
+pinned comparisons, growth decisions and outstanding work at the cap.
+Distinguish a clean general review from a skipped phase, a coverage blocker
+or an exhausted budget.
 
 ## Reproduce a disputed finding
 
@@ -180,7 +204,8 @@ merge-base changes after the loop.
 Only behavior changes warrant consideration for confirmation, including QA
 fixes and behavior-changing P3 fixes after an otherwise clean round. If needed,
 commit the delta and use at most one general confirmation pass total within
-the remaining configured budget. Follow the general-pass rules, apply accepted
+the remaining configured budget. Follow the general-pass rules, including
+the refreshed brief, prior findings and candidate comparisons. Apply accepted
 fixes, and validate and commit changes as usual. Then stop even if budget
 remains, without restarting focused review or recursing. If no pass remains,
 record the material delta and any review gap.
