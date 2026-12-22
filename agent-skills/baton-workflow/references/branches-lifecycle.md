@@ -132,13 +132,14 @@ candidate handoff.
 
 For native stacks, the parent publishes the group from a member checkout.
 After rebasing any child with `needs_rebase`, check the generated drafts
-for every member before running `gh stack submit --auto`. Inspect every
-branch name and the full commit messages in each verified `base_ref..HEAD`.
-Check the exact outgoing titles and bodies using a read-only preview if
-available, or reconstruct them using the installed tool's generation rules
-and the actual branch and base refs, template and other text it reads from
-the submission checkout. Keep interactive submit out of this inspection
-because it can change remote state before showing the editor. Stop before
+for every member before running `gh stack submit --auto`. In each member's
+own checkout, verify its base and head and inspect the branch name and full
+commit messages in `base_ref..HEAD`. Check the exact outgoing titles and
+bodies using a read-only preview if available, or reconstruct them using
+the installed tool's generation rules and the actual branch and base refs,
+template and other text it reads from the submission checkout. Keep
+interactive submit out of this inspection because it can change remote state
+before showing the editor. Stop before
 submit if any input or outgoing content cannot be checked or still contains
 private material. Use the [stack history rules](#stack-readiness-and-operations)
 if sanitizing commit text requires a rewrite. Recheck affected drafts after
