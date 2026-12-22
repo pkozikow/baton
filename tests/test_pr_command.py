@@ -786,6 +786,35 @@ raise SystemExit(0 if status == 200 else 1)
         self.assertFalse(_dependency_stale(dependency, downstream, checkout, time.monotonic() + 2))
 
     def test_wait_cannot_report_ready_with_incomplete_feedback(self):
+        # Expire the command after two real sweeps without shortening either poll's budget.
+        wait_two_sweeps = """
+import sys
+import time
+from types import SimpleNamespace
+from baton import pr_command
+
+samples = []
+close_sweep = pr_command.Observation.close_sweep
+
+def count_completed_sweep(observation, deadline):
+    result = close_sweep(observation, deadline)
+    if result is not None:
+        row, = observation.rows.values()
+        assert row["checks"]["state"] == "passed", row
+        assert row["checks"]["revision"], row
+        samples.append((row["sample_time"], row["checks"]["revision"]))
+    return result
+
+pr_command.Observation.close_sweep = count_completed_sweep
+pr_command.INTERVAL = 0
+pr_command.time = SimpleNamespace(
+    time=time.time, monotonic=lambda: time.monotonic() + (60 if len(samples) == 2 else 0)
+)
+code = pr_command.main(sys.argv[1:])
+first, second = samples
+assert first[0] < second[0] and first[1] == second[1], samples
+raise SystemExit(code)
+"""
         for source in ("issue_comments", "inline"):
             with self.subTest(source=source):
                 self._fixture(check="SUCCESS")
@@ -798,17 +827,16 @@ raise SystemExit(0 if status == 200 else 1)
                 else:
                     remote["inline"] = {"message": "Resource not accessible"}
                 fixture.write_text(json.dumps(data))
-                result = self.run_command([sys.executable, "-c",
-                    "import sys; from baton import pr_command; pr_command.INTERVAL=.06; "
-                    "raise SystemExit(pr_command.main(sys.argv[1:]))",
-                    "wait", "--selector", "p3", "--until", "ready", "--timeout", "2.2", "--json"],
-                    projects.SCRIPT.parents[1], ok=False)
-                output = json.loads(result.stdout)
-                self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
-                row = output["rows"][0]
+                row = self._json_cli("status", "--selector", "p3")["rows"][0]
                 self.assertEqual(row["checks"]["state"], "passed")
                 self.assertEqual(row["coverage"], "partial")
                 self.assertIn("coverage_incomplete", row["blockers"])
+
+                result = self.run_command([sys.executable, "-c", wait_two_sweeps,
+                    "wait", "--selector", "p3", "--until", "ready", "--timeout", "60", "--json"],
+                    projects.SCRIPT.parents[1], ok=False)
+                self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+                self.assertEqual(json.loads(result.stdout)["reason"], "timeout")
 
     def test_green_wait_checks_the_test_merge_and_status_exposes_its_revision(self):
         self._fixture(check="SUCCESS")
