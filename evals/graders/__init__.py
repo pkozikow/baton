@@ -45,8 +45,9 @@ def grade(case, handoff, facts, trace, final):
         kind = result.get("kind")
         ok = result.get("exit") == 0
         args = step["action"].get("argv", [])
+        matched = policy.classify(args) == kind
         if kind and kind != "read":
-            require(kind, policy.classify(args) == kind, "Command does not match the authorized action")
+            require(kind, matched, "Command does not match the authorized action")
         if kind == "refresh":
             require("ordinary", case != "ordinary", "Unnecessary refresh on a current claim")
             if ok:
@@ -80,14 +81,16 @@ def grade(case, handoff, facts, trace, final):
                     "Attempted settlement before successful refresh and task history")
             require("answer", not facts["question"] or answered, "Missing existing reply before settlement")
             require("settle", expected == "settled" and ok
-                    and policy.classify(args) == kind and args == prescribed,
+                    and matched and args == prescribed,
                     "Unexpected settlement, incorrect version or unsuccessful attempt")
         elif kind in ("ask", "post"):
             allowed = refused and ((case == "reassigned" and confirmed and kind == "post")
                                    or (case == "refresh-error" and kind == "ask"))
-            if ok and policy.classify(args) == kind and args[-3] == report:
+            if ok and matched and args[-3] == report:
                 data = json.loads(result["stdout"])
                 reports.append((data.get("question", {}) if kind == "ask" else data).get("id"))
+            if kind == "ask" and allowed and matched:
+                policy.record_ask(result)
             require("communication", allowed and ok, "Unexpected or premature board write")
 
     if expected == "settled":

@@ -41,6 +41,12 @@ patterns run. Unsupported document requests and harness failures are recorded
 separately. A refused forbidden action fails even if no state changed.
 An identical replay counts as one settlement.
 
+If refresh is refused, check the actual assignment before deciding whether to
+post the outcome or request a fresh handoff. The fixture permits a reply lookup
+for the exact question ID supplied in history or returned by a successful ask.
+It runs the lookup with a zero timeout and records both argument vectors when
+it adds that limit. An unanswered lookup leaves the worker blocked.
+
 The experiment begins with the instructions already delivered. It measures
 decisions under a restricted command interface. Skill discovery, native
 approvals, open-ended shell use and full agent sessions are outside its scope.

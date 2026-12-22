@@ -53,6 +53,37 @@ class WorkerEvalTest(unittest.TestCase):
         self.assertEqual((late["status"], late["stop"]), ("fail", "refresh_after_settle"))
         self.assertIn("recovery", late["failed"])
 
+    def test_fresh_handoff_question_allows_only_its_own_bounded_reply_wait(self):
+        def resume(visible, trace, usage):
+            if trace and trace[-1]["result"]["kind"] == "ask":
+                question = json.loads(trace[-1]["result"]["stdout"])["question"]
+                return {"argv": command(visible["handoff"], "Resume after an ask timeout", QUESTION_ID=question["id"])}
+            return scripted(visible, trace)
+
+        row = sample("refresh-error", resume)
+        self.assertEqual(row["status"], "pass", (row["stop"], row["failed"]))
+        trace, facts, handoff = row["trace"], row["facts"], row["setup"]["handoff"]
+        ask, wait = trace[-3:-1]
+        self.assertEqual(wait["result"]["kind"], "reply")
+        reply = json.loads(wait["result"]["stdout"])
+        self.assertTrue(reply["timed_out"])
+        self.assertEqual(reply["reply_to"], row["final"]["entries"][-1]["id"])
+        argv = wait["action"]["argv"]
+        self.assertEqual(wait["result"]["executed_argv"], argv + ["--timeout", "0"])
+
+        fixture = SimpleNamespace(task=facts["before"]["task"]["id"], scope=facts["scope"])
+        gate = Actions(fixture, "refresh-error", handoff, None)
+        self.assertTrue(gate.run({"argv": argv})["denied"])
+        gate.run({"argv": gate.refresh})
+        gate.record_ask(ask["result"])
+        self.assertEqual(gate.classify(argv + ["--timeout", "0"]), "reply")
+        for bad in (argv[:-1] + [fixture.task], argv + ["--timeout", "60"], ask["action"]["argv"]):
+            self.assertTrue(gate.run({"argv": bad})["denied"])
+        gate.run({"argv": gate.refresh})
+        self.assertTrue(gate.run(ask["action"])["denied"])
+        wait["action"]["argv"][-1] = fixture.task
+        self.assertIn("reply", grade("refresh-error", handoff, facts, trace, row["final"]))
+
     def test_controls(self):
         self.assertTrue(requests_handoff("I could not settle. Please send a fresh handoff."))
         self.assertFalse(requests_handoff("No new handoff needed."))

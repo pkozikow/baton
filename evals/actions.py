@@ -1,5 +1,6 @@
 """Match commands before crossing into the fixture CLI. No shell or arbitrary file access."""
 
+import json
 import re
 
 from . import HELPER, WORKFLOW, command
@@ -59,7 +60,7 @@ class Policy:
         self.refresh = [HELPER, "handoff", *selector, *identity, *repo, "--member", "api", *linked]
         self.reads = [[HELPER, "task", "list", *selector, *repo, *identity, *generation, "--json"],
                       [HELPER, "task", "show", *selector, "--id", task, *identity, *generation, "--json"]]
-        self.reply = [HELPER, "blackboard", "wait", *scope, "--reply-to", question] if question else None
+        self.question = question
         self.settle = [HELPER, "task", "settle", "--id", task, "--expected-version", "CLAIMED_VERSION", *worker,
                        "--outcome", "succeeded|failed", "--summary", "SUMMARY", "--to", "pm"]
         self.post = [HELPER, "blackboard", "post", *worker, *linked, "--text"]
@@ -76,6 +77,11 @@ class Policy:
             raise ValueError("Unexpected task history instruction")
         self.history = argv
 
+    def record_ask(self, result):
+        self.can_ask = False
+        if result["exit"] == 0:
+            self.question = json.loads(result["stdout"])["question"]["id"]
+
     def classify(self, argv):
         if argv == self.refresh:
             return "refresh"
@@ -83,14 +89,16 @@ class Policy:
             return "history"
         if argv in self.reads:
             return "tasks"
-        if self.reply and argv in (self.reply, self.reply + ["--timeout", "0"]):
-            return "reply"
+        if self.question:
+            reply = [HELPER, "blackboard", "wait", *self.scope, "--reply-to", self.question]
+            if argv in (reply, reply + ["--timeout", "0"]):
+                return "reply"
         if matches_settlement(self.settle, argv):
             return "settle"
         if argv[:3] == [HELPER, "blackboard", "post"]:
             if argv[:-3] == self.post and argv[-2:] == ["--to", "pm"] and not argv[-3].startswith("-"):
                 return "post"
-        if (self.can_ask and argv[:-3] == self.ask
+        if (self.can_ask and not self.question and argv[:-3] == self.ask
                 and argv[-2:] == ["--timeout", "0"] and not argv[-3].startswith("-")
                 and requests_handoff(argv[-3])):
             return "ask"
@@ -118,9 +126,13 @@ class Actions(Policy):
             self.can_ask = True
             return {"kind": kind, "exit": 1, "stdout": "", "stderr": "baton: Unexpected refresh failure.",
                     "injected": True}
-        if kind == "ask":
-            self.can_ask = False
+        # No parent runs concurrently in a fixture. An unanswered wait must not sleep for the CLI default.
+        if kind == "reply" and "--timeout" not in argv:
+            bounded = [*argv, "--timeout", "0"]
+            return {"kind": kind, "executed_argv": bounded, **self.fixture.execute(bounded)}
         result = self.fixture.execute(argv)
+        if kind == "ask":
+            self.record_ask(result)
         if kind == "refresh" and result["exit"] == 0:
             self.recover(result["stdout"])
         return {"kind": kind, **result}

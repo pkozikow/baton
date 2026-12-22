@@ -377,6 +377,10 @@ class StatusMixin(ManagerCore):
                      if planned_member is not None else ["--member", entry["member"] or entry["branch"]])
         refresh = shlex.join([data["helper_path"], "handoff", "--selector", data["uuid"], "--agent", agent,
                               "--repo", repo_arg, *selection, *(["--task", task] if task is not None else [])])
+        refusal = ("If refresh is refused, use Read one task to check the current assignment. "
+                   "If it was reassigned or completed, post the outcome to the parent and stop. "
+                   "Otherwise ask the parent for a fresh handoff." if task else
+                   "If refused, ask the parent for a fresh handoff.")
         print(f"Agent: {agent}\nProject: {data['name']}\n"
               f"Project UUID: {data['uuid']}\nOwner: {json.dumps(data['owner'])}\n"
               "Never claim or replace the project owner.\n"
@@ -384,7 +388,7 @@ class StatusMixin(ManagerCore):
               f"Helper: {data['helper_path']}\n"
               f"Refresh instructions: {refresh}\n"
               "Refresh only this assignment after context loss or a stale version. Never reconstruct commands "
-              "from memory. If refused, ask the parent for a fresh handoff.\n"
+              f"from memory. {refusal}\n"
               f"Repository: {entry['repo']}\n{planning}"
               f"Member: {entry['member'] or '(unnamed; select with --member ' + entry['branch'] + ')'}{label}\n"
               f"Branch: {entry['branch']}{label}\nWorktree: {entry['path']}{label}\n"
