@@ -34,6 +34,7 @@ UUID = re.compile(r"[0-9a-f]{32}")
 TEXT_LIMIT = 2 * 1024 * 1024
 BOARD_TAIL = 50
 SEARCH_LIMIT = 50
+ARCHIVE_PAGE_SIZE = 10
 # Broader than markdown-it on purpose (any indentation, list markers, blockquotes, CRLF): over-matching only
 # relaxes style-src on that page, while missing a fence would leave its diagram as code.
 MERMAID_FENCE = re.compile(r"^(?:[ \t>]|[-*+][ \t]|\d+[.)][ \t])*(?:`{3,}|~{3,})[ \t]*mermaid(?:[ \t\r]|$)", re.MULTILINE)
@@ -137,7 +138,7 @@ def archived_records(manager: Any) -> list[dict[str, Any]]:
     return list(reversed(list(manager.archived_projects())))
 
 
-def overview(manager: Any, warnings: list[str]) -> Page:
+def overview(manager: Any, warnings: list[str], archive_page: int) -> Page:
     rows = []
     for slot in SLOT_NAMES:
         project = manager.state["projects"].get(slot)
@@ -162,8 +163,18 @@ def overview(manager: Any, warnings: list[str]) -> Page:
                       + table(("Project", "State", "Previous slot", "Paused since", "Pending operation"),
                               paused_rows)) if paused_rows else ""
     archived = archived_records(manager)
+    archive_pages = max(1, (len(archived) + ARCHIVE_PAGE_SIZE - 1) // ARCHIVE_PAGE_SIZE)
+    archive_page = min(max(1, archive_page), archive_pages)
+    start = (archive_page - 1) * ARCHIVE_PAGE_SIZE
     archived_rows = [[link(project_url(project["uuid"]), project["name"]), e(str(project.get("completed_at") or "")[:10]),
-                      e(repositories(project))] for project in archived]
+                      e(repositories(project))] for project in archived[start:start + ARCHIVE_PAGE_SIZE]]
+    archive_navigation = ""
+    if archive_pages > 1:
+        previous_page = link(f"/?archive_page={archive_page - 1}#archived-projects", "Previous") if archive_page > 1 else ""
+        next_page = link(f"/?archive_page={archive_page + 1}#archived-projects", "Next") if archive_page < archive_pages else ""
+        archive_navigation = ('<nav class="archive-pagination" aria-label="Archived projects pagination">'
+                              f'{previous_page}<span class="muted">Page {archive_page} of {archive_pages}</span>'
+                              f'{next_page}</nav>')
     warning_items = "".join(f"<li>{e(warning)}</li>" for warning in warnings)
     coverage = f'<ul class="notice dashboard-warnings">{warning_items}</ul>' if warnings else ""
     body = ("<h1>Projects</h1>" + search_form("", "all")
@@ -171,8 +182,9 @@ def overview(manager: Any, warnings: list[str]) -> Page:
             + '<p id="dashboard-status" role="status"></p><div data-attention="/attention">'
             + coverage + table(("Slot", "Project", "State", "Repositories", "Owner", "Pending operation"), rows) + "</div>"
             + paused_section
-            + f"<h2>Archived projects ({len(archived)})</h2>"
-            + table(("Project", "Completed", "Repositories"), archived_rows, "No archived projects."))
+            + f'<h2 id="archived-projects">Archived projects ({len(archived)})</h2>'
+            + table(("Project", "Completed", "Repositories"), archived_rows, "No archived projects.")
+            + archive_navigation)
     return Page("Projects", body)
 
 

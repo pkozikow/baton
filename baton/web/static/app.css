@@ -72,6 +72,7 @@ form.search input { flex: 1; }
 .crumbs { color: var(--muted); }
 nav.tabs { display: flex; gap: 16px; margin: 8px 0 16px; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
 nav.tabs .current { font-weight: 600; }
+.archive-pagination { display: flex; flex-wrap: wrap; gap: 16px; margin: 8px 0 16px; }
 
 article.post { border: 1px solid var(--border); border-radius: 6px; margin: 12px 0; }
 article.post > header { padding: 6px 12px; background: var(--surface); border-bottom: 1px solid var(--border); font-size: 13px; }

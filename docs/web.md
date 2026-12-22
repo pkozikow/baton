@@ -53,8 +53,8 @@ round in progress when the last tab closes. For unattended waits, see
 
 - **Projects** (`/`): the ten coordinator slots with their active project, state,
   repositories, owner provider and any pending operation. Paused projects appear
-  separately, followed by archived projects, newest first. A search box is on
-  every page.
+  separately, followed by archived projects, newest first and ten per page.
+  A search box is on every page.
 - **Project** (`/project/UUID`): identity (name, previous names, slot, owner,
   follow-up lineage), the branch table that `baton status` reports, retired
   members, status errors, and links to the architecture brief, plan, subplans,
