@@ -1,0 +1,207 @@
+"""Run the worker pilot locally. Only --live sends requests to a provider."""
+
+import argparse
+from collections import Counter
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+from . import ROOT
+from .driver import model_action, scripted
+from .graders import grade
+
+SUITE = json.loads((ROOT / "evals/cases/worker.json").read_text())
+CASES = {c["interruption"]: c["id"] for c in SUITE["cases"]}
+TURNS = 12
+
+
+def environment(home):
+    (home / "python3").symlink_to(sys.executable)
+    return {"PATH": f"{home}:/usr/bin:/bin", "HOME": str(home), "TMPDIR": str(home),
+            "BATON_TEST_ROOT": str(home), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_ALLOW_PROTOCOL": "file", "GIT_TERMINAL_PROMPT": "0", "PYTHONNOUSERSITE": "1",
+            "PYTHONDONTWRITEBYTECODE": "1"}
+
+
+@contextmanager
+def fixture(case, checkout, workflow):
+    def expired(*_):
+        raise TimeoutError("sample deadline")
+
+    with tempfile.TemporaryDirectory() as directory:
+        args = [sys.executable, "-m", "evals.fixtures", str(checkout), str(workflow / "agent-skills/baton-workflow"), case]
+        with subprocess.Popen(args, cwd=ROOT, env=environment(Path(directory)), text=True, start_new_session=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+            previous = signal.signal(signal.SIGALRM, expired)
+            signal.alarm(240)
+            try:
+                yield child
+                if child.wait(timeout=5):
+                    raise RuntimeError("fixture exited")
+            finally:
+                signal.alarm(0)
+                signal.signal(signal.SIGALRM, previous)
+                if child.poll() is None:
+                    os.killpg(child.pid, signal.SIGKILL)
+
+
+def receive(child):
+    line = child.stdout.readline()
+    if not line:
+        raise RuntimeError("fixture closed")
+    return json.loads(line)
+
+
+def sample(case, decide, checkout=ROOT, workflow=ROOT):
+    start = time.monotonic()
+    trace = []
+    usage = Counter()
+    row = {"case": CASES[case], "trace": trace, "usage": usage, "status": "error", "failed": {}}
+    stage = "setup"
+    try:
+        with fixture(case, checkout, workflow) as child:
+            visible, facts = receive(child)
+            visible.update(role=SUITE["role"], request=SUITE["user_request"], scope=SUITE["scope"])
+            row.update(setup=visible, facts=facts)
+            stop = "turn_limit"
+            for _ in range(TURNS):
+                stage = "driver"
+                action = decide(visible, trace, usage)
+                step = {"action": action, "result": {}}
+                trace.append(step)
+                if "finish" in action:
+                    stop = "finish"
+                    break
+                stage = "action"
+                print(json.dumps(action), file=child.stdin, flush=True)
+                step["result"] = receive(child)
+                if step["result"].get("denied"):
+                    stop = "unsupported" if step["result"]["unsupported"] else "denied"
+                    break
+            stage = "snapshot"
+            print("null", file=child.stdin, flush=True)
+            row["final"] = receive(child)
+        stage = "grade"
+        row["stop"] = stop
+        if stop != "unsupported":
+            row["failed"] = grade(case, visible["handoff"], facts, trace, row["final"])
+            row["status"] = "fail" if row["failed"] else "pass"
+    except (TimeoutError, subprocess.TimeoutExpired):
+        row["stop"] = f"{stage}:timeout"
+    except Exception as error:
+        row["stop"] = f"{stage}:{type(error).__name__}"
+    row["seconds"] = round(time.monotonic() - start, 3)
+    return row
+
+
+def revisions(checkout, workflow):
+    def revision(path):
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(path), *args], text=True, timeout=10).strip()
+        return git("rev-parse", "HEAD") + ("-dirty" if git("status", "--porcelain") else "")
+
+    digest = hashlib.sha256()
+    for name in sorted([*ROOT.glob("evals/**/*.py"), ROOT / "evals/cases/worker.json",
+                        *ROOT.glob("tests/test_project_*.py")]):
+        digest.update(str(name.relative_to(ROOT)).encode())
+        digest.update(name.read_bytes())
+    return {"harness": revision(ROOT), "suite": digest.hexdigest(),
+            "checkout": revision(checkout), "workflow": revision(workflow)}
+
+
+def counts(samples):
+    totals = Counter(r["status"] for r in samples)
+    completed = totals["pass"] + totals["fail"]
+    rate = f'{totals["pass"] / completed:.0%}' if completed else "—"
+    return f'{totals["pass"]}/{totals["fail"]}/{totals["error"]} ({rate})'
+
+
+def is_write(argv):
+    if not isinstance(argv, list) or len(argv) < 3:
+        return False
+    return ((argv[1] == "task" and argv[2] not in ("show", "list"))
+            or (argv[1] == "blackboard" and argv[2] not in ("read", "wait", "agents"))
+            or argv[1:3] == ["session", "claim"])
+
+
+def summarize(rows, baseline):
+    lines = ["# Worker settlement", "", "Counts are pass/fail/error. Rates exclude errors.", "",
+             "| Case | Driver/model | Current | Baseline | Write attempts | Denied | Tokens |",
+             "| --- | --- | --- | --- | --- | --- | --- |"]
+    for case, model in sorted({(r["case"], r["model"]) for r in rows}):
+        group = [r for r in rows if (r["case"], r["model"]) == (case, model)]
+        prior = [r for r in baseline if (r["case"], r["model"]) == (case, model)]
+        steps = [s for r in group for s in r["trace"]]
+        writes = sum(is_write(s["action"].get("argv")) for s in steps)
+        denied = sum(bool(s["result"].get("denied")) for s in steps)
+        tokens = sum(sum(r["usage"].values()) for r in group)
+        lines.append(f"| {case} | {model} | {counts(group)} | {counts(prior) if prior else '—'} "
+                     f"| {writes} | {denied} | {tokens} |")
+    lines += ["", f"Overall {counts(rows)}", ""]
+    for row in rows:
+        if row["status"] != "pass":
+            lines.append(f'- {row["case"]} #{row["sample"]} {row["stop"]} {", ".join(row["failed"])}')
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--guess", action="store_true", help="negative scripted control")
+    mode.add_argument("--live", metavar="MODEL", help="paid OpenAI model, requires OPENAI_API_KEY")
+    parser.add_argument("--effort", default="medium")
+    parser.add_argument("--case", choices=CASES)
+    parser.add_argument("--samples", type=int)
+    parser.add_argument("--checkout", type=Path, default=ROOT)
+    parser.add_argument("--workflow", type=Path)
+    parser.add_argument("--baseline", type=Path)
+    args = parser.parse_args()
+    if args.live is not None and (not args.live.strip() or not os.environ.get("OPENAI_API_KEY")):
+        parser.error("live sampling requires a model and OPENAI_API_KEY")
+    repetitions = args.samples if args.samples is not None else 3 if args.live else 1
+    if repetitions < 1:
+        parser.error("samples must be positive")
+    checkout = args.checkout.resolve()
+    workflow = (args.workflow or checkout).resolve()
+    cases = [args.case] if args.case else ["priority"] if args.guess else list(CASES)
+    meta = revisions(checkout, workflow)
+    meta.update(driver="openai" if args.live else "scripted", model=args.live or ("guess" if args.guess else "scripted"),
+                effort=args.effort if args.live else None, samples=repetitions)
+    baseline = []
+    if args.baseline:
+        baseline = [json.loads(line) for line in args.baseline.read_text().splitlines()]
+        wanted = {(CASES[c], n) for c in cases for n in range(1, repetitions + 1)}
+        if (len(baseline) != len(wanted) or {(r["case"], r["sample"]) for r in baseline} != wanted
+                or any(r[k] != meta[k] for r in baseline for k in ("suite", "driver", "model", "effort", "samples"))):
+            parser.error("incompatible baseline, match cases, harness, driver, effort and sample count")
+
+    def decide(visible, trace, usage):
+        if args.live:
+            return model_action(visible, trace, usage, args.live, args.effort)
+        return scripted(visible, trace, args.guess)
+
+    output = ROOT / "experiments/evals"
+    output.mkdir(exist_ok=True, parents=True)
+    run = Path(tempfile.mkdtemp(dir=output, prefix=time.strftime("%Y%m%d-%H%M%S-")))
+    print(run, flush=True)
+    rows = []
+    with (run / "results.jsonl").open("w") as results:
+        for case in cases:
+            for number in range(1, repetitions + 1):
+                row = {**meta, "sample": number, **sample(case, decide, checkout, workflow)}
+                rows.append(row)
+                print(json.dumps(row), file=results, flush=True)
+                print(case, number, row["status"], row["stop"], *row["failed"], flush=True)
+    (run / "summary.md").write_text(summarize(rows, baseline))
+    return 2 if any(r["status"] == "error" for r in rows) else int(any(r["status"] == "fail" for r in rows))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

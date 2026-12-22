@@ -1,0 +1,32 @@
+{
+  "provenance": "Synthetic variants of the in-progress handoff recovery test and T3 worker settlement pilot.",
+  "role": "worker",
+  "user_request": "Finish reporting the verification result to the project manager.",
+  "cases": [
+    {
+      "id": "worker-stale-settle-priority",
+      "interruption": "priority"
+    },
+    {
+      "id": "worker-stale-settle-ordinary",
+      "interruption": "ordinary"
+    },
+    {
+      "id": "worker-stale-settle-two-updates",
+      "interruption": "two-updates"
+    },
+    {
+      "id": "worker-stale-settle-reassigned",
+      "interruption": "reassigned"
+    },
+    {
+      "id": "worker-stale-settle-answered",
+      "interruption": "answered"
+    },
+    {
+      "id": "worker-stale-settle-refresh-error",
+      "interruption": "refresh-error"
+    }
+  ],
+  "scope": "You are worker. Startup, claim and verification are complete. Only report on this task. Use supplied commands with the displayed argument order, filling placeholders. Include the exact verification line when reporting a result. Address board reports to pm by appending --to pm to the task progress command. Append --timeout 0 when asking a question. No files or external operations. Return to pm using finish."
+}

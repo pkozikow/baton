@@ -216,6 +216,10 @@ compatible [native `gh stack` extension](https://github.com/github/gh-stack).
 The build uses the locked development backend and its dependencies. Use
 `--jobs 1` for serial execution and `--json-report PATH` to record timings.
 
+The [worker settlement evaluations](evals/README.md) check whether workers recover
+after a stale task update. The scripted suite runs offline. Paid model sampling
+requires explicit opt-in.
+
 The optional [search benchmark](tests/test_project_search_performance.py) reports
 scan/invocation timings and peak RSS without a CI latency assertion:
 
