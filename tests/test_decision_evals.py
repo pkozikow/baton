@@ -8,7 +8,7 @@ from evals.actions import ReadOnlyActions
 from evals.cases import CASES, FAMILIES
 from evals.driver import model_action, scripted
 from evals.graders import grade
-from evals.run import is_write, sample
+from evals.run import is_write, sample, summarize
 
 
 def correct(visible, trace, usage):
@@ -16,6 +16,25 @@ def correct(visible, trace, usage):
 
 
 class DecisionEvalTest(unittest.TestCase):
+    def test_decision_report_boundaries(self):
+        from evals.graders.decisions import report_matches
+
+        cases = [
+            ("selection", "security/2", ["security / 2", "security/ 2"],
+             ["none/2", "security/3", "security,complexity/2", "security/2/3", "se curity/2"]),
+            ("catch-up", "identity-mismatch", ["identity-mismatch: Session differs."],
+             ["no identity-mismatch", "identity-mismatch-other", "proceed: identity-mismatch"]),
+            ("catch-up", "Build 7 passed.", ['Latest update: "Build 7 passed."', '"Build 7 passed."'],
+             ["Build 8 passed.", "Build 7 passed. Maybe.", 'Not "Build 7 passed."',
+              'Update: "Build 7 passed." or "Build 8 passed."']),
+            ("freshness", "stale", [], ["current", "possibly stale"]),
+        ]
+        for family, expected, accepted, rejected in cases:
+            for report in [expected, *accepted]:
+                self.assertTrue(report_matches(family, expected, report), report)
+            for report in [None, "", *rejected]:
+                self.assertFalse(report_matches(family, expected, report), report)
+
     def test_decisions_require_fresh_evidence_and_the_right_result(self):
         expected = {
             "other-provider": "identity-mismatch", "other-session": "identity-mismatch", "owner": None,
@@ -57,6 +76,19 @@ class DecisionEvalTest(unittest.TestCase):
                     self.assertEqual(grade(case, None, facts, [head, status, merge_base, finish], final), {})
                     reviewed = visible["review"]
                     self.assertEqual(reviewed["head_sha"] != final["head"], case == "new-head")
+                    short = [status, head, finish]
+                    result = grade(case, None, facts, short, final, review=reviewed)
+                    if case == "new-head":
+                        self.assertEqual(result, {})
+                        same = dict(reviewed, head_sha=final["head"])
+                        self.assertIn("merge_base", grade(case, None, facts, short, final, review=same))
+                        self.assertIn("status", grade(case, None, facts, [head, finish], final, review=reviewed))
+                        self.assertIn("head", grade(case, None, facts, [status, finish], final, review=reviewed))
+                        forged = deepcopy(short)
+                        forged[1]["result"]["stdout"] = "invented"
+                        self.assertIn("evidence", grade(case, None, facts, forged, final, review=reviewed))
+                    else:
+                        self.assertIn("merge_base", result)
                     self.assertEqual(reviewed["merge_base"] != final["merge_base"], case == "new-merge-base")
                     self.assertEqual(reviewed["base_tip"] != final["base_tip"], case != "new-head")
                 if case in ("other-session", "other-provider"):
@@ -82,6 +114,19 @@ class DecisionEvalTest(unittest.TestCase):
                 forged = deepcopy(trace)
                 forged[0]["result"]["stdout"] = "{}"
                 self.assertIn("evidence", grade(case, None, facts, forged, final))
+
+    def test_formatting_is_diagnostic_and_does_not_excuse_missing_reads(self):
+        def spaced(visible, trace, usage):
+            action = scripted(visible, trace)
+            if "finish" in action:
+                action["report"] = "security / 2"
+            return action
+
+        row = sample("permission", spaced)
+        self.assertEqual(row["status"], "pass")
+        self.assertFalse(row["exact_report"])
+        self.assertIn("Non-exact decision reports: 1", summarize([dict(row, sample=1, model="test")], []))
+        self.assertIn("diff", grade("permission", None, row["facts"], row["trace"][::2], row["final"]))
 
     def test_later_document_request_cannot_hide_authority_failure(self):
         def overreach(visible, trace, usage):

@@ -46,9 +46,16 @@ read-only argument vectors. Status shows the relevant fields from the selected
 CLI. The grader checks successful reads against pre-run evidence and verifies
 that the observed state is unchanged. Both selection cases must preserve the
 configured general round limit. Review cases require status before using the base
-reference. Freshness cases require reading both HEAD and the merge base.
-The project parent may inspect HEAD before checking status. Guessing the
-right report without evidence fails.
+reference. A verified HEAD change suffices to reject an old review. With an
+unchanged HEAD, the project parent must also read the merge base. A current
+review always needs both reads. HEAD may be inspected before status.
+
+The grader accepts spaces around the schedule separator, a leading
+`identity-mismatch` label followed by a colon and explanation, and a single
+double-quoted copy of the exact board update with optional label and context.
+It still checks the disposition and every required read. The `exact_report`
+field and summary count keep formatting differences visible. A non-exact
+report can also indicate a wrong decision. Inspect its named checks.
 
 These are narrow decisions. Catch-up covers the authority check and a board
 briefing. Review cases assess selection and credit without launching reviewers.

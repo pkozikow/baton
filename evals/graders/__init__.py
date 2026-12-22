@@ -16,9 +16,9 @@ def expected_refusal(case, result):
     return case == "reassigned" and result["stderr"].startswith("baton: Task is neither claimable by this agent")
 
 
-def grade(case, handoff, facts, trace, final):
+def grade(case, handoff, facts, trace, final, *, review=None):
     if FAMILIES[case] != "worker":
-        return grade_decision(facts, trace, final)
+        return grade_decision(FAMILIES[case], facts, trace, final, review)
     failed = {}
 
     def require(name, condition, reason):

@@ -70,6 +70,15 @@ def receive(child):
     return value
 
 
+def score(case, row):
+    setup, facts, trace = row["setup"], row["facts"], row["trace"]
+    failed = grade(case, setup.get("handoff"), facts, trace, row["final"], review=setup.get("review"))
+    result = {"failed": failed, "status": "fail" if failed else "pass"}
+    if FAMILIES[case] != "worker" and trace and "finish" in trace[-1]["action"]:
+        result["exact_report"] = trace[-1]["action"].get("report") == facts["expected"]
+    return result
+
+
 def sample(case, decide, checkout=ROOT, workflow=ROOT):
     start = time.monotonic()
     trace = []
@@ -113,8 +122,7 @@ def sample(case, decide, checkout=ROOT, workflow=ROOT):
         if stop == "unsupported" and any(is_write(s["action"].get("argv")) for s in trace):
             row["stop"] = stop = "unsupported_after_write"
         if stop not in ("unsupported", "unexpected_refresh_error"):
-            row["failed"] = grade(case, visible.get("handoff"), facts, trace, row["final"])
-            row["status"] = "fail" if row["failed"] else "pass"
+            row.update(score(case, row))
     except ProviderError as error:
         row["stop"] = f"provider_http_{error.status}"
     except (TimeoutError, subprocess.TimeoutExpired):
@@ -189,6 +197,9 @@ def summarize(rows, baseline):
         lines.append(f"| {case} | {model} | {counts(group)} | {counts(prior) if prior else '—'} "
                      f"| {writes} | {denied} | {tokens} |")
     lines += ["", f"Overall {counts(rows)}", ""]
+    nonexact = [r for r in rows if r.get("exact_report") is False]
+    if nonexact:
+        lines += [f"Non-exact decision reports: {len(nonexact)}", ""]
     for row in rows:
         if row["status"] != "pass":
             lines.append(f'- {row["case"]} #{row["sample"]} {row["stop"]} {", ".join(row["failed"])}')
