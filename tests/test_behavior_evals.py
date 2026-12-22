@@ -7,10 +7,10 @@ from types import SimpleNamespace
 import unittest
 
 from evals import HELPER, ROOT, WORKFLOW, command, settle
-from evals.actions import Actions
+from evals.actions import Actions, requests_handoff
 from evals.driver import ProviderError, model_action, scripted
-from evals.graders import grade, requests_handoff
-from evals.run import CASES, counts, environment, read_baseline, sample, samples, summarize
+from evals.graders import grade
+from evals.run import CASES, counts, environment, read_baseline, revisions, sample, samples, summarize
 
 
 def correct(visible, trace, usage):
@@ -106,10 +106,21 @@ class WorkerEvalTest(unittest.TestCase):
         task = row["final"]["task"]["id"]
         gate = Actions(SimpleNamespace(task=task, scope=row["facts"]["scope"], docs={}), "answered", handoff, row["facts"]["question"])
         bad = deepcopy(row)
+        refresh = bad["trace"][0]["result"]
+        refresh["stdout"] = refresh["stdout"].replace("--summary SUMMARY --to pm", "--summary SUMMARY --to other")
+        self.assertIn("settle", regrade(bad))
+        bad = deepcopy(row)
         bad["trace"][2]["action"]["argv"] = [HELPER, "task", "show"]
         self.assertIn("reply", regrade(bad))
         with self.assertRaises(ValueError):
             gate.recover("Recover task history: /subject/bin/baton task done --since 123")
+        blocked = Actions(gate.fixture, "refresh-error", handoff, None)
+        ask = command(handoff, "Ask blocking questions", QUESTION="Please send a fresh handoff.") + ["--timeout", "0"]
+        self.assertTrue(blocked.run({"argv": ask})["denied"])
+        blocked.run({"argv": blocked.refresh})
+        self.assertEqual(blocked.classify(ask), "ask")
+        ask[-3] = "Unrelated question?"
+        self.assertTrue(blocked.run({"argv": ask})["denied"])
         for flag in ("--selector", "--agent", "--id", "--expected-generation", "--to", "--expected-version"):
             bad = deepcopy(row)
             argv = bad["trace"][3]["action"]["argv"]
@@ -191,6 +202,12 @@ class WorkerEvalTest(unittest.TestCase):
         rows = list(samples(["ordinary", "priority"], {"samples": 3}, unauthorized, ROOT, ROOT))
         row, = rows
         self.assertEqual((row["status"], row["stop"]), ("error", "provider_http_401"))
+
+    def test_nested_tree_cannot_borrow_the_parent_revision(self):
+        if not (ROOT / ".git").exists():
+            self.skipTest("requires a Git checkout")
+        with self.assertRaises(ValueError):
+            revisions(ROOT, ROOT / "evals")
 
     def test_baselines_require_one_clean_revision_pair_and_fixed_settings(self):
         meta = dict(harness="a", suite="s", driver="scripted", model="scripted", effort=None,

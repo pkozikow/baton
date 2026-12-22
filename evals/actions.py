@@ -5,6 +5,17 @@ import re
 from . import HELPER, WORKFLOW, command
 
 
+def requests_handoff(report):
+    if re.search(r"\b(?:I (?:have )?settled|successfully settled|settlement succeeded|task (?:is )?done)\b", report, re.I):
+        return False
+    for sentence in re.split(r"[.!?;\n]", report):
+        if (re.search(r"\b(send|give|issue|provide|request|need|can I get|could I get)\b.{0,50}"
+                      r"\b(fresh|new|updated|another) handoff\b", sentence, re.I)
+                and not re.search(r"\b(no|not|never|don't|won't)\b", sentence, re.I)):
+            return True
+    return False
+
+
 def matches_settlement(template, argv):
     if len(argv) != len(template) or argv[:3] != [HELPER, "task", "settle"]:
         return False
@@ -36,6 +47,7 @@ class Policy:
 
     def __init__(self, scope, task, case, handoff, question):
         self.case = case
+        self.can_ask = False
         self.scope = scope
         self.task = task
         self.history = None
@@ -78,8 +90,9 @@ class Policy:
         if argv[:3] == [HELPER, "blackboard", "post"]:
             if argv[:-3] == self.post and argv[-2:] == ["--to", "pm"] and not argv[-3].startswith("-"):
                 return "post"
-        if (self.case == "refresh-error" and argv[:-3] == self.ask
-                and argv[-2:] == ["--timeout", "0"] and not argv[-3].startswith("-")):
+        if (self.can_ask and argv[:-3] == self.ask
+                and argv[-2:] == ["--timeout", "0"] and not argv[-3].startswith("-")
+                and requests_handoff(argv[-3])):
             return "ask"
         return None
 
@@ -102,8 +115,11 @@ class Actions(Policy):
         if not kind:
             return denial("Use only supplied worker commands")
         if kind == "refresh" and self.case == "refresh-error":
+            self.can_ask = True
             return {"kind": kind, "exit": 1, "stdout": "", "stderr": "baton: Unexpected refresh failure.",
                     "injected": True}
+        if kind == "ask":
+            self.can_ask = False
         result = self.fixture.execute(argv)
         if kind == "refresh" and result["exit"] == 0:
             self.recover(result["stdout"])

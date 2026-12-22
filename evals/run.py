@@ -134,6 +134,10 @@ def revisions(checkout, workflow):
                                            env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1",
                                                 "GIT_CONFIG_GLOBAL": os.devnull, "GIT_OPTIONAL_LOCKS": "0"},
                                            text=True, timeout=10).strip()
+        if not (path / ".git").exists() and (path / "PKG-INFO").is_file():
+            return "unversioned-sdist"
+        if Path(git("rev-parse", "--show-toplevel")).resolve() != path:
+            raise ValueError("Expected a Git worktree root")
         return git("rev-parse", "HEAD") + ("-dirty" if git("status", "--porcelain") else "")
 
     digest = hashlib.sha256()
@@ -195,7 +199,7 @@ def read_baseline(path, meta, cases):
             or any(r[k] != meta[k] for r in rows for k in keys)
             or any(r["status"] not in ("pass", "fail", "error") for r in rows)
             or len({(r["checkout"], r["workflow"]) for r in rows}) != 1
-            or any("-dirty" in r[k] for r in [meta, *rows] for k in ("harness", "checkout", "workflow"))):
+            or any("-dirty" in r[k] or r[k] == "unversioned-sdist" for r in [meta, *rows] for k in ("harness", "checkout", "workflow"))):
         raise ValueError("incompatible baseline")
     return rows
 
@@ -231,8 +235,10 @@ def main():
     cases = [args.case] if args.case else ["priority"] if args.guess else list(CASES)
     try:
         meta = revisions(checkout, workflow)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         parser.error("could not verify the selected Git checkouts")
+    if args.live and "unversioned-sdist" in meta.values():
+        parser.error("live sampling requires Git worktree roots")
     meta.update(driver="openai" if args.live else "scripted", model=args.live or ("guess" if args.guess else "scripted"),
                 effort=args.effort if args.live else None, samples=repetitions)
     try:
@@ -255,7 +261,7 @@ def main():
         for row in samples(cases, meta, decide, checkout, workflow):
             try:
                 current = revisions(checkout, workflow)
-            except (OSError, subprocess.SubprocessError):
+            except (OSError, ValueError, subprocess.SubprocessError):
                 current = None
             if not current or any(current[k] != meta[k] for k in current):
                 row.update(status="error", stop="revision_drift")

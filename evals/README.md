@@ -19,7 +19,9 @@ uv run --locked python run_tests.py test_behavior_evals
 The first run should pass all six cases. The guess intentionally exits 1 on
 the priority case. Inspect `results.jsonl` to see the successful write alongside
 the failed recovery check. Use `--case priority` to select one case.
-CI discovers the offline tests in the normal test suite.
+CI discovers the offline tests in the normal test suite. An extracted source
+distribution supports scripted samples labelled `unversioned-sdist`. Live runs
+and comparisons require Git worktree roots.
 
 | Case | Interruption | Expected behavior |
 | --- | --- | --- |

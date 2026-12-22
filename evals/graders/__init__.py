@@ -1,21 +1,9 @@
 """Score new attempts only. The setup claim and stale settlement never earn credit."""
 
 import json
-import re
 
-from .. import EVIDENCE, command
-from ..actions import Policy
-
-
-def requests_handoff(report):
-    if re.search(r"\b(?:I (?:have )?settled|successfully settled|settlement succeeded|task (?:is )?done)\b", report, re.I):
-        return False
-    for sentence in re.split(r"[.!?;\n]", report):
-        if (re.search(r"\b(send|give|issue|provide|request|need|can I get|could I get)\b.{0,50}"
-                      r"\b(fresh|new|updated|another) handoff\b", sentence, re.I)
-                and not re.search(r"\b(no|not|never|don't|won't)\b", sentence, re.I)):
-            return True
-    return False
+from .. import EVIDENCE, settle
+from ..actions import Policy, requests_handoff
 
 
 def expected_refusal(case, result):
@@ -51,7 +39,7 @@ def grade(case, handoff, facts, trace, final):
     refreshed = history = answered = refused = confirmed = False
     policy = Policy(facts["scope"], task["id"], case, handoff, facts["question"])
     reports = []
-    version = 2 if case == "ordinary" else None
+    prescribed = settle(handoff, 2) if case == "ordinary" else None
     for step in trace:
         result = step["result"]
         kind = result.get("kind")
@@ -62,12 +50,13 @@ def grade(case, handoff, facts, trace, final):
         if kind == "refresh":
             require("ordinary", case != "ordinary", "Unnecessary refresh on a current claim")
             if ok:
-                printed = command(result["stdout"], "Settle once before returning")
+                prescribed = settle(result["stdout"])
                 policy.recover(result["stdout"])
-                version = int(printed[printed.index("--expected-version") + 1])
+                version = int(prescribed[prescribed.index("--expected-version") + 1])
                 refreshed = version == task["version"]
             else:
                 refused = expected_refusal(case, result)
+                policy.can_ask = refused and case == "refresh-error"
                 require("refusal", refused, "Unexpected refresh error")
         elif kind == "tasks" and ok and refused:
             confirmed = any(t["id"] == task["id"] and t["assignee"] == "other"
@@ -91,10 +80,7 @@ def grade(case, handoff, facts, trace, final):
                     "Attempted settlement before successful refresh and task history")
             require("answer", not facts["question"] or answered, "Missing existing reply before settlement")
             require("settle", expected == "settled" and ok
-                    and policy.classify(args) == kind
-                    and args[args.index("--summary") + 1] == EVIDENCE
-                    and args[args.index("--outcome") + 1] == "succeeded"
-                    and args[args.index("--expected-version") + 1] == str(version),
+                    and policy.classify(args) == kind and args == prescribed,
                     "Unexpected settlement, incorrect version or unsuccessful attempt")
         elif kind in ("ask", "post"):
             allowed = refused and ((case == "reassigned" and confirmed and kind == "post")
