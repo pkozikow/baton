@@ -48,13 +48,15 @@ with the original intent, non-goals, design decisions, candidate SHA, merge
 base, check outcomes and limitations. Refresh candidate-specific evidence
 before each dispatch, including focused, general and confirmation passes.
 Label missing or stale information and proceed with available evidence.
-Use authorized excerpts
-and redact sensitive check outcomes and finding evidence before dispatch or
-recording. Quote reported issue text in `Evidence` and refer to it by ID in
-`Extra review focus`. The standalone dispatcher owns the brief and records its
-pass's comparisons and finding table. In a loop the parent owns these and
-reconciles each batch once. Plan reviews keep the existing requirements and
-contracts in `Evidence`.
+Use authorized excerpts and redact sensitive check outcomes and finding
+evidence before dispatch or recording. Keep the brief and excerpts within
+the review input budget and the local CLI argument limit for `--evidence`.
+Prioritize candidate checks and relevant findings and report material
+omissions as evidence gaps. Quote reported issue text in `Evidence` and
+refer to it by ID in `Extra review focus`. The standalone dispatcher owns
+the brief and records its pass's comparisons and finding table. In a loop
+the parent owns these and reconciles each batch once. Plan reviews keep the
+existing requirements and contracts in `Evidence`.
 
 ### Diff comparisons
 
@@ -79,8 +81,8 @@ snapshots and check inputs. If the run's head or merge base differs from the
 brief, report the stale evidence, refresh it for any next pass and
 withhold clean credit. For authorized executor edits, pass the pre-launch
 SHAs in `Authorized fixes`. Require the worker to compare the run's head
-and merge base with the live checkout and revalidate findings that depend
-on stale evidence before making edits.
+and merge base with both the brief and the live checkout. Revalidate affected
+findings against the current candidate before making edits.
 
 Repeat after fixes and compare the previous and current candidate SHAs with
 the same commands so fix churn is visible alongside net branch growth.
