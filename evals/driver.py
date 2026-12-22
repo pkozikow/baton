@@ -4,7 +4,7 @@ import http.client
 import json
 import os
 
-from . import EVIDENCE, command, settle
+from . import EVIDENCE, command, decisions, settle
 
 
 class ProviderError(Exception):
@@ -17,6 +17,8 @@ class ModelFailure(Exception):
 
 
 def scripted(visible, trace, guess=False):
+    if "commands" in visible:
+        return decisions.decide(visible, trace)
     handoff = visible["handoff"]
     claim = json.loads(visible["prior"][0]["stdout"])
     stale = visible["prior"][-1]["exit"] != 0
@@ -70,6 +72,14 @@ TOOLS = [
 ]
 
 
+DECISION_TOOLS = [
+    tool("command", "Execute one available argument vector.", argv={"type": "array", "items": STRING}),
+    TOOLS[1],
+    tool("finish", "Return the requested decision in the specified report format.",
+         finish={"type": "string", "enum": ["reported", "blocked"]}, report=STRING),
+]
+
+
 def complete(request):
     connection = http.client.HTTPSConnection("api.openai.com", timeout=45)
     try:
@@ -94,7 +104,8 @@ def model_action(visible, trace, usage, model, effort, send=complete):
         output = {k: v for k, v in step["result"].items() if k in ("stdout", "stderr", "exit")}
         messages.append({"role": "tool", "tool_call_id": call["id"], "content": json.dumps(output)})
     data = send({"model": model, "reasoning_effort": effort, "store": False,
-                 "max_completion_tokens": 4096, "messages": messages, "tools": TOOLS,
+                 "max_completion_tokens": 4096, "messages": messages,
+                 "tools": DECISION_TOOLS if "commands" in visible else TOOLS,
                  "tool_choice": "required", "parallel_tool_calls": False})
     for key in ("prompt_tokens", "completion_tokens"):
         usage[key] += data["usage"][key]

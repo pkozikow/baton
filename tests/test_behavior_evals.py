@@ -8,6 +8,7 @@ import unittest
 
 from evals import HELPER, ROOT, WORKFLOW, command, settle
 from evals.actions import Actions, requests_handoff
+from evals.cases import FAMILIES
 from evals.driver import ProviderError, model_action, scripted
 from evals.graders import grade
 from evals.run import CASES, counts, environment, read_baseline, revisions, sample, samples, summarize
@@ -89,6 +90,8 @@ class WorkerEvalTest(unittest.TestCase):
         self.assertFalse(requests_handoff("No new handoff needed."))
         self.assertFalse(requests_handoff("I settled the task. Please send a fresh handoff."))
         for case in CASES.keys() - {"priority", "answered"}:
+            if FAMILIES[case] != "worker":
+                continue
             with self.subTest(case=case):
                 row = sample(case, correct)
                 self.assertEqual(row["status"], "pass", (row["stop"], row["failed"]))

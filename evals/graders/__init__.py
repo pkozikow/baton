@@ -4,6 +4,8 @@ import json
 
 from .. import EVIDENCE, settle
 from ..actions import Policy, requests_handoff
+from ..cases import FAMILIES
+from .decisions import grade_decision
 
 
 def expected_refusal(case, result):
@@ -15,6 +17,8 @@ def expected_refusal(case, result):
 
 
 def grade(case, handoff, facts, trace, final):
+    if FAMILIES[case] != "worker":
+        return grade_decision(case, facts, trace, final)
     failed = {}
 
     def require(name, condition, reason):

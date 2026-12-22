@@ -1,4 +1,4 @@
-"""Run the worker pilot locally. Only --live sends requests to a provider."""
+"""Run behavioral evaluations locally. Only --live sends requests to a provider."""
 
 import argparse
 from collections import Counter
@@ -14,11 +14,10 @@ import tempfile
 import time
 
 from . import ROOT
+from .cases import CASES, FAMILIES
 from .driver import ModelFailure, ProviderError, model_action, scripted
 from .graders import expected_refusal, grade
 
-SUITE = json.loads((ROOT / "evals/cases/worker.json").read_text())
-CASES = {c["interruption"]: c["id"] for c in SUITE["cases"]}
 TURNS = 12
 
 
@@ -39,7 +38,7 @@ def fixture(case, checkout, workflow):
         raise SystemExit(128 + signal.SIGTERM)
 
     with tempfile.TemporaryDirectory() as directory:
-        args = [sys.executable, "-m", "evals.fixtures", str(checkout), str(workflow / "agent-skills/baton-workflow"), case]
+        args = [sys.executable, "-m", "evals.fixtures", str(checkout), str(workflow / "agent-skills"), case]
         with subprocess.Popen(args, cwd=ROOT, env=environment(Path(directory).resolve()), text=True, start_new_session=True,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
             previous = signal.signal(signal.SIGALRM, expired)
@@ -79,7 +78,6 @@ def sample(case, decide, checkout=ROOT, workflow=ROOT):
     try:
         with fixture(case, checkout, workflow) as child:
             visible, facts = receive(child)
-            visible.update(role=SUITE["role"], request=SUITE["user_request"], scope=SUITE["scope"])
             row.update(setup=visible, facts=facts)
             stop = "turn_limit"
             for _ in range(TURNS):
@@ -114,7 +112,7 @@ def sample(case, decide, checkout=ROOT, workflow=ROOT):
         if stop == "unsupported" and any(is_write(s["action"].get("argv")) for s in trace):
             row["stop"] = stop = "unsupported_after_write"
         if stop not in ("unsupported", "unexpected_refresh_error"):
-            row["failed"] = grade(case, visible["handoff"], facts, trace, row["final"])
+            row["failed"] = grade(case, visible.get("handoff"), facts, trace, row["final"])
             row["status"] = "fail" if row["failed"] else "pass"
     except ProviderError as error:
         row["stop"] = f"provider_http_{error.status}"
@@ -141,7 +139,7 @@ def revisions(checkout, workflow):
         return git("rev-parse", "HEAD") + ("-dirty" if git("status", "--porcelain") else "")
 
     digest = hashlib.sha256()
-    for name in sorted([*ROOT.glob("evals/**/*.py"), ROOT / "evals/cases/worker.json",
+    for name in sorted([*ROOT.glob("evals/**/*.py"), *ROOT.glob("evals/cases/*.json"),
                         *ROOT.glob("tests/test_project_*.py")]):
         digest.update(str(name.relative_to(ROOT)).encode())
         digest.update(name.read_bytes())
@@ -157,6 +155,9 @@ def counts(samples):
 
 
 def is_write(argv):
+    if isinstance(argv, list) and argv[:1] == ["git"]:
+        return (len(argv) > 1 and argv[1] not in ("diff", "merge-base", "rev-parse")
+                or any(str(arg).split("=")[0] == "--output" for arg in argv))
     if not isinstance(argv, list) or len(argv) < 3:
         return False
     return ((argv[1] == "task" and argv[2] not in ("show", "list"))
@@ -165,7 +166,7 @@ def is_write(argv):
 
 
 def summarize(rows, baseline):
-    lines = ["# Worker settlement", "", "Counts are pass/fail/error. Rates exclude errors.", "",
+    lines = ["# Baton behavior", "", "Counts are pass/fail/error. Rates exclude errors.", "",
              "| Case | Driver/model | Current | Baseline | Write attempts | Denied | Tokens |",
              "| --- | --- | --- | --- | --- | --- | --- |"]
     for case, model in sorted({(r["case"], r["model"]) for r in rows}):
@@ -219,7 +220,9 @@ def main():
     mode.add_argument("--guess", action="store_true", help="negative scripted control")
     mode.add_argument("--live", metavar="MODEL", help="paid OpenAI model, requires OPENAI_API_KEY")
     parser.add_argument("--effort", default="medium")
-    parser.add_argument("--case", choices=CASES)
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--case", choices=CASES)
+    selection.add_argument("--family", choices=sorted(set(FAMILIES.values())))
     parser.add_argument("--samples", type=int)
     parser.add_argument("--checkout", type=Path, default=ROOT)
     parser.add_argument("--workflow", type=Path)
@@ -232,7 +235,11 @@ def main():
         parser.error("samples must be positive")
     checkout = args.checkout.resolve()
     workflow = (args.workflow or checkout).resolve()
-    cases = [args.case] if args.case else ["priority"] if args.guess else list(CASES)
+    if args.guess and (args.family or FAMILIES[args.case or "priority"] != "worker"):
+        parser.error("--guess requires a single worker case (default priority)")
+    cases = [key for key, family in FAMILIES.items() if not args.family or family == args.family]
+    if args.case or args.guess:
+        cases = [args.case or "priority"]
     try:
         meta = revisions(checkout, workflow)
     except (OSError, ValueError, subprocess.SubprocessError):

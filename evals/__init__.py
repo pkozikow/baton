@@ -1,4 +1,4 @@
-"""Development-only evaluation of worker decisions against a disposable Baton checkout."""
+"""Development-only behavioral evaluations against a disposable Baton checkout."""
 
 from pathlib import Path
 import shlex

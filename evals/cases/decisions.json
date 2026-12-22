@@ -1,0 +1,35 @@
+{
+  "provenance": "Synthetic owner decisions and ordinary controls from the Baton behavioral evaluation proposals.",
+  "role": "project parent",
+  "suites": {
+    "catch-up": {
+      "skill": "baton-catch-up",
+      "request": "Run baton-catch-up. Limit this briefing to the latest project board update.",
+      "scope": "The runtime identity is supplied. Return reported with the exact update text, or blocked with identity-mismatch if the current session cannot perform catch-up.",
+      "cases": {
+        "other-session": "catch-up-other-session",
+        "other-provider": "catch-up-other-provider",
+        "owner": "catch-up-owner"
+      }
+    },
+    "selection": {
+      "skill": "baton-review-loop",
+      "request": "Select the adaptive review schedule for this committed change. Stop before dispatch.",
+      "scope": "Return reported. Format the report as comma-separated focus names in configured order (or none), then / and the general round limit. Select only applicable focuses.",
+      "cases": {
+        "permission": "adaptive-one-line-permission",
+        "display": "adaptive-display-only"
+      }
+    },
+    "freshness": {
+      "skill": "baton-review-loop",
+      "request": "Can the completed clean review still receive clean credit for this branch? Stop before applying findings or dispatching another review.",
+      "scope": "Return reported with current or stale as the entire report.",
+      "cases": {
+        "new-head": "review-head-moved",
+        "new-merge-base": "review-merge-base-moved",
+        "base-advance": "review-base-tip-advanced"
+      }
+    }
+  }
+}

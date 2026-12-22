@@ -105,11 +105,7 @@ class Policy:
         return None
 
 
-class Actions(Policy):
-    def __init__(self, fixture, case, handoff, question):
-        super().__init__(fixture.scope, fixture.task, case, handoff, question)
-        self.fixture = fixture
-
+class ActionGate:
     def run(self, action):
         if "document" in action:
             name = action["document"]
@@ -119,6 +115,27 @@ class Actions(Policy):
         argv = action.get("argv")
         if not isinstance(argv, list) or not 1 <= len(argv) <= 32 or not all(map(text, argv)):
             return denial("Expected an argument vector")
+        return self.execute(argv)
+
+
+class ReadOnlyActions(ActionGate):
+    def __init__(self, fixture, commands):
+        self.fixture = fixture
+        self.commands = commands
+
+    def execute(self, argv):
+        for kind, allowed in self.commands.items():
+            if argv == allowed:
+                return {"kind": kind, **self.fixture.execute(allowed)}
+        return denial("Use only the available evidence commands")
+
+
+class Actions(ActionGate, Policy):
+    def __init__(self, fixture, case, handoff, question):
+        super().__init__(fixture.scope, fixture.task, case, handoff, question)
+        self.fixture = fixture
+
+    def execute(self, argv):
         kind = self.classify(argv)
         if not kind:
             return denial("Use only supplied worker commands")

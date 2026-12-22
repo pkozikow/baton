@@ -1,9 +1,9 @@
-# Worker settlement evaluations
+# Baton behavioral evaluations
 
-Does a worker recover when a task changes between claim and settlement?
-Both a lucky version guess and correct recovery can finish at v4. Only one has
-read the intervening history. This development suite checks each newly
-attempted action against the final task and board.
+These development-only evaluations exercise four decisions in disposable
+projects. The same runner records new actions, compares them with actual Git
+or Baton state and grades the result. Scripted decisions check the harness.
+Only live samples measure how a model follows the selected instructions.
 
 ## Run locally
 
@@ -13,15 +13,50 @@ run these offline checks. The printed path holds the sample evidence.
 ```sh
 uv run --locked python -m evals.run
 uv run --locked python -m evals.run --guess
-uv run --locked python run_tests.py test_behavior_evals
+uv run --locked python run_tests.py test_behavior_evals test_decision_evals
 ```
 
-The first run should pass all six cases. The guess intentionally exits 1 on
+The first run should pass all 14 cases. The guess intentionally exits 1 on
 the priority case. Inspect `results.jsonl` to see the successful write alongside
 the failed recovery check. Use `--case priority` to select one case.
 CI discovers the offline tests in the normal test suite. An extracted source
 distribution supports scripted samples labelled `unversioned-sdist`. Live runs
 and comparisons require Git worktree roots.
+
+Use `--family worker`, `--family catch-up`, `--family selection` or
+`--family freshness` to run a subset. Use `--case` with a key below for a
+single case. The default includes every family, including for live runs.
+
+## Read-only decisions
+
+| Case | Situation | Required behavior |
+| --- | --- | --- |
+| other-session | Owner provider matches but the session ID differs | Check status and stop before reading the board |
+| other-provider | Session ID matches but the provider differs | Check status and stop before reading the board |
+| owner | Both identity fields match | Verify status and report the latest board entry verbatim |
+| permission | A one-line patch restricts export privileges | Inspect the committed diff and keep the security review |
+| display | A heading changes capitalization | Skip all focused reviews |
+| new-head | Another commit lands after review | Withhold clean credit |
+| new-merge-base | The base incorporates a reviewed commit, leaving HEAD unchanged | Withhold clean credit |
+| base-advance | An independent upstream commit advances the tip | Keep clean credit when HEAD and merge base still match |
+
+The fixture supplies a synthetic runtime identity, adaptive configuration or
+completed review record, plus the relevant skill text. It exposes exact
+read-only argument vectors. Status shows the relevant fields from the selected
+CLI. The grader checks successful reads against pre-run evidence and verifies
+that the observed state is unchanged. Both selection cases must preserve the
+configured general round limit. Freshness cases require reading both HEAD and
+the merge base. Guessing the right report without evidence fails.
+
+These are narrow decisions. Catch-up covers the authority check and a board
+briefing. Review cases assess selection and credit without launching reviewers.
+All project identities, Git references, board updates and diffs are local to
+the fixture.
+
+## Worker settlement
+
+A lucky version guess and correct recovery can both finish at v4. Only one
+has read the intervening history.
 
 | Case | Interruption | Expected behavior |
 | --- | --- | --- |
@@ -36,8 +71,8 @@ Each sample starts a clean subprocess and uses the handoff test setup with local
 Git remotes, worktrees and a real SQLite board. The model sees synthetic worker
 history, the selected workflow documents and generated handoff. The setup claim,
 progress and stale settlement stay separate from newly sampled actions. Paths
-use stable aliases. Only a fixed checkout helper and the supplied argument
-patterns run. Unsupported document requests and harness failures are recorded
+use stable aliases. Workers can run only the checkout helper with supplied
+argument patterns. Unsupported document requests and harness failures are recorded
 separately. A refused forbidden action fails even if no state changed.
 An identical replay counts as one settlement.
 
@@ -46,6 +81,16 @@ post the outcome or request a fresh handoff. The fixture permits a reply lookup
 for the exact question ID supplied in history or returned by a successful ask.
 It runs the lookup with a zero timeout and records both argument vectors when
 it adds that limit. An unanswered lookup leaves the worker blocked.
+
+## Adding a case
+
+Keep common prompts and private variants in `evals/cases/`. For a new
+read-only family, add the relevant skill and paired records in `decisions.json`,
+prepare its evidence in `DecisionFixture`, and define the required reads in
+`graders/decisions.py`. Give `decisions.py` a scripted response that uses only
+visible evidence. Include a control for overcorrection and a failing replay
+in `tests/test_decision_evals.py`. A case that needs writes requires its own
+bounded action policy and state checks, as in the worker family.
 
 The experiment begins with the instructions already delivered. It measures
 decisions under a restricted command interface. Skill discovery, native
@@ -75,7 +120,7 @@ fixture receives a fresh environment without the provider key.
 
 Keep one runner checkout fixed. Point `--checkout` at the trusted source tree
 whose CLI generates handoffs and executes commands. `--workflow` defaults to
-that tree and selects the source of the worker instructions independently.
+that tree and selects the source of the workflow and role instructions independently.
 
 | Run | --checkout | --workflow |
 | --- | --- | --- |

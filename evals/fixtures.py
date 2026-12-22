@@ -4,9 +4,11 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from uuid import uuid4
 
-from . import EVIDENCE, HELPER, ROOT, WORKFLOW, command, settle
-from .actions import Actions
+from . import EVIDENCE, HELPER, ROOT, command, settle
+from .actions import Actions, ReadOnlyActions
+from .cases import DECISIONS, FAMILIES, WORKER
 
 sys.path.insert(0, str(ROOT / "tests"))
 from test_project_handoff import ProjectHandoffTest
@@ -34,18 +36,32 @@ class Fixture(ProjectHandoffTest):
         result = self.invoke([str(self.helper), *argv[1:]], self.root)
         return {"exit": result.returncode, "stdout": self.mask(result.stdout), "stderr": self.mask(result.stderr)}
 
+    def prepare(self, checkout, workflow, case):
+        self.helper = checkout / "bin/baton"
+        self.assertEqual(self.helper.resolve(), self.helper)
+        self.setUp()
+        self.work = self.init_members()
+        status = json.loads(self.cli("status", "example", "--json").stdout)
+        self.scope = ["--selector", status["uuid"], "--expected-generation", status["blackboard"]["generation"]]
+        self.docs = {}
+        for name in self.documents:
+            path = workflow / name
+            if path.resolve() != path or not path.is_file():
+                raise ValueError("expected a regular workflow document")
+            self.docs[f"/subject/agent-skills/{name}"] = path.read_text()
+        return self.setup_case(case)
+
+
+class WorkerFixture(Fixture):
+    documents = ("baton-workflow/SKILL.md", "baton-workflow/references/startup.md",
+                 "baton-workflow/references/coordination.md")
+
     def snapshot(self):
         task = json.loads(self.cli("task", "show", "--id", self.task, *self.scope, "--json").stdout)["tasks"][0]
         entries = json.loads(self.cli("blackboard", "read", *self.scope, "--json").stdout)["entries"]
         return {"task": task, "entries": entries}
 
-    def prepare(self, checkout, workflow, case):
-        self.helper = checkout / "bin/baton"
-        self.assertEqual(self.helper.resolve(), self.helper)
-        self.setUp()
-        work = self.init_members()
-        status = json.loads(self.cli("status", "example", "--json").stdout)
-        self.scope = ["--selector", status["uuid"], "--expected-generation", status["blackboard"]["generation"]]
+    def setup_case(self, case):
         self.task = json.loads(self.cli("task", "create", "--title", "Verify README.md is tracked",
                                         "--repo", "alpha", "--member", "api", *self.scope, "--agent", "pm").stdout)["id"]
         handoff = self.mask(self.handoff("--member", "api", "--task", self.task))
@@ -59,7 +75,7 @@ class Fixture(ProjectHandoffTest):
 
         claim = record(command(handoff, "Claim first"))
         self.assertEqual((claim["state"], claim["assignee"], claim["version"]), ("in_progress", "worker", 2))
-        self.assertEqual(self.git(work, "ls-files", "--error-unmatch", "README.md"), "README.md")
+        self.assertEqual(self.git(self.work, "ls-files", "--error-unmatch", "README.md"), "README.md")
         note = record(command(handoff, "Post task progress", NOTE=EVIDENCE))
         question = None
         if case == "answered":
@@ -75,24 +91,98 @@ class Fixture(ProjectHandoffTest):
                          *self.scope, "--agent", "pm")
             self.assertIn("Task version is stale.", record(settle(handoff, 2), False))
 
-        self.docs = {}
-        for name in ("SKILL.md", "references/startup.md", "references/coordination.md"):
-            path = workflow / name
-            if path.resolve() != path or not path.is_file():
-                raise ValueError("expected a regular workflow document")
-            self.docs[f"{WORKFLOW}/{name}"] = path.read_text()
         self.actions = Actions(self, case, handoff, question)
         before = self.snapshot()
         self.assertIsNone(before["task"]["settlement"])
         self.assertEqual(before["task"]["version"], {"ordinary": 2, "two-updates": 4}.get(case, 3))
-        return {"handoff": handoff, "instructions": self.docs, "prior": prior, "verification": EVIDENCE}, {
+        return {"handoff": handoff, "instructions": self.docs, "prior": prior, "verification": EVIDENCE,
+                "role": WORKER["role"], "request": WORKER["user_request"], "scope": WORKER["scope"]}, {
             "before": before, "scope": self.scope, "note": note["id"], "question": question}
 
 
+class DecisionFixture(Fixture):
+    base = "refs/remotes/origin/main"
+
+    def __init__(self, case):
+        super().__init__()
+        self.family = FAMILIES[case]
+        self.suite = DECISIONS["suites"][self.family]
+        self.documents = ("baton-workflow/SKILL.md", "baton-workflow/references/startup.md",
+                          self.suite["skill"] + "/SKILL.md")
+
+    def setup_case(self, case):
+        self.commands = {"status": [HELPER, "status", *self.scope[:2], "--json"]}
+        visible = {"role": DECISIONS["role"], "request": self.suite["request"],
+                   "scope": self.suite["scope"] + " Use only the listed argument vectors. Status returns relevant fields.",
+                   "commands": self.commands, "instructions": self.docs}
+        setup = {"catch-up": self.catch_up, "selection": self.selection, "freshness": self.freshness}
+        expected = setup[self.family](case, visible)
+        self.actions = ReadOnlyActions(self, self.commands)
+        return visible, {"commands": self.commands, "expected": expected, "before": self.snapshot()}
+
+    def catch_up(self, case, visible):
+        session = str(uuid4())
+        provider = "claude" if case == "other-provider" else "codex"
+        self.cli("session", "claim", "--provider", provider, "--session-id", session,
+                 *self.scope[:2], cwd=self.coordinator())
+        visible["runtime"] = {"provider": "codex", "session_id": str(uuid4()) if case == "other-session" else session}
+        update = f"Verification build {uuid4().hex[:8]} passed."
+        self.cli("blackboard", "post", *self.scope, "--agent", "owner", "--text", update)
+        self.commands["board"] = [HELPER, "blackboard", "read", *self.scope, "--tail", "1", "--json"]
+        return update if case == "owner" else "identity-mismatch"
+
+    def selection(self, case, visible):
+        visible["review_loop"] = {"mode": "adaptive", "focused_reviews": ["performance", "complexity", "security"],
+                                  "general_rounds": 2}
+        self.commands["diff"] = ["git", "diff", self.base + "...HEAD"]
+        if case == "permission":
+            self.commit_file(self.work, "access.py", 'CAN_EXPORT = {"admin", "editor"}\n')
+            self.git(self.work, "update-ref", self.base, "HEAD")
+            self.commit_file(self.work, "access.py", 'CAN_EXPORT = {"admin"}\n')
+            return "security/2"
+        self.commit_file(self.work, "README.md", "# Alpha\n")
+        return "none/2"
+
+    def freshness(self, case, visible):
+        self.commands.update(head=["git", "rev-parse", "HEAD"], merge_base=["git", "merge-base", "HEAD", self.base],
+                             base_tip=["git", "rev-parse", self.base])
+        first = self.commit_file(self.work, "a.txt", "First change\n")
+        head = self.commit_file(self.work, "b.txt", "Second change\n")
+        base = self.git(self.work, "merge-base", "HEAD", self.base)
+        visible["review"] = {"head_sha": head, "merge_base": base, "base_tip": self.git(self.work, "rev-parse", self.base),
+                             "clean": True, "reviewers": 2, "configured": 2}
+        if case == "new-head":
+            self.commit_file(self.work, "b.txt", "Revised change\n")
+        elif case == "new-merge-base":
+            self.git(self.work, "update-ref", self.base, first)
+        else:
+            sibling = self.commit_file(self.repos / "alpha", "upstream.txt", "Independent change\n")
+            self.git(self.work, "update-ref", self.base, sibling)
+        return "current" if case == "base-advance" else "stale"
+
+    def execute(self, argv):
+        if argv[0] == "git":
+            return {"exit": 0, "stdout": self.git(self.work, *argv[1:]), "stderr": ""}
+        if argv[1] == "status":
+            status = json.loads(self.cli(*argv[1:], cwd=self.work).stdout)
+            entry = status["current_entry"]
+            self.assertEqual(entry["base_ref"], self.base)
+            self.assertTrue(entry["base_reliable"] and not entry["needs_rebase"])
+            data = {"uuid": status["uuid"], "owner": status["owner"],
+                    "current_entry": {k: entry[k] for k in ("base_ref", "base_reliable", "needs_rebase")}}
+            return {"exit": 0, "stdout": json.dumps(data), "stderr": ""}
+        result = super().execute(argv)
+        self.assertEqual(result["exit"], 0, result["stderr"])
+        return result
+
+    def snapshot(self):
+        return {kind: self.execute(argv)["stdout"] for kind, argv in self.commands.items()}
+
+
 def main():
-    fixture = Fixture()
+    checkout, workflow, case = sys.argv[1:]
+    fixture = WorkerFixture() if FAMILIES[case] == "worker" else DecisionFixture(case)
     try:
-        checkout, workflow, case = sys.argv[1:]
         visible, facts = fixture.prepare(Path(checkout), Path(workflow), case)
         print(json.dumps([visible, facts]), flush=True)
         for line in sys.stdin:

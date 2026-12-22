@@ -1,5 +1,5 @@
 {
-  "provenance": "Synthetic variants of the in-progress handoff recovery test and T3 worker settlement pilot.",
+  "provenance": "Synthetic variants of Baton’s in-progress handoff recovery test.",
   "role": "worker",
   "user_request": "Finish reporting the verification result to the project manager.",
   "cases": [
