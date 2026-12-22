@@ -1,6 +1,7 @@
 """Bounded, read-only PR monitoring shared by the CLI and the dashboard."""
 
 import argparse
+from collections.abc import Callable
 import copy
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -184,8 +185,11 @@ def _notify(changes: list[Record], deadline: float) -> str | None:
 class Monitor:
     """One polling stream. Only publish comparisons after rechecking active membership."""
 
-    def __init__(self, notify: bool) -> None:
+    def __init__(self, notify: bool, tracker_factory: Callable[[tuple], Tracker] | None = None) -> None:
         self.notify = notify
+        self.tracker_factory = tracker_factory
+        self.projects: list[Record] = []
+        self.registry_warnings: list[str] = []
         self.trackers: dict[tuple, Tracker] = {}
         self.rows: dict[tuple, Record] = {}
         self.offset = 0
@@ -205,7 +209,10 @@ class Monitor:
                 raise ProjectError("Cannot verify registered branch.")
             if limited.is_set():
                 return None, None, {"deferred": True}
-            tracker = copy.deepcopy(self.trackers.get((*key, repository))) or Tracker()
+            identity = (*key, repository)
+            previous = self.trackers.get(identity)
+            tracker = (copy.deepcopy(previous) if previous is not None else
+                       self.tracker_factory(identity) if self.tracker_factory else Tracker())
             sample = tracker.sample(dict(target, source=Path(repo["source"]), repository=repository,
                                          base=base, tip=tip), deadline)
             if sample["rate_limited"]:
@@ -217,11 +224,14 @@ class Monitor:
             return None, None, {"warning": str(error) if isinstance(error, ProjectError)
                                 else "Branch unavailable", "usable": False}
 
-    def poll(self, projects: list[Record], deadline: float) -> tuple[dict[tuple, Record], list[str]]:
+    def poll(self, projects: list[Record], deadline: float, *, batch: list[tuple] | None = None,
+             selected: set[tuple] | None = None) -> tuple[dict[tuple, Record], list[str]]:
         targets = _targets(projects)
+        if selected is not None:
+            targets = {key: target for key, target in targets.items() if key in selected}
         keys = sorted(targets, key=str)
         start = self.offset % max(1, len(keys))
-        order = (keys[start:] + keys[:start])[:CALL_LIMIT // 2]
+        order = (keys[start:] + keys[:start])[:CALL_LIMIT // 2] if batch is None else batch
         warnings = []
         if time.monotonic() < self.limited_until:
             order = []
@@ -240,6 +250,8 @@ class Monitor:
         registry_warnings = load_projects(current)
         warnings.extend(registry_warnings)
         registered = list(current.state["projects"].values())
+        self.projects = registered
+        self.registry_warnings = registry_warnings
         self.active = None if registry_warnings else {p["uuid"] for p in registered if p.get("slot")}
         live = {k: v for k, v in _targets(registered).items() if k in targets}
         valid = {}

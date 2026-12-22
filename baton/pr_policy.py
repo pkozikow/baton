@@ -1,0 +1,176 @@
+"""Evaluate verified head checks against explicit effective GitHub policy."""
+
+from dataclasses import dataclass
+from typing import Any
+
+from .pr_monitor import (_check_outcome, _more, _nodes, _object, _text,
+                         fingerprint, Unavailable)
+
+PASSING = {"SUCCESS", "NEUTRAL", "SKIPPED"}
+PENDING = {"EXPECTED", "PENDING"}
+CHECK_LIMIT = 100
+NON_STATUS_RULES = {
+    "creation", "update", "deletion", "required_linear_history", "non_fast_forward", "merge_queue",
+    "required_deployments", "required_signatures", "pull_request", "commit_message_pattern",
+    "commit_author_email_pattern", "committer_email_pattern", "commit_subject_pattern",
+    "branch_name_pattern", "tag_name_pattern", "code_scanning", "copilot_code_review",
+    "file_path_restriction", "max_file_path_length", "file_extension_restriction", "max_file_size",
+}
+
+
+@dataclass(frozen=True)
+class Policy:
+    checks: tuple[tuple[str, int | None], ...]
+    review_count: int
+    review_required: bool
+    unsupported_reviews: bool
+    up_to_date: bool
+    revision: str
+
+
+def _app(value: Any) -> int | None:
+    if value is None or type(value) is int and value == -1:
+        return None
+    if type(value) is int and value > 0:
+        return value
+    raise Unavailable("GitHub check source is unavailable")
+
+
+def _list(value: Any, limit: int = CHECK_LIMIT) -> list[Any]:
+    if not isinstance(value, list) or len(value) > limit:
+        raise Unavailable("GitHub evidence is incomplete or malformed")
+    return value
+
+
+def _bool(data: dict[str, Any], name: str, default: bool = False) -> bool:
+    value = data.get(name, default)
+    if type(value) is not bool:
+        raise Unavailable("GitHub evidence is malformed")
+    return value
+
+
+def _review_requirements(value: Any, code_owner: str) -> tuple[int, bool, bool]:
+    review = _object(value)
+    count = review.get("required_approving_review_count")
+    if type(count) is not int or not 0 <= count <= 100:
+        raise Unavailable("GitHub required review count is unavailable")
+    unsupported = (
+        bool(_list(review.get("required_reviewers", [])))
+        or _bool(review, "require_extra_approval_for_unattributed_changes")
+    )
+    required = count > 0 or _bool(review, code_owner) or _bool(review, "require_last_push_approval")
+    return count, required, unsupported
+
+
+def effective_policy(classic: dict[str, Any], rules: list[Any]) -> Policy:
+    requirements = set()
+    reviewed = []
+    strict = False
+    status = classic.get("required_status_checks")
+    if status is not None:
+        status = _object(status)
+        strict = _bool(status, "strict")
+        contexts = {_text(name) for name in _list(status.get("contexts"))}
+        for value in _list(status.get("checks", [])):
+            check = _object(value)
+            if "app_id" not in check:
+                raise Unavailable("Classic check source is unavailable")
+            requirements.add((_text(check.get("context")), _app(check["app_id"])))
+        if contexts - {name for name, _ in requirements}:
+            raise Unavailable("Classic protection does not identify every required check source")
+    if classic.get("required_pull_request_reviews") is not None:
+        reviewed.append(_review_requirements(classic["required_pull_request_reviews"],
+                                             "require_code_owner_reviews"))
+    for item in _list(rules):
+        rule = _object(item)
+        kind = _text(rule.get("type"))
+        if kind == "required_status_checks":
+            params = _object(rule.get("parameters"))
+            strict |= _bool(params, "strict_required_status_checks_policy")
+            for value in _list(params.get("required_status_checks")):
+                check = _object(value)
+                requirements.add((_text(check.get("context")), _app(check.get("integration_id"))))
+        elif kind == "pull_request":
+            reviewed.append(_review_requirements(rule.get("parameters"), "require_code_owner_review"))
+        elif kind not in NON_STATUS_RULES:
+            raise Unavailable("GitHub reports an unsupported required-check rule")
+    if len(requirements) > CHECK_LIMIT:
+        raise Unavailable("Too many required check contexts to verify")
+    requirements = tuple(sorted(requirements, key=lambda pair: (pair[0], pair[1] or 0)))
+    return Policy(requirements, max((count for count, _, _ in reviewed), default=0),
+                  any(required for _, required, _ in reviewed),
+                  any(unsupported for _, _, unsupported in reviewed), strict,
+                  fingerprint([classic, sorted(fingerprint(rule) for rule in rules)]))
+
+
+def check_results(node: dict[str, Any], head: str, policy: Policy | None
+                  ) -> tuple[dict[str, Any], str | None, bool]:
+    commits = _nodes(node.get("commits"), 1)
+    if not commits or _object(commits[0].get("commit")).get("oid") != head:
+        raise Unavailable("PR head checks could not be verified")
+    commit = commits[0]["commit"]
+    rollup = commit["statusCheckRollup"]
+    if rollup is None:
+        observations = []
+        complete = True
+    else:
+        contexts = _object(_object(rollup).get("contexts"))
+        observations = _nodes(contexts, CHECK_LIMIT)
+        complete = not _more(contexts)
+    runs = []
+    for item in observations:
+        identity = _text(item.get("id"))
+        outcome = _check_outcome(item)
+        if item["__typename"] == "CheckRun":
+            context = _text(item.get("name"))
+            suite = _object(item.get("checkSuite"))
+            if _object(suite.get("commit")).get("oid") != head:
+                raise Unavailable("GitHub check run commit does not match the PR head")
+            app = suite["app"]
+            app_id = None if app is None else _app(_object(app)["databaseId"])
+            timing = (item.get("startedAt"), item.get("completedAt"))
+        else:
+            context = _text(item.get("context"))
+            app_id = None
+            timing = (item.get("createdAt"), item.get("updatedAt"))
+        runs.append((context, app_id, outcome, identity, timing))
+    if len({run[3] for run in runs}) != len(runs):
+        raise Unavailable("GitHub returned duplicate check identities")
+    required = []
+    used = set()
+    possibly_required = set()
+    ambiguous = False
+    for name, app_id in policy.checks if policy else ():
+        same_name = [run for run in runs if run[0] == name]
+        candidates = [run for run in same_name if app_id is None or run[1] == app_id]
+        unknown_source = [run for run in same_name if app_id is not None and run[1] is None]
+        possibly_required.update(run[3] for run in candidates + unknown_source)
+        if unknown_source or len(candidates) > 1:
+            outcome = "unknown"
+            ambiguous = True
+        elif candidates:
+            match, = candidates
+            used.add(match[3])
+            outcome = match[2]
+        else:
+            outcome = "PENDING"
+        required.append(dict(context=name, app_id=app_id, outcome=outcome))
+    outcomes = {check["outcome"] for check in required}
+    if not complete or not policy or ambiguous:
+        state = "unknown"
+    elif not required:
+        state = "not_required"
+    elif outcomes - PASSING - PENDING:
+        state = "failed"
+    elif outcomes & PENDING:
+        state = "pending"
+    else:
+        state = "passed"
+    optional_failures = [dict(context=name, app_id=app_id, outcome=outcome)
+                         for name, app_id, outcome, identity, _ in runs
+                         if policy is not None and identity not in possibly_required and outcome not in PASSING | PENDING]
+    revision = (fingerprint([policy.revision, sorted((run for run in runs if run[3] in used), key=lambda run: run[3])])
+                if policy else None)
+    return dict(state=state, required=required, optional_failures=optional_failures, stable=False), (
+        revision if state in {"passed", "not_required"} else None
+    ), complete and not ambiguous

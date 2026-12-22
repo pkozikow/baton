@@ -58,6 +58,21 @@ the artifact root:
 
 `/*/.blackboard-*/` also ignores the default `blackboard export` directory.
 
+## Review bots
+
+For `baton pr wait --until ready`, each configured bot must submit a
+non-dismissed review on the current PR head. Set the repository using its GitHub
+owner and name. Repeat the flag to replace the repository's list with multiple
+logins. Repository names and logins are normalized case-insensitively.
+
+```sh
+baton config set --review-bot org/repo='review-bot[bot]' --review-bot org/repo=second-bot
+baton config show --section review_bots
+baton config set --remove-review-bot org/repo
+```
+
+The optional `review_bots` map defaults to empty.
+
 ## Storage names
 
 Registries use `<coordinator-git-common-dir>/baton/v2/`. Explicitly configured

@@ -1,0 +1,300 @@
+import json
+from pathlib import Path
+import shlex
+import signal
+import subprocess
+import sys
+import time
+import unittest
+
+from baton.pr_cursor import decode_cursor, encode_cursor, InvalidCursor
+from baton.pr_monitor import fingerprint, Unavailable
+from baton.pr_observation import _file_paths, _overlap, _reviews
+from baton.pr_policy import check_results, effective_policy
+import test_pr_monitor as pulls
+import test_project_manager as projects
+import test_watch as watch_fixtures
+
+BASE = "2" * 40
+APP = 17
+RULE = {"type": "required_status_checks", "parameters": {
+    "required_status_checks": [{"context": "build", "integration_id": APP}],
+    "strict_required_status_checks_policy": False,
+}}
+CLASSIC = {"required_status_checks": {"strict": False, "contexts": ["test"],
+                                      "checks": [{"context": "test", "app_id": None}]}}
+
+
+def _run_check(head, outcome="SUCCESS", *, name="build", app=APP, run_id="run-1"):
+    return dict(__typename="CheckRun", id=run_id, name=name,
+                status="QUEUED" if outcome is None else "COMPLETED", conclusion=outcome,
+                checkSuite=dict(app=dict(databaseId=app), commit=dict(oid=head)))
+
+
+def _page(nodes=(), *, more=False):
+    return {"nodes": list(nodes), "pageInfo": {"hasNextPage": more, "hasPreviousPage": False}}
+
+
+def _detail(pr, checks=(), reviews=(), threads=(), comments=(), **kwargs):
+    result = pulls.detail(pr, checks=checks)
+    result.update(isDraft=False, changedFiles=1, reviews=_page(reviews), comments=_page(comments),
+                  reviewThreads=_page(threads), **kwargs)
+    return result
+
+
+class PolicyTest(unittest.TestCase):
+    def test_union_app_binding_missing_and_complete(self):
+        policy = effective_policy(CLASSIC, [RULE])
+        pr = pulls.pull()
+        head = pr["headRefOid"]
+        wrong = _run_check(head, app=APP + 1, run_id="wrong")
+        right = _run_check(head)
+        test = _run_check(head, name="test", run_id="test")
+        check, revision, _ = check_results(_detail(pr, [wrong, test]), head, policy)
+        self.assertEqual(check["state"], "pending")
+        self.assertIsNone(revision)
+        result, revision, complete = check_results(_detail(pr, [wrong, right, test]), head, policy)
+        self.assertTrue(complete)
+        self.assertEqual(result["state"], "passed")
+        self.assertIsNotNone(revision)
+        _, rerun, _ = check_results(_detail(pr, [_run_check(head, run_id="rerun"), test]), head, policy)
+        self.assertNotEqual(rerun, revision)
+
+    def test_explicit_empty_ambiguous_truncated_and_unverified_head(self):
+        pr = pulls.pull()
+        head = pr["headRefOid"]
+        optional = _run_check(head, "FAILURE")
+        result, _, _ = check_results(_detail(pr, [optional]), head, effective_policy({}, []))
+        self.assertEqual(result["state"], "not_required")
+        self.assertEqual(result["optional_failures"][0]["outcome"], "FAILURE")
+        policy = effective_policy({}, [RULE])
+        other = _run_check(head, run_id="interesting")
+        result, _, complete = check_results(_detail(pr, [optional, other]), head, policy)
+        self.assertEqual(result["state"], "unknown")
+        self.assertFalse(complete)
+        truncated = pulls.detail(pr, checks=[other], more=True)
+        self.assertEqual(check_results(truncated, head, policy)[0]["state"], "unknown")
+        self.assertEqual(check_results(truncated, head, None)[0]["state"], "unknown")
+        with self.assertRaises(Unavailable):
+            check_results(pulls.detail(pr, sha=pulls.NEW_HEAD), head, policy)
+        with self.assertRaises(Unavailable):
+            effective_policy({"required_status_checks": {"contexts": ["build"]}}, [])
+
+    def test_bot_reviews_bind_to_verified_head_and_not_dismissed(self):
+        pr = pulls.pull()
+        head = pr["headRefOid"]
+        bot = dict(id="bot-old", author=dict(login="Checker[bot]"), state="COMMENTED",
+                   submittedAt="2026-01-20T01:00:00Z", commit=dict(oid=pulls.NEW_HEAD))
+        dismissed = dict(bot, id="bot-dismissed", state="DISMISSED", commit=dict(oid=head))
+        active = dict(bot, id="bot-active", commit=dict(oid=head))
+        for reviews, expected in (([bot, dismissed], False), ([bot, active], True)):
+            with self.subTest(reviews=reviews):
+                _, result, _, _ = _reviews(_detail(pr, reviews=reviews), head,
+                                           ["checker[bot]"], effective_policy({}, []))
+                self.assertEqual(result["satisfied"], expected)
+
+    def test_overlap_carries_through_disjoint_change_and_clears_on_incorporation(self):
+        pr_paths = (_file_paths([dict(filename="renamed", previous_filename="old", status="renamed")]), 1)
+        new_base = "3" * 40
+        row, outstanding = _overlap(pr_paths, 1, (BASE, {"old"}), new_base, None, None, None)
+        self.assertEqual(row["paths"], ["old"])
+        self.assertEqual(row["state"], "overlap")
+        self.assertTrue(row["history_uncertain"])
+        later = "4" * 40
+        row, outstanding = _overlap(pr_paths, 1, (BASE, {"unrelated"}), later,
+                                    new_base, outstanding, (new_base, {"unrelated"}))
+        self.assertEqual(row["state"], "overlap")
+        row, outstanding = _overlap(pr_paths, 1, (later, set()), later, later, outstanding, None)
+        self.assertEqual(row["state"], "clear")
+        self.assertIsNone(outstanding)
+
+    def test_cursor_only_accepts_comparison_history(self):
+        now = time.time()
+        cursor = dict(version=1, uuid="a" * 32, filters=[None, None], time=now, offset=2,
+                      selection=fingerprint("scope"), cooldown=0, rows={})
+        self.assertEqual(decode_cursor(encode_cursor(cursor, 4)), cursor)
+        self.assertIsNone(encode_cursor(cursor, 101))
+        for value in (dict(cursor, stable=True), dict(cursor, offset=100),
+                      dict(cursor, time=now + 300), dict(cursor, version=True)):
+            with self.assertRaises(InvalidCursor):
+                decode_cursor(encode_cursor(value, 4))
+
+
+class PRCommandTest(unittest.TestCase):
+    setUp = watch_fixtures.WatchTest.setUp
+    run_command = watch_fixtures.WatchTest.run_command
+    git = watch_fixtures.WatchTest.git
+    cli = watch_fixtures.WatchTest.cli
+    make_repo = watch_fixtures.WatchTest.make_repo
+    checkout = watch_fixtures.WatchTest.checkout
+    create = watch_fixtures.WatchTest.create
+    ensure_slot = watch_fixtures.WatchTest.ensure_slot
+    fake = watch_fixtures.WatchTest.fake
+    respond = watch_fixtures.WatchTest.respond
+
+    def _fixture(self, *, check=None, status="OPEN", denied=False, comments=()):
+        self.env["BATON_ALLOW_UNTRUSTED_WRITES"] = "1"
+        self.project = json.loads(self.record.read_text())
+        fixtures = {}
+        for index, entry in enumerate(self.project["repos"]):
+            tip = self.git(Path(entry["path"]), "rev-parse", "HEAD")
+            pr = pulls.pull(id=f"PR-{5 + index}", number=5 + index, headRefName=entry["branch"], headRefOid=tip,
+                            state=status, baseRefOid=tip, baseRef={"target": {"oid": tip}})
+            node = _detail(pr, checks=[] if check is None else [_run_check(tip, check)], comments=comments)
+            fixtures[str(Path(entry["source"]).resolve())] = {
+                "discovery": {"data": {"repository": {"nameWithOwner": pulls.REPOSITORY,
+                                                     "pullRequests": _page([pr])}}},
+                "detail": {"data": {"node": node}},
+                "protection": {"message": "Not Found" if denied else "Branch not protected"},
+                "rules": [RULE],
+                "files": [{"filename": "source.py", "status": "modified"}],
+                "inline": [],
+            }
+        (self.root / "remote").write_text(json.dumps(fixtures))
+        self.fake("gh", f"""exec {shlex.quote(sys.executable)} '{self.root}/remote.py' "$@" """)
+        (self.root / "remote.py").write_text(f"""
+from pathlib import Path
+import json
+import sys
+root = Path({str(self.root)!r})
+fixture = json.loads((root / "remote").read_text())[str(Path.cwd().resolve())]
+cmd = " ".join(sys.argv[1:])
+match = next(kind for kind, fragment in (
+    ("discovery", "DiscoverPullRequests"), ("detail", "ObserveDetailedPullRequest"),
+    ("protection", "/protection"), ("rules", "/rules/branches/"),
+    ("files", "/files?"), ("inline", "/comments?")) if fragment in cmd)
+with (root / "calls").open("a") as handle:
+    print(match, file=handle)
+if "api graphql" not in cmd:
+    print("HTTP/2.0 404 Not Found" if match == "protection" else "HTTP/2.0 200 OK")
+    print()
+print(json.dumps(fixture[match]))
+raise SystemExit(1 if match == "protection" else 0)
+""")
+
+    def _json_cli(self, *argv, code=0):
+        result = self.cli("pr", *argv, "--json", ok=code == 0)
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        self.assertEqual(len(result.stdout.splitlines()), 1)
+        return json.loads(result.stdout)
+
+    def test_status_is_instantaneous_and_read_only(self):
+        self._fixture(check="SUCCESS")
+        before = self.record.read_bytes()
+        result = self._json_cli("status", "--selector", "p3")
+        self.assertEqual(result["reason"], "status")
+        self.assertEqual(result["version"], 1)
+        self.assertEqual(result["rows"][0]["checks"]["state"], "passed")
+        self.assertFalse(result["rows"][0]["checks"]["stable"])
+        self.assertEqual(self.record.read_bytes(), before)
+        self.assertCountEqual(self.calls.read_text().splitlines(),
+                              ["discovery", "detail", "protection", "rules", "files", "inline"])
+        self.assertFalse(any(self.record.parent.parent.parent.glob("locks/pr-wait-*")))
+        from_checkout = self.cli("pr", "status", "--json", cwd=Path(self.project["repos"][0]["path"]))
+        self.assertEqual(json.loads(from_checkout.stdout)["rows"][0]["repo"], "alpha")
+        text = self.cli("pr", "status", "--selector", "p3")
+        self.assertIn("PR status", text.stdout)
+        self.assertIn("https://github.com/baton/example/pull/5", text.stdout)
+
+    def test_denied_policy_never_matches_green(self):
+        self._fixture(check="SUCCESS", denied=True)
+        result = self._json_cli("status", "--selector", "p3")
+        self.assertTrue(result["partial"])
+        self.assertEqual(result["rows"][0]["checks"]["state"], "unknown")
+        self.assertIn("checks_unknown", result["rows"][0]["blockers"])
+        result = self._json_cli("wait", "--selector", "p3", "--until", "green", "--timeout", "1", code=3)
+        self.assertEqual(result["reason"], "timeout")
+
+    def test_resume_detects_check_transition_and_activity_once(self):
+        self._fixture()
+        status = self._json_cli("status", "--selector", "p3")
+        self.assertEqual(status["rows"][0]["checks"]["state"], "pending")
+        self._fixture(check="FAILURE", comments=[pulls.COMMENT])
+        matched = self._json_cli("wait", "--selector", "p3", "--since", status["cursor"], "--timeout", "2")
+        self.assertEqual(matched["reason"], "matched")
+        self.assertEqual({event["kind"] for event in matched["changes"]}, {"checks", "issue_comment"})
+        timeout = self._json_cli("wait", "--selector", "p3", "--since", matched["cursor"],
+                                 "--timeout", "1", code=3)
+        self.assertEqual(timeout["changes"], [])
+
+    def test_terminal_invalid_and_filtered_results(self):
+        for state in ("MERGED", "CLOSED"):
+            self._fixture(status=state)
+            result = self._json_cli("wait", "--selector", "p3", "--until", "ready", "--timeout", "2", code=1)
+            self.assertEqual(result["reason"], state.lower())
+        result = self._json_cli("status", "--member", "other", code=2)
+        self.assertEqual(result["reason"], "invalid_input")
+        result = self._json_cli("wait", "--selector", "p3", "--since", "forged!", code=2)
+        self.assertEqual(result["reason"], "invalid_cursor")
+        result = self._json_cli("status", "--selector", "p3", "--repo", "other", code=1)
+        self.assertEqual(result["reason"], "unavailable")
+
+    def test_wait_contention_interrupt_and_reacquisition(self):
+        self._fixture()
+        path = self.record.parent.parent.parent / "locks" / f"pr-wait-{self.project['uuid']}.lock"
+        process = subprocess.Popen(["bash", str(projects.SCRIPT), "pr", "wait", "--selector", "p3",
+                                    "--timeout", "20", "--json"], cwd=self.root, env=self.env,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            end = time.monotonic() + 8
+            while time.monotonic() < end and not path.exists():
+                time.sleep(.02)
+            self.assertTrue(path.exists())
+            result = self._json_cli("wait", "--selector", "p3", "--timeout", "2", code=1)
+            self.assertEqual(result["reason"], "duplicate_waiter")
+            self._json_cli("status", "--selector", "p3")
+            process.send_signal(signal.SIGTERM)
+            stdout, stderr = process.communicate(timeout=6)
+            self.assertEqual(process.returncode, 130, stdout + stderr)
+            self.assertEqual(json.loads(stdout)["reason"], "interrupted")
+            result = self._json_cli("wait", "--selector", "p3", "--timeout", "1", code=3)
+            self.assertEqual(result["reason"], "timeout")
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate()
+
+    def test_configured_bots_set_show_remove(self):
+        self._fixture()
+        set_result = self.cli("config", "set", "--review-bot", "Baton/Example=Builder[bot]",
+                              "--review-bot", "baton/example=builder[bot]")
+        self.assertEqual(json.loads(set_result.stdout)["review_bots"], {"baton/example": ["builder[bot]"]})
+        shown = self.cli("config", "show", "--section", "review_bots")
+        self.assertEqual(json.loads(shown.stdout)["review_bots"], {"baton/example": ["builder[bot]"]})
+        sampled = self._json_cli("status", "--selector", "p3")
+        self.assertEqual(sampled["rows"][0]["bot"]["pending"], ["builder[bot]"])
+        removed = self.cli("config", "set", "--remove-review-bot", "BaToN/example")
+        self.assertEqual(json.loads(removed.stdout)["review_bots"], {})
+
+    def test_four_targets_require_two_complete_sweeps_after_resume(self):
+        for repo in ("beta", "gamma", "zeta"):
+            self.make_repo(repo)
+        self.env["BATON_ALLOW_UNTRUSTED_WRITES"] = "1"
+        self.cli("add", "beta", "gamma", "zeta", "--selector", "p3")
+        for entry in json.loads(self.record.read_text())["repos"]:
+            self.git(Path(entry["source"]), "remote", "set-url", "origin", "https://github.com/baton/example.git")
+        self._fixture(check="SUCCESS")
+        status = self._json_cli("status", "--selector", "p3")
+        self.assertEqual([row["coverage"] for row in status["rows"]].count("deferred"), 1)
+        self.assertEqual(len(decode_cursor(status["cursor"])["rows"]), 3)
+        self.calls.unlink()
+
+        result = self.run_command([sys.executable, "-c",
+            "import sys; from baton import pr_command; pr_command.INTERVAL=.06; "
+            "raise SystemExit(pr_command.main(sys.argv[1:]))",
+            "wait", "--selector", "p3", "--since", status["cursor"],
+            "--until", "green", "--timeout", "8", "--json"], projects.SCRIPT.parents[1])
+        matched = json.loads(result.stdout)
+        self.assertEqual(matched["reason"], "matched")
+        self.assertEqual(matched["rows"][-1]["repo"], "zeta")
+        self.assertTrue(all(row["checks"]["stable"] for row in matched["rows"]))
+        self.assertEqual(self.calls.read_text().splitlines().count("discovery"), 8)
+
+    def test_retained_cursor_only_covers_its_selection(self):
+        self._fixture(check="SUCCESS")
+        status = self._json_cli("status", "--selector", "p3")
+        self.make_repo("beta")
+        self.cli("add", "beta", "--selector", "p3")
+        result = self._json_cli("wait", "--selector", "p3", "--since", status["cursor"], code=1)
+        self.assertEqual(result["reason"], "selection_changed")
+        self.assertIsNone(result["cursor"])

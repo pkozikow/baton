@@ -98,6 +98,65 @@ Independent processes can duplicate notifications. No state survives restart.
 No agent wakes automatically. Inspect the evidence and follow existing approval,
 publication and member retirement rules.
 
+## PR status and wait
+
+```sh
+baton pr status --selector PROJECT --json
+baton pr wait --selector PROJECT --until any-change --timeout 300 --since "$cursor" --json
+baton pr wait --selector PROJECT --repo REPO --member MEMBER --until ready --json
+```
+
+From a registered checkout or project coordinator, omit `--selector` to select
+its active project. Use `--repo` and optionally `--member` to narrow the selection.
+Status takes one sample round for up to three branches and identifies any
+deferred rows. Keep its cursor to compare the next wait against the rows status
+verified. The first verified observation establishes the baseline for each
+uncovered row. Wait defaults to `any-change` and 600 seconds. The maximum
+timeout is 3600 seconds. Use narrower filters when the selection cannot be
+sampled twice in the time available.
+
+- `any-change` returns on a verified PR transition, including CI, review,
+  comments, thread resolution, bot feedback, retargeting or closure.
+- `green` needs two complete passing sweeps with samples at least a minute
+  apart on identical PR heads, base commits and effective policy. Checks must
+  match every configured required context and App binding. Wait starts with
+  zero trusted samples.
+- `ready` also needs open non-draft PRs, expected bases, matching local tips,
+  verified mergeability, satisfied reviews and [configured review bots](configuration.md#review-bots),
+  resolved threads, and no stale predecessor or outstanding file overlap.
+
+Check access and coverage on each row. The authenticated GitHub reads for
+classic protection need Administration read access for fine-grained credentials.
+Effective rules use Metadata read access. Review, check and compare evidence
+also needs visibility into the PR and commits. A missing required check is
+pending. An unreadable policy or incomplete check page leaves the check
+decision unknown. Optional failures are shown separately where policy is
+verified. Overlap comparisons include both names in a rename and hold known
+overlap through later base advances until GitHub ancestry verifies base
+incorporation. A cold start reports uncertainty about earlier base movements.
+A GitHub rate-limit response pauses remote polling for five minutes.
+
+JSON mode emits one versioned object with `reason`, `warnings`, `partial`,
+`cursor`, `changes` and `rows`. Each row includes its UUID, repository,
+member and branch, PR identity, observed commits, nested gate evidence,
+blockers and observation age. Rows with `coverage` of `deferred` were outside
+this round's batch. A missing cursor with a coverage warning means the result
+cannot resume within the 64 KiB or 100-target limits. Cursors keep bounded
+comparison and polling hints, and resume requires the same project and
+filters. Short-lived events can fall between polls.
+
+| Exit | Reason |
+| --- | --- |
+| 0 | `status` has usable evidence or `matched` means the requested wait condition was observed. |
+| 1 | `unavailable`, `duplicate_waiter`, `selection_changed`, or `closed` or `merged` during a green/ready wait. |
+| 2 | `invalid_input` or `invalid_cursor`. |
+| 3 | `timeout` with the latest available rows and cursor. |
+| 130 | `interrupted`. |
+
+On `selection_changed`, take a new baseline. One wait per project can run
+at a time. Status can run concurrently. Treat the output as evidence and
+follow the existing approval, publication and retirement rules.
+
 ## Project discovery
 
 See [Find and revisit projects](../README.md#find-and-revisit-projects) for

@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime
+import hashlib
 import json
 import re
 import shlex
@@ -63,6 +64,10 @@ CHECK_FIELDS = ("checks", "check_failure")
 FAILURE = {"FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 SHA = re.compile(r"[0-9a-f]{40}")
 REPOSITORY = re.compile(r"github[.]com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)")
+
+
+def fingerprint(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 class Unavailable(ValueError):
@@ -286,7 +291,7 @@ class Tracker:
         return result
 
     def _select(self, pulls: list[Pull], open_pulls: list[Pull], complete: bool,
-                target: dict[str, Any], warnings: list[str]) -> Pull | None:
+                target: dict[str, Any], warnings: list[str], *, allow_wrong_base: bool = False) -> Pull | None:
         previous = self._pull
         known = next((p for p in pulls if previous and p.id == previous.id), None)
         expected = [p for p in open_pulls if p.base == target["base"]]
@@ -298,6 +303,8 @@ class Tracker:
             return known
         if complete and len(expected) == 1:
             return expected[0]
+        if complete and allow_wrong_base and len(open_pulls) == 1:
+            return open_pulls[0]
         terminal = [p for p in pulls if p.state != "OPEN" and p.head == target["tip"]]
         if known:
             if complete and not open_pulls and target["base"] is not None:
@@ -316,15 +323,15 @@ class Tracker:
             raise Unavailable("Multiple terminal PRs match the local tip")
         return terminal[0] if terminal else None
 
-    def _sample(self, target: dict[str, Any], deadline: float,
-                warnings: list[str]) -> tuple[dict[str, list[Any]], str | None, dict[str, Any]]:
+    def _discover(self, target: dict[str, Any], deadline: float, warnings: list[str],
+                  query: str = DISCOVERY) -> tuple[str, list[Pull], list[Pull], bool, list[dict[str, Any]]]:
         match = REPOSITORY.fullmatch(target["repository"])
         if not match:
             raise Unavailable("PR repository unavailable")
         owner, repo = match.groups()
         repository = f"{owner}/{repo}"
         branch = target["branch"]
-        data = _graphql(target, DISCOVERY, deadline, owner=owner, repo=repo, branch=branch)
+        data = _graphql(target, query, deadline, owner=owner, repo=repo, branch=branch)
         remote = _object(data.get("repository"))
         if not _matches_origin(remote, repository):
             raise Unavailable("PR repository did not match the registered origin")
@@ -332,10 +339,17 @@ class Tracker:
         complete = not _more(connection)
         if not complete:
             warnings.append("PR discovery is incomplete")
-        pulls = [pull for node in _nodes(connection, 20) if (pull := _pull(node, branch)) is not None]
+        nodes = _nodes(connection, 20)
+        pulls = [pull for node in nodes if (pull := _pull(node, branch)) is not None]
         if len({p.id for p in pulls}) != len(pulls) or len({p.number for p in pulls}) != len(pulls):
             raise Unavailable("Malformed PR discovery response")
         open_pulls = [p for p in pulls if p.state == "OPEN"]
+        return repository, pulls, open_pulls, complete, nodes
+
+    def _sample(self, target: dict[str, Any], deadline: float,
+                warnings: list[str]) -> tuple[dict[str, list[Any]], str | None, dict[str, Any]]:
+        repository, pulls, open_pulls, complete, _ = self._discover(target, deadline, warnings)
+        branch = target["branch"]
         chosen = self._select(pulls, open_pulls, complete, target, warnings)
         if chosen is None:
             self._previous_ids = {p.id for p in pulls}

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Iterator, Callable
 
 from .doctor_freshness import require_trusted_runtime
 from .configuration import (REPOSITORY_NAME_PATTERN, effective_paths, read_config, configured_bool, configured_branch_prefix,
+                            configured_review_bots,
                             configured_dedicated_artifacts_branch, configured_artifacts_merge_method)
 from .errors import ProjectError, NoProject
 from .gitutil import git, common_dir, branch, write_json, file_lock, inside
@@ -32,6 +33,7 @@ class ManagerCore:
         self.dedicated_artifacts_branch = configured_dedicated_artifacts_branch(config)
         self.artifacts_merge_method = configured_artifacts_merge_method(config)
         self.repo_aliases: dict[str, str] = dict(config.get("repo_aliases", {}))
+        self.review_bots = configured_review_bots(config)
         self.repo = roots["projects_repo"]
         self.slots = roots["slots_root"]
         self.worktrees = roots["worktrees_root"]

@@ -68,10 +68,12 @@ def lock_holder(fd: int) -> str:
 
 
 @contextlib.contextmanager
-def file_lock(path: Path, label: str, slot: str | None = None, blocking: bool = True) -> Iterator[bool]:
+def file_lock(path: Path, label: str, slot: str | None = None, blocking: bool = True, *,
+              private: bool = False) -> Iterator[bool]:
     """Exclusive flock that records its holder in place; the file is never truncated on open or unlinked."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    flags = os.O_RDWR | os.O_CREAT
+    fd = os.open(path, flags | os.O_NOFOLLOW if private else flags, 0o600 if private else 0o644)
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -81,7 +83,7 @@ def file_lock(path: Path, label: str, slot: str | None = None, blocking: bool = 
                 return
             print(f"baton: waiting for the {label} lock held by {lock_holder(fd)}", file=sys.stderr, flush=True)
             fcntl.flock(fd, fcntl.LOCK_EX)
-        holder = {"pid": os.getpid(), "command": shlex.join(["baton", *sys.argv[1:]]), "slot": slot,
+        holder = {"pid": os.getpid(), "command": label if private else shlex.join(["baton", *sys.argv[1:]]), "slot": slot,
                   "started": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         os.ftruncate(fd, 0)
         os.pwrite(fd, json.dumps(holder).encode() + b"\n", 0)
