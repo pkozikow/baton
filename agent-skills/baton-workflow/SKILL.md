@@ -79,8 +79,9 @@ After the first full implementation, use [baton-review-loop](../baton-review-loo
 [baton-peer-review](../baton-peer-review/SKILL.md) is one requested review pass.
 Use [baton-retro](../baton-retro/SKILL.md) for retrospectives.
 Only this workflow skill supports implicit discovery. Routing or delegation by
-another skill counts as explicit invocation except for starting a catch-up,
-which requires the user's explicit request.
+another skill counts as explicit invocation. Both [baton-catch-up](../baton-catch-up/SKILL.md)
+and [baton-babysit](../baton-babysit/SKILL.md) require the user's direct request
+in the existing owner session.
 
 Resolve sibling skills and scripts relative to the loaded skill after resolving
 its symlink. When delegating, supply the resolved absolute `SKILL.md` path and

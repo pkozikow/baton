@@ -96,13 +96,15 @@ introduced by a newer version. Before upgrading, back up each install target's
 directory, preserving symlinks as symlinks. Record the same managed paths after
 the upgrade so you can identify what that installer created.
 
-To downgrade, stop other installs and verify that the current managed paths
-and manifest still match the post-upgrade snapshot. If any differ, preserve
-them and reconcile ownership before restoring. Remove only the verified
-upgrade-owned paths absent from the earlier snapshot. Restore the pre-upgrade
-managed links, generated workflow directory and manifest, then reinstall the
-older CLI and run its `baton skills install` with the same targets. Leave
-unmanaged paths and user replacements in place.
+Before restoring, stop other installs and check the manifest and every path
+managed in either snapshot against its expected post-upgrade state. This
+includes paths the upgrade removed. If either snapshot is missing or the
+current state differs, preserve the current files and reconcile ownership
+before restoring. Remove only verified upgrade-owned paths absent from the
+earlier snapshot. Restore the pre-upgrade managed links, generated workflow
+directory and manifest, then reinstall the older CLI and run its
+`baton skills install` with the same targets. Leave unmanaged paths and user
+replacements in place.
 
 ## Retrospective cron job
 

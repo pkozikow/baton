@@ -135,17 +135,17 @@ blind retries. History is retained; no embedded generation marker is needed.
 
 ## Waiting on pull requests
 
-For verified PR evidence, start with `baton pr status --selector UUID --json`.
-Inspect the rows and coverage, then use `baton pr wait` with the same selection,
-the returned `--since` cursor when available and a bounded `--timeout`. Exit 3
-returns the latest pending evidence when the condition has not matched. Keep
-servicing blackboard questions and settlements while the PR wait runs, and join
-the waiter before leaving. Follow existing approval and retirement rules.
+For external PR changes, use `baton watch --selector UUID --wait --json`
+with a bounded `--timeout`. Inspect the initial baseline and coverage warnings.
+Exit 3 means no observed change before timeout. Keep servicing blackboard
+questions and settlements while monitoring. Verify PR evidence before acting
+under the existing approval and retirement rules.
 
-Use [baton-babysit](../../baton-babysit/SKILL.md) only when the user explicitly
-invokes it in the owner session. For the lightweight change stream, use
-`baton watch --selector UUID --wait --json` with a bounded `--timeout`.
-Only address a question to `human` when user input is explicitly needed.
+The owner coordinates the single detailed `baton pr wait` for the project.
+Use `baton pr status --selector UUID --json` for a detailed snapshot. When the
+user directly invokes [baton-babysit](../../baton-babysit/SKILL.md) in the
+owner session, follow its monitoring and handoff procedure. Only address a
+question to `human` when user input is explicitly needed.
 
 ## Tasks, questions, and settlement
 

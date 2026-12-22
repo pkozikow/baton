@@ -1,6 +1,6 @@
 interface:
   display_name: "Baton Babysit"
-  short_description: "Monitor project pull requests and coordinate authorized follow-up"
+  short_description: "Monitor project PRs and coordinate authorized follow-up"
   default_prompt: "Use $baton-babysit to monitor this project's pull requests and coordinate authorized follow-up."
 policy:
   allow_implicit_invocation: false
