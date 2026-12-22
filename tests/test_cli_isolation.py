@@ -112,6 +112,8 @@ class ResumeCommandTest(unittest.TestCase):
              "baton branch add alpha api --selector example"),
             ("retiring", {"pending_retirement": {"repo": "alpha", "member": "api"}},
              "baton branch cleanup alpha api --selector example"),
+            ("retiring", {"pending_retirement": {"repo": "alpha", "member": "api", "abandon": True}},
+             "baton branch abandon alpha api --selector example"),
         ):
             with self.subTest(state=state):
                 self.assertEqual(manager.resume_command({**project, "state": state, **pending}), expected)

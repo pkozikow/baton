@@ -260,6 +260,7 @@ name, branch, and destination-path conflicts remain errors.
 | `baton branch add REPO MEMBER [--after MEMBER]` | Add an independent branch, or extend a native stack |
 | `baton branch register REPO MEMBER [--after MEMBER]` | Register a branch created directly with `gh stack` |
 | `baton branch cleanup REPO MEMBER` / `branch prune [REPO]` | Retire one member, or all eligible members |
+| `baton branch abandon REPO MEMBER` | Close matching open PRs and retire one member, even without a PR |
 | `baton stack status REPO [--member NAME]` | Inspect a native stack group |
 | `baton status --all` | Also show retired members in text output |
 
@@ -271,9 +272,20 @@ in-progress operations track the exact links they are authorized to change.
 
 ## Member retirement
 
-Member retirement accepts an integrated tip (verified through Git ancestry or
+Use `baton branch abandon REPO MEMBER --dry-run` to preview the worktree
+and PRs affected. Omit `--dry-run` to abandon the member and keep the project
+active. Use `--selector PROJECT` to target a project from elsewhere.
+This works even if the branch has unpublished commits or never had a PR.
+
+After local safety checks, Baton automatically closes all open PRs from that
+branch in the same GitHub repository, even if the local tip has moved. It skips
+forks and leaves remote branches intact. If PR discovery or closure fails, the
+local worktree stays in place. Retry after resolving the error. Some PRs may
+already have closed.
+
+`branch cleanup` and `branch prune` leave PRs open. Each accepts an integrated tip (verified through Git ancestry or
 merged-PR evidence), or an abandoned tip whose closed, unmerged PR matches the exact
-local commit. Any open PR for the branch blocks retirement, including when the tip
+local commit. Any open PR for the branch blocks these commands, including when the tip
 is already integrated. GitHub PR lookup failures block retirement; pending operations
 recheck PR state before removing worktrees or changing native tracking.
 
@@ -286,7 +298,7 @@ Abandoned native stack members must retire as a whole group: partial removal wou
 leave native tracking referencing an unmerged missing branch. Use `branch prune` once
 all live group members are eligible; unsafe groups are skipped without affecting
 unrelated eligible members. Native tracking is removed locally only for the completed
-group; no PR is closed and no remote branch is deleted by retirement.
+group. No retirement command deletes a remote branch.
 
 ## Sessions and ownership
 

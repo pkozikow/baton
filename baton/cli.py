@@ -137,10 +137,10 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--selector", help=selector_help)
         if action != "init":
             command.add_argument("--after", help="Explicit predecessor in a native stack (default: independent)")
-    for action in ("cleanup", "prune"):
+    for action in ("cleanup", "abandon", "prune"):
         command = branch_commands.add_parser(action)
         command.add_argument("repo", nargs="?" if action == "prune" else None)
-        if action == "cleanup":
+        if action != "prune":
             command.add_argument("member")
         command.add_argument("--selector", help=selector_help)
         command.add_argument("--dry-run", action="store_true")
@@ -385,9 +385,9 @@ def main() -> int:
             elif args.command == "stack":
                 manager.stack(args.stack_action, args.repo, args.selector, args.member)
             elif args.command == "branch":
-                if args.branch_action in ("cleanup", "prune"):
+                if args.branch_action in ("cleanup", "abandon", "prune"):
                     manager.retire_members(args.repo, getattr(args, "member", None), args.selector,
-                                           args.dry_run, prune=args.branch_action == "prune")
+                                           args.dry_run, action=args.branch_action)
                 else:
                     manager.manage_member(args.branch_action, args.repo, args.member, args.selector,
                                           after=getattr(args, "after", None))
