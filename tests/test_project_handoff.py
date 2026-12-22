@@ -264,8 +264,9 @@ class ProjectHandoffTest(unittest.TestCase):
                 self.assertIn(rule, handoff)
         self.assertIn("Before settling, run Recover task history.", refreshed)
         self.assertIn("Use Resume after an ask timeout with each relevant question ID from history "
-                      "to retrieve replies and wait for pending blocking replies.", refreshed)
-        self.assertIn("Then use the settlement command from this handoff.", refreshed)
+                      "to retrieve replies.", refreshed)
+        self.assertIn("If a blocking reply is still pending after a timeout, wait again with the same question ID.", refreshed)
+        self.assertIn("Use the settlement command from this handoff once no blocking reply is pending.", refreshed)
         self.assertNotIn("Claim first", refreshed)
         self.assertNotIn("CLAIMED_VERSION", refreshed)
         self.assertIn(f"version: {updated['version']} | parent: pm\nAlready claimed by this agent: do not claim again.", refreshed)
@@ -274,10 +275,13 @@ class ProjectHandoffTest(unittest.TestCase):
         self.assertEqual([(entry["kind"], entry["body"]) for entry in history["entries"]],
                          [("note", "Parser done"), ("question", "Which API?")])
         self.assertEqual(history["entries"][1]["id"], question["id"])
-        self.cli("blackboard", "post", *board, "--agent", "pm", "--to", "worker", "--kind", "answer",
-                 "--reply-to", question["id"], "--text", "REST")
         resume = [question["id"] if value == "QUESTION_ID" else value
                   for value in shlex.split(self.line(refreshed, "Resume after an ask timeout"))]
+        resumed = json.loads(self.run_command([*resume, "--timeout", "0"], self.root).stdout)
+        self.assertTrue(resumed["timed_out"])
+        self.assertEqual(resumed["entries"], [])
+        self.cli("blackboard", "post", *board, "--agent", "pm", "--to", "worker", "--kind", "answer",
+                 "--reply-to", question["id"], "--text", "REST")
         self.assertEqual(json.loads(self.run_command([*resume, "--timeout", "0"], self.root).stdout)["entries"][0]["body"], "REST")
         replacements = {"succeeded|failed": "succeeded", "SUMMARY": "Built"}
         settle = self.line(refreshed, "Settle once before returning").removesuffix(" [--files PATH ...] [--report PATH]")

@@ -280,8 +280,9 @@ class StatusMixin(ManagerCore):
             # Answers are not task-linked, so the history shows question IDs but not whether they were answered.
             guidance = ("Before settling, run Recover task history. "
                         "Use Resume after an ask timeout with each relevant question ID from history "
-                        "to retrieve replies and wait for pending blocking replies. "
-                        "Then use the settlement command from this handoff.")
+                        "to retrieve replies. If a blocking reply is still pending after a timeout, "
+                        "wait again with the same question ID. Use the settlement command from this handoff "
+                        "once no blocking reply is pending.")
         else:
             header = f"\nClaim first: {claim}\n"
             guidance = "Use the version returned by Claim first for CLAIMED_VERSION."
