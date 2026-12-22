@@ -290,7 +290,8 @@ in the table, and reviews from at least two reviewers (one if only one is
 configured). After a non-clean round, continue up to `general_rounds`, even
 after a stale snapshot or a first timeout that left too few reviews. If the
 next round would repeat a failure that prevents a clean result, finish the
-fixes and report a coverage blocker instead.
+fixes and report the coverage blocker. A blocked P0/P1/P2 fix or required
+verification also ends the phase when another round cannot resolve it.
 
 The dispatcher awaits every reviewer and owns durable outcome reporting, including
 saving finished runs inside a project when permitted. Review-only

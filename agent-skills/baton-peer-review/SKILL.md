@@ -77,8 +77,10 @@ run record. A fetch may move the base, and reports for different snapshots
 need separate comparisons. Reuse totals and check outcomes for unchanged
 snapshots and check inputs. If the run's head or merge base differs from the
 brief, report the stale evidence, refresh it for any next pass and
-withhold clean credit. For authorized executor edits, include the pre-launch
-SHAs and pre-edit reconciliation in the worker's `Authorized fixes` handoff.
+withhold clean credit. For authorized executor edits, pass the pre-launch
+SHAs in `Authorized fixes`. Require the worker to compare the run's head
+and merge base with the live checkout and revalidate findings that depend
+on stale evidence before making edits.
 
 Repeat after fixes and compare the previous and current candidate SHAs with
 the same commands so fix churn is visible alongside net branch growth.

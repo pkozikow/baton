@@ -75,8 +75,10 @@ for this branch and invocation. Capture the initial comparison before any
 dispatch. Before every dispatch refresh the implementation brief and include
 the current finding table in `Evidence`, carrying every prior disposition
 with a one-line reason from the first subsequent pass. Shorten supporting
-excerpts to fit the existing review input budget, keep the complete table in
-the audit record and report gaps in the evidence or diff coverage. In
+excerpts to fit the existing review input budget. If the compact table still
+cannot fit, prioritize open and reopened findings, record omitted history as
+an evidence gap and retain the complete table in the audit record. Report
+evidence gaps and unembedded diffs under the existing coverage rules. In
 `Extra review focus`, ask reviewers to verify relevant accepted issues and
 to revisit rejected or deferred issues only with new evidence.
 
@@ -166,7 +168,8 @@ Make this determination before applying the pass's own fixes.
    round's fixes and end the general phase there, reporting a coverage blocker
    that names the failing reviewers and reasons. If an accepted P0/P1/P2
    remains open because a check or fix is blocked and another round cannot
-   resolve it, report the finding and blocker and end the phase.
+   resolve it, finish the round's other actionable fixes, report the finding
+   and blocker, and end the phase.
 7. After any other non-clean round, run the next round if `general_rounds`
    allows it. This includes a stale snapshot or a first timeout that left
    coverage below the minimum, even with no accepted findings. At the limit,
@@ -198,8 +201,10 @@ still count. A probe adds no reviewer or QA coverage.
 
 ## Handle changes after the loop
 
-Whenever the handoff candidate changes, refresh the pinned comparisons and
-apply the growth check, including after QA changes with no passes remaining.
+Whenever the handoff candidate changes, refresh the pinned comparisons,
+apply the growth check and recheck affected accepted findings against the
+final commit. Keep unverified issues open and record the missing check, even
+after QA changes with no passes remaining.
 
 For mechanical changes such as formatting, non-behavioral P3 fixes or
 unchanged-patch rebases with unaffected behavior, run affected checks and label
