@@ -66,9 +66,10 @@ needed for both sweeps. A status snapshot, an
 activity match or a saved cursor cannot establish stable readiness.
 
 Keep one joinable PR waiter and a separate blackboard cursor. Resume from
-its last processed position. Without an earlier cursor, reconcile open board
-questions and outstanding settlements before waiting from the current board
-head. While the PR wait runs, service the board with the workflow's
+its last processed position. Without an earlier cursor, capture the board
+head before reconciling open questions and outstanding settlements. Wait
+from that cursor and skip entries already handled during reconciliation.
+While the PR wait runs, service the board with the workflow's
 bounded board waits. If the runtime cannot support concurrent monitoring and
 cancellation, use paced activity checkpoints to service the board and report
 readiness as unconfirmed. Capture the PR result and its exit code. Interrupt
@@ -77,20 +78,31 @@ cancel and join any outstanding board wait and keep the last processed board
 cursor. A cancellation to refresh scope can resume within the authorized
 selection and remaining budget. A user stop ends monitoring.
 
-Inspect every result. Act on freshly verified terminal rows before handling
-the result reason, including on status and activity matches. For merges,
+Inspect results for rate limits before making any further GitHub reads,
+including feedback and retirement verification. Track the estimated end of
+the five-minute cooldown separately from the opaque cursor. Keep its original
+expiry for warnings from the same pause. Continue local board work during
+cooldown and report remote checks still pending if the budget runs out.
+
+Act on freshly verified terminal rows before handling the result reason,
+including on status and activity matches. For merges,
 follow [member retirement](../baton-workflow/references/branches-lifecycle.md#member-retirement),
 verify eligibility against the exact local tip including for squash merges,
 and refresh descendants. If retirement requires archiving notes and the user
 has authorized local archival only, use `baton artifacts commit --no-push`.
-Stop if required notes cannot be preserved within scope. For a closed unmerged
+Stop if required notes cannot be preserved within scope. After retirement,
+recheck the active selection in `baton status --json`. If retirement exhausted
+it, report the completed scope and stop. For a closed unmerged
 PR, stop for human disposition and preserve unpublished work.
 
 - On `status` or `matched`, inspect changed and pending rows and carry the
   latest cursor forward. Before concluding on a `ready` match, make a bounded
-  check of current feedback on each verified PR and confirm its observed head
-  and base SHAs. Comments may have been edited since the last event. Record which
-  material findings were addressed, ruled out or handed off to an owner
+  check of current feedback and confirm each PR's identity, open non-draft
+  state, expected target branch, head SHA and base SHA. Route newly verified
+  merges and closures through the same lifecycle step. If readiness evidence
+  changed, reassess the PR before reporting it ready. Comments may have been
+  edited since the last event. Record which material findings were addressed,
+  ruled out or handed off to an owner
   with a next action. Material work left open remains a blocker. Revalidate
   after a fix. If current feedback coverage is incomplete, report readiness
   as unconfirmed.
@@ -101,20 +113,19 @@ PR, stop for human disposition and preserve unpublished work.
 - On partial coverage or `unavailable`, distinguish deferred members, stale
   rows, runtime trust and remote access. Diagnose the failed read and refresh
   affected evidence once if time permits. Stop with the blocker if access
-  remains unavailable. On a rate limit, track the estimated end of the
-  five-minute cooldown separately from the opaque cursor. Repeated warnings
-  during the same pause keep its original expiry. Defer status until that
-  cooldown ends. If an aggregate cursor is unavailable, rotate bounded
+  remains unavailable. If an aggregate cursor is unavailable, rotate bounded
   targeted status across the authorized selection and report coverage gaps.
 - On `duplicate_waiter`, stop and report contention, keeping the prior valid
   cursor for the same selection. For `invalid_cursor`, check filters and
   rebaseline. For `invalid_input`, correct the invocation only when the
   intended scope is clear.
-- On an activity `timeout`, reassess the rows and continue while time
-  remains. An `interrupted` result can resume after a planned owner refresh
-  once the cancelled waiter has joined and within the remaining budget.
-  A user stop, unexpected interruption or exhausted deadline ends the
-  window with the latest cursor and pending rows.
+- On `timeout`, reassess the rows. Continue with paced activity monitoring
+  within the remaining budget. Retry `ready` only if two complete sweeps and
+  final verification still fit. After a planned owner refresh, resume only
+  after joining the cancelled waiter and within the remaining budget. Keep the
+  prior valid cursor when `unavailable` or `interrupted` returns no cursor
+  and the selection is unchanged. A user stop, unexpected interruption or
+  exhausted deadline ends the window with the latest cursor and pending rows.
 
 Within authorized implementation scope, use existing branch tasks, worker
 handoffs and settlement to address verified findings. Before starting a fix,
