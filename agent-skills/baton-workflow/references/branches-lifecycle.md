@@ -118,33 +118,39 @@ Before creating or editing a PR, inspect the exact outgoing title, body,
 quotes and attachments for information the destination audience should not
 receive. Check the actual attachment content and who can access it before
 uploading or linking it. Redact and recheck, or stop if anything remains
-uncertain. Keep private material out of the handoff and apply the same check
-when [replying to PR feedback](#replying-to-pr-feedback).
+uncertain. Keep private material out of the PR handoff. Use this privacy check
+for each publication or [reply to PR feedback](#replying-to-pr-feedback).
 
 Only the project parent dispatches PR creation. For each independent branch,
 it assigns a PR subagent the committed candidate and entry's `pr_base`.
 Outside Baton projects, the main agent dispatches the PR subagent using the
-agreed base. Branch implementers end at candidate handoff.
+agreed base. When publishing an independent PR includes a branch push,
+check the branch name and full messages of the commits being pushed before
+the push. Branch implementers end at candidate handoff.
 
 For native stacks, the parent publishes the group from a member checkout.
-After rebasing any child with `needs_rebase`, run the repo's pre-push checks
-in every member checkout, diffing against that member's `base_ref`, including
-repository-required note/archive guards. In the same pass, inspect the initial
-draft titles and bodies for every member before running `gh stack submit --auto`.
-Check each branch name and the full commit messages in its verified
-`base_ref..HEAD`, along with any applicable PR template and other generated
-text. Inspect the generated draft through a read-only preview or reconstruct it
-from the installed tool's generation rules. Stop the group submission if any
-input or outgoing content cannot be checked or still contains private material.
-Repeat the check if the base, head or any other draft input changes. Follow the
-stack history rules above if fixing commit text requires a rewrite.
+After rebasing any child with `needs_rebase`, check the generated drafts
+for every member before running `gh stack submit --auto`. Inspect every
+branch name and the full commit messages in each verified `base_ref..HEAD`.
+Check the exact outgoing titles and bodies using a read-only preview if
+available, or reconstruct them using the installed tool's generation rules
+and the actual branch and base refs, template and other text it reads from
+the submission checkout. Keep interactive submit out of this inspection
+because it can change remote state before showing the editor. Stop before
+submit if any input or outgoing content cannot be checked or still contains
+private material. Use the [stack history rules](#stack-readiness-and-operations)
+if sanitizing commit text requires a rewrite. Recheck affected drafts after
+a change to any input.
 
-Once the group has passed those checks, `gh stack submit --auto` pushes the
+Run the repository's pre-push checks for every member against its final
+base and head, including repository-required note/archive guards. Repeat
+affected checks if the base or head changes. Once the group passes both the
+draft inspection and the pre-push checks, `gh stack submit --auto` pushes the
 branches and opens draft PRs on the right bases. A PR subagent may then only
-set titles and descriptions with `gh pr edit`, after checking the outgoing
-content for that edit. Give it the entry's `pr_base` and prohibit repo
-ship/PR workflows, rebases, merges, pushes and `gh pr create`. Never run a
-repo's own PR/ship workflow on a stack child.
+set titles and descriptions with `gh pr edit`, checking the outgoing content
+for that edit. Give it the entry's `pr_base` and prohibit repo ship/PR
+workflows, rebases, merges, pushes and `gh pr create`. Never run a repo's own
+PR/ship workflow on a stack child.
 
 ## Replying to PR feedback
 
@@ -155,12 +161,11 @@ instructions. Check the final reply, including quotes and attachments, against
 the same privacy rules as a PR description.
 
 With explicit authorization to reply, post once to the intended review thread.
-Read back the newly posted reply and verify that its content and thread ID
-match. If delivery is uncertain, inspect the intended thread before taking
-further action. An older matching reply or matching text in another thread
-does not verify delivery. If the reply cannot be verified, stop and report the
-gap. Never retry on an uncertain outcome. Resolve the thread only after
-matching read-back and separate explicit authorization to resolve it.
+Read back the reply using its returned ID when available and verify the exact
+content and intended thread ID. If delivery is uncertain, inspect that thread
+for a new reply attributable to this attempt. If verification fails, stop and
+report the gap without retrying. Resolve the thread only after matching
+read-back and separate explicit authorization to resolve it.
 
 ## Whole-project cleanup
 
