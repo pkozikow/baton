@@ -174,7 +174,11 @@ def route(path: str, query: dict[str, list[str]]) -> views.Page:
             if "Conflicting" in str(error):
                 return views.error_page(503, "Project registry conflict", str(error))
             return views.error_page(503, "Project registry unavailable", "Retry the dashboard refresh.")
-        return views.overview(manager, warnings)
+        try:
+            archive_page = int((query.get("archive_page") or ["1"])[0])
+        except ValueError:
+            archive_page = 1
+        return views.overview(manager, warnings, archive_page)
     manager = RequestManager()
     if not views.registry_ready(manager):
         return views.not_initialized()

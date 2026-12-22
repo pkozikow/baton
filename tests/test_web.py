@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import signal
 import socket
@@ -107,6 +108,28 @@ class WebTest(unittest.TestCase):
         self.assertIn("Archived projects (2)", body)
         self.assertLess(body.index(">newer</a>"), body.index(">older</a>"))
         self.assertIn("2026-02-01", body)
+        self.assertNotIn("Archived projects pagination", body)
+
+    def test_overview_paginates_archived_projects_ten_at_a_time(self) -> None:
+        for index in range(1, 24):
+            self.archive(f"archived-{index}", f"{index:032x}", f"2026-01-{index:02d}T00:00:00+00:00", index)
+        self.serve()
+        pages = [self.page("/"), self.page("/?archive_page=2"), self.page("/?archive_page=3")]
+        for page, high, low in zip(pages, (23, 13, 3), (14, 4, 1)):
+            self.assertIn(f'href="/project/{self.uuid}">example</a>', page)
+            self.assertIn("Archived projects (23)", page)
+            self.assertEqual(re.findall(r">archived-(\d+)</a>", page), [str(i) for i in range(high, low - 1, -1)])
+        self.assertIn("Page 1 of 3", pages[0])
+        self.assertNotIn(">Previous</a>", pages[0])
+        self.assertIn('href="/?archive_page=2#archived-projects">Next</a>', pages[0])
+        self.assertIn("Page 2 of 3", pages[1])
+        self.assertIn('href="/?archive_page=1#archived-projects">Previous</a>', pages[1])
+        self.assertIn('href="/?archive_page=3#archived-projects">Next</a>', pages[1])
+        self.assertIn("Page 3 of 3", pages[2])
+        self.assertIn('href="/?archive_page=2#archived-projects">Previous</a>', pages[2])
+        self.assertNotIn(">Next</a>", pages[2])
+        self.assertIn("Page 1 of 3", self.page("/?archive_page=invalid"))
+        self.assertIn("Page 3 of 3", self.page("/?archive_page=99"))
 
     def test_project_pages_for_active_and_archived_projects(self) -> None:
         state = fixtures.read_state(self.projects)["projects"]["p3"]
