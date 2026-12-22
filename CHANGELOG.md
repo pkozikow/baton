@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [`baton branch abandon REPO MEMBER`](docs/projects.md#member-retirement)
+  archives unpublished work and closes matching open PRs while keeping the
+  project active. Preview the operation with `--dry-run`.
+
 - The [web dashboard](docs/web.md) keeps slots in p1–p10 order and shows
   status and review freshness. [`baton watch`](docs/projects.md#watching-pull-requests)
   reports PR changes and supports bounded waits. Both commands support

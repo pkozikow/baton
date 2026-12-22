@@ -560,8 +560,8 @@ class CodexProvider(Provider):
         # read-only rather than workspace-write: workspace-write also allows writes to /tmp. The approval
         # policy goes through exec's --config: exec ignores a top-level -a, and a resolved on-request policy
         # would route escalations to a configured approvals_reviewer instead of denying them.
-        command = [self.executable(), "exec", "--config", 'approval_policy="never"', "-C", str(workspace),
-                   "-s", "read-only"]
+        command = [self.executable(), "exec", "--config", 'approval_policy="never"', *CODEX_NO_PLUGINS,
+                   "-C", str(workspace), "-s", "read-only"]
         if session_id is not None:
             command.append("fork")
         command.append("--skip-git-repo-check")
@@ -1080,7 +1080,7 @@ PROVIDERS: dict[str, Provider] = {
         subagent_guidance="Use the `invoke_subagent` tool to start a fresh subagent."),
     "cursor": CursorProvider(
         # Fresh doctor/review directories need workspace trust even in read-only ask mode.
-        "cursor", "agent", args=("--print", "--output-format", "text", "--mode", "ask", "--trust"),
+        "cursor", "agent", args=("--print", "--output-format", "text", "--mode", "ask", "--sandbox", "enabled", "--trust"),
         prompt_delivery=PROMPT_STDIN, default_enabled=False, read_dir_flag="--add-dir",
         session_env="CURSOR_CONVERSATION_ID",
         skill_dir=".agents/skills",
@@ -1100,6 +1100,7 @@ PROVIDERS: dict[str, Provider] = {
                           "verify the selected subagent supports that model before dispatch."),
 }
 REVIEW_MODEL_OPTIONS = ("plan_review_model", "implementation_review_model")
+REVIEW_TIMEOUT_KEYS = {"plan": "plan_timeout_seconds", "implementation": "implementation_timeout_seconds"}
 MODEL_OPTIONS = (*REVIEW_MODEL_OPTIONS, "worker_model")
 MODEL_TIERS = ("strong", "medium", "weak")
 
@@ -1139,16 +1140,49 @@ def provider_settings() -> dict[str, dict[str, Any]]:
             for name, entry in PROVIDERS.items()}
 
 
-def default_review_models() -> dict[str, str]:
+def reviewer_providers(config: dict[str, Any]) -> dict[str, str]:
+    """Review-only names can override native names without affecting workers or sessions."""
+    routes = {name: name for name in PROVIDERS}
+    definitions = config.get("reviewers", {})
+    if not isinstance(definitions, dict):
+        raise ValueError("reviewers must map names to provider and model")
+    for name, definition in definitions.items():
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", name):
+            raise ValueError(f"Invalid reviewer name: {name!r}")
+        if not isinstance(definition, dict) or not {"provider", "model"} <= definition.keys():
+            raise ValueError(f"reviewers.{name} requires provider and model")
+        for key in definition.keys() - {"provider", "model"}:
+            if key not in REVIEW_TIMEOUT_KEYS.values():
+                raise ValueError(f"Unknown reviewer setting: reviewers.{name}.{key}")
+            if type(definition[key]) is not int or definition[key] <= 0:
+                raise ValueError(f"reviewers.{name}.{key} must be a positive integer")
+        provider = definition["provider"]
+        if not isinstance(provider, str) or provider not in PROVIDERS:
+            raise ValueError(f"Unknown provider in reviewers.{name}: {provider}")
+        validate_review_models(f"reviewers.{name}", {provider: definition["model"]})
+        routes[name] = provider
+    return routes
+
+
+def reviewer_selection(config: dict[str, Any], name: str, selection: str = "default") -> str:
+    if selection == "default" and name in config.get("reviewers", {}):
+        return config["reviewers"][name]["model"]
+    return selection
+
+
+def default_review_models(config: dict[str, Any] | None = None) -> dict[str, str]:
+    if config and "reviewers" in config:
+        return dict.fromkeys(config["reviewers"], "default")
     return {name: "default" for name, provider in PROVIDERS.items() if provider.default_enabled}
 
 
-def validate_review_models(key: str, models: Any) -> None:
+def validate_review_models(key: str, models: Any, routes: Mapping[str, str] | None = None) -> None:
+    known = PROVIDERS if routes is None else routes
     if not isinstance(models, dict):
         raise ValueError(f"{key} must map providers to nonblank model names")
     for provider, model in models.items():
-        if provider not in PROVIDERS:
-            raise ValueError(f"Unknown provider in {key}: {provider}; expected {', '.join(PROVIDERS)}")
+        if provider not in known:
+            raise ValueError(f"Unknown provider in {key}: {provider}; expected {', '.join(known)}")
         if (not isinstance(model, str) or not model.strip()
                 or any(ord(character) < 32 or ord(character) == 127 for character in model)):
             raise ValueError(f"{key}.{provider} must be a nonblank model name without control characters")
@@ -1220,19 +1254,24 @@ def _checked_models(config: dict[str, Any], key: str) -> tuple[dict[str, str], d
     """Validates one model setting once and returns its effective selections and their resolved models."""
     if key not in MODEL_OPTIONS:
         raise ValueError(f"Unknown model configuration: {key}")
-    models = config.get(key, {})
-    validate_review_models(key, models)
+    review = key in REVIEW_MODEL_OPTIONS
+    routes = reviewer_providers(config) if review else None
+    models = config.get(key, default_review_models(config) if review else {})
+    validate_review_models(key, models, routes)
     tiers = config.get("model_tiers", {})
     validate_model_tiers(tiers)
+    effective = ({name: reviewer_selection(config, name, model) for name, model in models.items()}
+                 if review else default_review_models() | models)
+    if review:
+        for name, definition in config.get("reviewers", {}).items():
+            _resolve_model(definition["provider"], definition["model"], tiers)
     resolved = {}
-    for provider, model in models.items():
+    for name, model in effective.items():
         try:
-            resolved[provider] = _resolve_model(provider, model, tiers)
+            resolved[name] = _resolve_model(routes[name] if routes else name, model, tiers)
         except ValueError as error:
-            raise ValueError(f"{key}.{provider}: {error}") from error
-    effective = dict(models) if key in REVIEW_MODEL_OPTIONS and key in config else default_review_models() | models
-    # Built-in defaults are "default", which needs no resolution.
-    return effective, {provider: resolved.get(provider, model) for provider, model in effective.items()}
+            raise ValueError(f"{key}.{name}: {error}") from error
+    return effective, resolved
 
 
 def effective_models(config: dict[str, Any], key: str) -> dict[str, str]:

@@ -29,9 +29,10 @@ from typing import Any, TextIO
 from . import review_records
 from .configuration import configured_branch_prefix, effective_paths, read_config, read_raw_config
 from .errors import NoProject, ProjectError
-from .providers import (PROVIDERS, REVIEW_KILL_GRACE_SECS, ProcessGroups, Provider, ReviewRequest, _nonempty, process_start,
-                        effective_review_models, kill_groups_on_signals, resolve_review_model, resolved_review_models,
-                        slugify, tier_effort)
+from .providers import (PROVIDERS, REVIEW_KILL_GRACE_SECS, REVIEW_TIMEOUT_KEYS, ProcessGroups, Provider, ReviewRequest,
+                        _nonempty, process_start,
+                        effective_review_models, kill_groups_on_signals, resolve_review_model,
+                        reviewer_providers, reviewer_selection, slugify, tier_effort)
 from .review_records import write_record
 
 
@@ -86,19 +87,26 @@ class ReviewError(Exception):
 
 
 @dataclass(frozen=True)
-class Reviewer:
+class ReviewTarget:
+    name: str
     provider: Provider
     executable: str
     model: str
-    timeout: int
-    options: Mapping[str, str]
+
+    def identity(self) -> dict[str, str]:
+        fields = {"provider": self.provider.name, "model": self.model}
+        if self.name != self.provider.name:
+            fields["name"] = self.name
+        return fields
 
 
 @dataclass(frozen=True)
-class Skipped:
-    provider: Provider
-    executable: str
-    model: str
+class Reviewer(ReviewTarget):
+    timeout: int
+    options: Mapping[str, str]
+
+    def file_prefix(self, prefix: str) -> str:
+        return prefix if self.name == self.provider.name else f"{prefix}.{self.name}.review"
 
 
 @dataclass
@@ -132,7 +140,7 @@ def max_input_bytes(settings: "ReviewKind") -> int:
 
 
 def prepare(kind: str, reviewers_csv: str, environ: Mapping[str, str], warnings: TextIO,
-            focus_area: str | None = None, selector: str | None = None) -> tuple[list[Reviewer], list[Skipped]]:
+            focus_area: str | None = None, selector: str | None = None) -> tuple[list[Reviewer], list[ReviewTarget]]:
     """Validates the run and returns the available reviewers in registry order, plus those whose CLI is missing.
 
     Reviewers default to the configured model map; empty CSV entries are ignored. Missing CLIs are skipped
@@ -140,68 +148,75 @@ def prepare(kind: str, reviewers_csv: str, environ: Mapping[str, str], warnings:
     """
     settings = KINDS[kind]
     prefix = settings.env_prefix
-    default_timeout = _non_negative(f"{prefix}_TIMEOUT_SECS",
-                                    environ.get(f"{prefix}_TIMEOUT_SECS") or str(settings.default_timeout))
+    variable = f"{prefix}_TIMEOUT_SECS"
+    run_timeout = _non_negative(variable, environ[variable]) if environ.get(variable) else None
     key = f"{kind}_review_model"
     try:
         config = read_config()
-        configured = resolved_review_models(config, key)
-        # Each provider's selection and the model it resolves to; the selection decides the effort.
-        selections, models = effective_review_models(config, key), configured
+        routes = reviewer_providers(config)
+        configured = effective_review_models(config, key)
+        selections = configured
         if focus_area is not None:
             if kind != "implementation":
                 raise ValueError("--focus-area is only supported for implementation reviews")
-            _, selections, models = _focus(focus_area, selector, config)
+            _, selections = _focus(focus_area, selector, config)
     except (OSError, ValueError, ProjectError) as error:
         raise ReviewError(f"baton config: {error}") from None
     requested = [name for name in reviewers_csv.split(",") if name] if reviewers_csv else list(configured)
     for name in requested:
-        if name not in PROVIDERS:
-            raise ReviewError(f"unknown reviewer '{name}'; configured providers: {','.join(PROVIDERS)}.")
+        if name not in routes:
+            raise ReviewError(f"unknown reviewer '{name}'; configured providers: {','.join(routes)}.")
     if not requested:
         raise ReviewError("reviewer list must contain at least one reviewer.")
     reviewers, skipped = [], []
-    for name, provider in PROVIDERS.items():
+    for name, harness in routes.items():
         if name not in requested:
             continue
+        provider = PROVIDERS[harness]
         variable = f"{prefix}_{provider.env_name}_TIMEOUT_SECS"
-        timeout = _non_negative(variable, environ[variable]) if environ.get(variable) else default_timeout
+        definition = config.get("reviewers", {}).get(name, {})
+        timeout = definition.get(REVIEW_TIMEOUT_KEYS[kind], settings.default_timeout)
+        if run_timeout is not None:
+            timeout = run_timeout
+        if environ.get(variable):
+            timeout = _non_negative(variable, environ[variable])
         try:
+            selection = selections.get(name, reviewer_selection(config, name))
+            model = resolve_review_model(harness, selection, config.get("model_tiers", {}))
             options = provider.review_options(prefix, environ, tier_effort(
-                name, selections.get(name, "default"), config.get("model_tier_effort", {})))
+                harness, selection, config.get("model_tier_effort", {})))
         except ValueError as error:
             raise ReviewError(str(error)) from None
-        model = models.get(name, "default")
         executable = provider.executable(environ)
         found = shutil.which(executable)
         if found is None:
             print(f"Warning: skipping {name} review; CLI not found: {executable}", file=warnings, flush=True)
-            skipped.append(Skipped(provider, executable, model))
+            skipped.append(ReviewTarget(name, provider, executable, model))
             continue
         # Absolute because some reviewers (agy) run in another directory; not resolved, since a
         # symlinked CLI may depend on the name it is invoked by.
-        reviewers.append(Reviewer(provider, str(Path(found).absolute()), model, timeout, options))
+        reviewers.append(Reviewer(name, provider, str(Path(found).absolute()), model, timeout, options))
     if not reviewers:
         raise ReviewError("no requested reviewer CLI is available.")
     return reviewers, skipped
 
 
-def _focus(area: str, selector: str | None, config: dict | None) -> tuple[str, dict[str, str], dict[str, str]]:
-    """A focus area's guidance, then each provider's model selection and the model it resolves to."""
+def _focus(area: str, selector: str | None, config: dict) -> tuple[str, dict[str, str]]:
+    """A focus area's guidance and model selections by reviewer."""
     from .review_loop import focused_review_selections, review_focus_catalog, review_project
 
     catalog = review_focus_catalog()
     if area not in catalog:
         raise ValueError(f"unknown focus area {area!r}; valid names: {', '.join(catalog)}")
-    config = config if config is not None else read_config()
-    selections = focused_review_selections(config, review_project(selector))[area]
-    tiers = config.get("model_tiers", {})
-    return catalog[area], selections, {provider: resolve_review_model(provider, model, tiers)
-                                       for provider, model in selections.items()}
+    return catalog[area], focused_review_selections(config, review_project(selector))[area]
 
 
 def focused_context(area: str, selector: str | None = None, config: dict | None = None) -> dict:
-    guidance, _, models = _focus(area, selector, config)
+    config = config if config is not None else read_config()
+    guidance, selections = _focus(area, selector, config)
+    routes = reviewer_providers(config)
+    models = {name: resolve_review_model(routes[name], model, config.get("model_tiers", {}))
+              for name, model in selections.items()}
     return {"focus_area": area, "guidance": guidance, "resolved_models": models}
 
 
@@ -648,7 +663,7 @@ def _sleep(seconds: float, processes: ProcessGroups) -> None:
 
 def review_with_retry(reviewer: Reviewer, request: ReviewRequest, processes: ProcessGroups) -> tuple[int, ReviewRequest]:
     """Runs one reviewer, retrying once within its deadline after a rate limit or a transient error."""
-    name = reviewer.provider.name
+    name = reviewer.name
     for attempt in range(2):
         try:
             status = reviewer.provider.review(request)
@@ -669,7 +684,7 @@ def review_with_retry(reviewer: Reviewer, request: ReviewRequest, processes: Pro
     raise AssertionError("unreachable")
 
 
-def run(kind: str, reviewers: list[Reviewer], skipped: list[Skipped], review: ReviewInput, run_dir: Path,
+def run(kind: str, reviewers: list[Reviewer], skipped: list[ReviewTarget], review: ReviewInput, run_dir: Path,
         record: dict[str, Any]) -> int:
     settings = KINDS[kind]
     prefix = str(run_dir / review.stem)
@@ -690,20 +705,21 @@ def run(kind: str, reviewers: list[Reviewer], skipped: list[Skipped], review: Re
 
     requests = [ReviewRequest(executable=reviewer.executable, model=reviewer.model, input=input_path,
                               combined_input=combined, prompt=review.prompt,
-                              output=reviewer.provider.review_output(prefix, reviewer.model),
-                              log=Path(f"{prefix}-{reviewer.provider.name}.log"), timeout=reviewer.timeout,
+                              output=reviewer.provider.review_output(reviewer.file_prefix(prefix), reviewer.model),
+                              log=Path(f"{reviewer.file_prefix(prefix)}-{reviewer.provider.name}.log"), timeout=reviewer.timeout,
                               deadline=started + reviewer.timeout, validator=validator, options=reviewer.options,
                               read_dirs=review.read_dirs, processes=processes, on_change=save_record,
                               record_lock=lock)
                 for reviewer in reviewers]
     entries: dict[str, dict[str, Any]] = {
-        reviewer.provider.name: {"provider": reviewer.provider.name, "model": reviewer.model, "status": "running",
-                                 "timeout_seconds": reviewer.timeout, "attempts": request.attempts}
+        reviewer.name: {**reviewer.identity(), "status": "running",
+                        "timeout_seconds": reviewer.timeout, "attempts": request.attempts}
         for reviewer, request in zip(reviewers, requests)}
     for entry in skipped:
-        entries[entry.provider.name] = {"provider": entry.provider.name, "model": entry.model, "status": "skipped",
-                                        "failure": "missing_cli", "failure_detail": f"CLI not found: {entry.executable}"}
-    record["reviewers"] = [entries[name] for name in PROVIDERS if name in entries]
+        entries[entry.name] = {**entry.identity(), "status": "skipped",
+                               "failure": "missing_cli", "failure_detail": f"CLI not found: {entry.executable}"}
+    order = dict.fromkeys([*PROVIDERS, *entries])
+    record["reviewers"] = [entries[name] for name in order if name in entries]
     save_record()
 
     def one(reviewer: Reviewer, request: ReviewRequest) -> tuple[int, ReviewRequest]:
@@ -712,7 +728,7 @@ def run(kind: str, reviewers: list[Reviewer], skipped: list[Skipped], review: Re
         with lock:
             if succeeded and final.attempts:
                 final.attempts[-1]["accepted"] = True
-            entries[reviewer.provider.name].update(
+            entries[reviewer.name].update(
                 status="succeeded" if succeeded else "interrupted" if processes.closed else "failed",
                 failure=None if succeeded else final.failure or "error",
                 failure_detail=None if succeeded else final.failure_detail,
@@ -727,23 +743,23 @@ def run(kind: str, reviewers: list[Reviewer], skipped: list[Skipped], review: Re
     with kill_groups_on_signals(processes, SIGNAL_EXIT_CODES):
         with ThreadPoolExecutor(max_workers=len(reviewers)) as executor:
             results = list(executor.map(one, reviewers, requests))
-    failed = [f"{reviewer.provider.name} ({final.failure or 'error'})"
+    failed = [f"{reviewer.name} ({final.failure or 'error'})"
               for reviewer, (status, final) in zip(reviewers, results) if status != 0]
     for reviewer, (status, final) in zip(reviewers, results):
         if status != 0:
-            print(f"Error: {reviewer.provider.name} review failed ({final.failure or 'error'}).", file=sys.stderr,
+            print(f"Error: {reviewer.name} review failed ({final.failure or 'error'}).", file=sys.stderr,
                   flush=True)
-    failed += [f"{entry.provider.name} (missing_cli)" for entry in skipped]
+    failed += [f"{entry.name} (missing_cli)" for entry in skipped]
     succeeded = sum(1 for status, _final in results if status == 0)
     record["status"] = "completed" if succeeded else "failed"
     if not succeeded:
         print("All review jobs failed.", file=sys.stderr)
         for reviewer, (_status, final) in zip(reviewers, results):
-            print(f"{reviewer.provider.name} log: {final.log}", file=sys.stderr)
+            print(f"{reviewer.name} log: {final.log}", file=sys.stderr)
     elif failed:
         print(f"Warning: partial review results. Failed reviewers: {' '.join(failed)}", file=sys.stderr, flush=True)
     for reviewer, (status, final) in zip(reviewers, results):
-        name = reviewer.provider.name
+        name = reviewer.name
         print(f"{name} review: {final.output if status == 0 else f'failed ({final.failure or 'error'})'}")
         print(f"{name} log: {final.log}")
         print(f"{name} model: {reviewer.model}")
@@ -803,7 +819,7 @@ def run_command(args: argparse.Namespace) -> int:
         print(f"Focus area: {args.focus_area}")
         for reviewer in reviewers:
             model = "default (provider-selected)" if reviewer.model == "default" else reviewer.model
-            print(f"Focused {reviewer.provider.name} model: {model}")
+            print(f"Focused {reviewer.name} model: {model}")
     run_dir = make_run_dir(kind, review.label)
     max_duration = max(reviewer.timeout for reviewer in reviewers) + REVIEW_KILL_GRACE_SECS
     record: dict[str, Any] = {
@@ -857,7 +873,7 @@ def run_command(args: argparse.Namespace) -> int:
 RUN_HELP = """\
 Each run writes a new private directory, ${TMPDIR:-/tmp}/plan-review.<plan>.XXXXXXXX or
 peer-review.<repo>-<branch>.XXXXXXXX, holding run.json (the run record, written when the run starts
-and rewritten when it ends), the prompt and input, one review per reviewer (<stem>-<provider>.md;
+and rewritten when it ends), the prompt and input, one review per reviewer (<stem>[.<name>.review]-<provider>.md;
 Codex adds its model) and logs. A failed reviewer's non-empty output is kept as .md.failed and agy
 output missing a required heading as .md.invalid. Implementation runs also keep the full diff and
 one diff per changed file under diffs/. Runs of the same kind older than seven days are deleted

@@ -37,8 +37,13 @@ If a group's native top is retired, start a new independent member/group instead
 of attempting to extend it from an earlier member. Resume pending retirement
 using the exact command printed by `status`; whole-project cleanup stays separate.
 
-A closed, unmerged PR is abandonment evidence only when its head matches the exact
-local tip. Any open PR for the branch blocks retirement. Preserve and report new
+When the user explicitly asks to abandon one member, preview
+`baton branch abandon <repo> <member> --dry-run` first. Running it without
+`--dry-run` automatically closes open PRs from that branch in the same repository
+and archives the local tip, even if unpublished. The project stays active.
+
+For cleanup and prune, a closed, unmerged PR is evidence only when its head matches the exact
+local tip. Any open PR for the branch blocks cleanup and prune. Preserve and report new
 local commits rather than treating an older closed PR as abandonment of that work.
 Abandoned native stack members retire only as a whole group through `branch prune`
 once every live member is eligible; do not remove one member from native tracking

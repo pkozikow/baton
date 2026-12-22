@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from baton import retirement
+import test_project_abandon_follow_up as abandonment
 import test_project_branches as branches
 import test_project_retirement as retirement_fixtures
 
@@ -53,6 +54,82 @@ class AbandonedRetirementTest(unittest.TestCase):
         top = self.f.add_member("top", after="tests")
         self.f.commit_file(top, "top.txt", "Top\n")
         return {"api": first, "tests": child, "top": top}
+
+    def test_branch_abandon_archives_unpublished_member_and_preserves_sibling(self) -> None:
+        first = self.f.init_members()
+        docs = self.f.add_member("docs")
+        tip = self.f.commit_file(docs, "docs.txt", "Unpublished draft\n")
+        abandonment.AbandonFollowUpTest.github(self.f, self.f.repos / "alpha", [])
+        before = self.f.snapshot()
+        args = ("branch", "abandon", "alpha", "docs", "--selector", "example")
+        self.f.cli(*args, "--dry-run")
+        self.assertEqual(self.f.snapshot(), before)
+        self.f.cli(*args)
+        self.f.assert_retired("docs", docs, tip)
+        self.assertEqual(self.f.entry("docs")["retirement"]["outcome"], "abandoned")
+        self.assertTrue(first.exists())
+        self.assertEqual([entry["member"] for entry in self.f.status()["entries"]], ["api"])
+
+    def test_branch_abandon_closes_only_matching_prs_and_keeps_remote_branch(self) -> None:
+        first = self.f.init_members()
+        self.f.add_member("docs")
+        branch = "baton/example--api"
+        remote_tip = self.f.commit_file(first, "api.txt", "Published draft\n")
+        self.f.git(first, "push", "origin", branch)
+        tip = self.f.commit_file(first, "api.txt", "Unpublished revision\n")
+        pr = abandonment.AbandonFollowUpTest.pr
+        records = [pr(1, branch), pr(2, branch, "fork/alpha"), pr(3, "baton/example--docs")]
+        records[0]["head"]["sha"] = remote_tip
+        prs = abandonment.AbandonFollowUpTest.github(self.f, self.f.repos / "alpha", records)
+        args = ("branch", "abandon", "alpha", "api", "--selector", "example")
+        preview = self.f.cli(*args, "--dry-run")
+        self.assertIn("#1", preview.stdout)
+        self.assertEqual(json.loads(prs.read_text()), records)
+        self.f.cli(*args)
+        records[0]["state"] = "closed"
+        self.assertEqual(json.loads(prs.read_text()), records)
+        self.f.assert_retired("api", first, tip)
+        self.assertEqual([pr["number"] for pr in self.f.entry("api")["retirement"]["closed_prs"]], [1])
+        self.assertIn(remote_tip, self.f.git(self.f.repos / "alpha", "ls-remote", "origin", branch))
+
+    def test_branch_abandon_checks_dirty_files_before_close_and_retries_failure(self) -> None:
+        first = self.f.init_members()
+        tip = self.f.commit_file(first, "api.txt", "Draft\n")
+        records = [abandonment.AbandonFollowUpTest.pr(1, "baton/example--api")]
+        prs = abandonment.AbandonFollowUpTest.github(self.f, self.f.repos / "alpha", records)
+        args = ("branch", "abandon", "alpha", "api", "--selector", "example")
+        dirty = first / "untracked"
+        dirty.touch()
+        self.f.cli(*args, ok=False)
+        self.assertEqual(json.loads(prs.read_text()), records)
+        self.assertTrue(dirty.exists())
+        dirty.unlink()
+        discovery = self.f.root / "discovery-failure"
+        discovery.touch()
+        self.f.cli(*args, ok=False)
+        self.assertEqual(self.f.project()["state"], "active")
+        self.assertEqual(json.loads(prs.read_text()), records)
+        discovery.unlink()
+        failure = self.f.root / "fail-close-1"
+        failure.touch()
+        self.f.cli(*args, ok=False)
+        self.assertEqual(self.f.project()["state"], "active")
+        self.assertEqual(self.f.git(first, "rev-parse", "HEAD"), tip)
+        self.assertEqual(json.loads(prs.read_text()), records)
+        failure.unlink()
+        self.f.cli(*args)
+        self.f.assert_retired("api", first, tip)
+        self.assertEqual(json.loads(prs.read_text())[0]["state"], "closed")
+
+    def test_branch_abandon_rejects_partial_stack_before_closing_pr(self) -> None:
+        self.native_group()
+        records = [abandonment.AbandonFollowUpTest.pr(1, "baton/example--tests")]
+        prs = abandonment.AbandonFollowUpTest.github(self.f, self.f.repos / "alpha", records)
+        before = self.f.snapshot()
+        result = self.f.cli("branch", "abandon", "alpha", "tests", "--selector", "example", ok=False)
+        self.assertIn("whole group", result.stderr.lower())
+        self.assertEqual(json.loads(prs.read_text()), records)
+        self.assertEqual(self.f.snapshot(), before)
 
     def test_exact_closed_unmerged_tip_is_archived_as_abandoned(self) -> None:
         first = self.f.init_members()

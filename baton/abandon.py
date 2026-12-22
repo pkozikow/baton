@@ -62,6 +62,16 @@ def open_repository_prs(source: Path, repository: str, branches: set[str], confi
         page += 1
 
 
+def close_pull_request(pr: dict[str, Any]) -> None:
+    try:
+        response = subprocess.run(["gh", "pr", "close", str(pr["number"]), "--repo", pr["repository"]],
+                                  text=True, capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ProjectError(f"Cannot close {pr['url']}: {error}") from error
+    if response.returncode:
+        raise ProjectError(f"Cannot close {pr['url']}: {response.stderr.strip() or 'PR closure failed'}")
+
+
 class AbandonMixin(ManagerCore):
     def abandonment_repositories(self, project: dict[str, Any]) -> dict[str, dict[str, str | None]]:
         identities = {}
@@ -240,10 +250,7 @@ class AbandonMixin(ManagerCore):
                 if pr not in pending.setdefault("attempted", []):
                     pending["attempted"].append(pr)
                 self.save()
-                response = subprocess.run(["gh", "pr", "close", str(pr["number"]), "--repo", pr["repository"]],
-                                          text=True, capture_output=True, timeout=30)
-                if response.returncode:
-                    raise ProjectError(response.stderr.strip() or "PR closure failed")
+                close_pull_request(pr)
                 if pr not in pending["closed"]:
                     pending["closed"].append(pr)
                     self.save()

@@ -12,11 +12,12 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, Callable
+from typing import Any, BinaryIO, Callable, TextIO
 import uuid
 
 from .doctor_freshness import require_trusted_runtime
@@ -233,6 +234,36 @@ def archive_scan(layout: Path, artifact_directory: Callable[[dict[str, Any]], Pa
     return {"candidates": candidates, "skipped": skipped, "errors": errors}
 
 
+def _ensure_private_directory(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(path, flags)
+    try:
+        if not stat.S_ISDIR(os.fstat(descriptor).st_mode):
+            raise ProjectError(f"Retrospective state path is not a directory: {path}")
+        os.fchmod(descriptor, 0o700)
+    finally:
+        os.close(descriptor)
+
+
+def _open_private_log(path: Path) -> BinaryIO:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    return os.fdopen(os.open(path, flags, 0o600), "wb")
+
+
+def _append_private_log(path: Path) -> TextIO:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(path, flags, 0o600)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise ProjectError(f"Retrospective log is not a regular file: {path}")
+        os.fchmod(descriptor, 0o600)
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return os.fdopen(descriptor, "a")
+
+
 def _execute(command: list[str], cwd: Path, prompt: str, directory: Path, project: dict[str, Any],
              output: Path, timeout: int, publish: Callable[[Path], None] | None = None,
              environment: dict[str, str] | None = None, *, private_draft: bool = False,
@@ -250,7 +281,7 @@ def _execute(command: list[str], cwd: Path, prompt: str, directory: Path, projec
     try:
         # The draft is recovered from stdout alone: harnesses such as codex exec echo the prompt (which
         # quotes the marker lines) and repeat the final message on stderr.
-        with Path(state["log"]).open("xb") as log, Path(state["stderr_log"]).open("xb") as errors:
+        with _open_private_log(Path(state["log"])) as log, _open_private_log(Path(state["stderr_log"])) as errors:
             def record_child() -> None:
                 # Popen waits for exec, so saving identity before exec closes the orphan-launch gap.
                 state["process_group"] = os.getpid()
@@ -285,7 +316,7 @@ def _execute(command: list[str], cwd: Path, prompt: str, directory: Path, projec
             else:
                 state["sha256"] = hashlib.sha256(output.read_bytes()).hexdigest()
                 if publish is not None:
-                    with Path(state["log"]).open("a") as publication_log:
+                    with _append_private_log(Path(state["log"])) as publication_log:
                         with contextlib.redirect_stdout(publication_log), contextlib.redirect_stderr(publication_log):
                             publish(output)
     except PublicationError as failure:
@@ -329,7 +360,7 @@ def execute_retro(layout: Path, project: dict[str, Any], output: Path, command: 
     if prompt_delivery not in (PROMPT_ARGV, PROMPT_STDIN):
         raise ProjectError(f"Unknown prompt delivery: {prompt_delivery}")
     directory = state_directory(layout, project)
-    directory.mkdir(parents=True, exist_ok=True)
+    _ensure_private_directory(directory)
     with (directory / "lock").open("a+b") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -344,7 +375,7 @@ def execute_retro(layout: Path, project: dict[str, Any], output: Path, command: 
         previous = read_record(state_path) if state_path.exists() else {}
         if reason == "verified retrospective needs artifact commit retry" and retry_publish is not None:
             try:
-                with Path(previous["log"]).open("a") as log:
+                with _append_private_log(Path(previous["log"])) as log:
                     with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
                         retry_publish()
                 previous.update(status="completed", returncode=0, finished_at=datetime.now(timezone.utc).isoformat())

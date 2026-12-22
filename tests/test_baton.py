@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from baton.configuration import config_path, effective_paths, read_config, save_config
+from baton.gitutil import write_json
 
 
 class BatonConfigurationTest(unittest.TestCase):
@@ -72,3 +73,27 @@ class BatonConfigurationTest(unittest.TestCase):
         result = subprocess.run([str(root / "bin/baton"), "--help"], text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("usage: baton", result.stdout)
+
+    def test_source_command_ignores_cwd_and_pythonpath_shadowing(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as temporary:
+            poison = Path(temporary)
+            (poison / "argparse.py").write_text("raise RuntimeError('shadowed stdlib argparse')\n")
+            env = dict(os.environ, PYTHONPATH=str(poison))
+            result = subprocess.run([str(root / "bin/baton"), "--help"], cwd=poison, env=env,
+                                    text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("usage: baton", result.stdout)
+
+    def test_write_json_is_private_and_ignores_predictable_temp_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = root / "record.json"
+            decoy = root / "decoy.txt"
+            decoy.write_text("untouched")
+            # A pre-existing symlink at the old predictable PID-based temp path must never be followed.
+            (root / f".{target.name}.{os.getpid()}.tmp").symlink_to(decoy)
+            write_json(target, {"ok": True})
+            self.assertEqual(json.loads(target.read_text()), {"ok": True})
+            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(decoy.read_text(), "untouched")

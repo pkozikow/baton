@@ -13,7 +13,7 @@ import time
 from typing import Any
 
 from .providers import (REVIEW_MODEL_OPTIONS, PROVIDERS, ProcessGroups, ReviewRequest, kill_groups_on_signals,
-                        resolved_review_models, resolved_worker_models, tier_effort, validate_model_tier_effort,
+                        resolved_review_models, resolved_worker_models, reviewer_providers, tier_effort, validate_model_tier_effort,
                         validate_model_tiers)
 from .review_runner import KINDS
 
@@ -115,7 +115,9 @@ def model_checks(config: dict[str, Any], *, smoke: bool = True, timeout: int = 6
             for tier, model in mapping.items():
                 cases[provider, model, tier_effort(provider, tier, efforts)] = None
         targets = {(provider, model) for provider, model, _ in cases}
-        selections = [pair for key in REVIEW_MODEL_OPTIONS for pair in resolved_review_models(config, key).items()]
+        routes = reviewer_providers(config)
+        selections = [(routes[name], model) for key in REVIEW_MODEL_OPTIONS
+                      for name, model in resolved_review_models(config, key).items()]
         selections += [pair for pair in resolved_worker_models(config).items() if pair[1] != "default"]
         for provider, model in selections:
             # A tier target is already checked at its tier's effort.

@@ -8,24 +8,26 @@ import sys
 import uuid
 from typing import Any
 
+from .abandon import close_pull_request, open_repository_prs
 from .cleanup import unarchived_notes
 from .core import ManagerCore
 from .errors import ProjectError
 from .gitutil import git, common_dir
 from .manifest import (entries, member_name, project_entries, managed_links,
                        ensure_stack_records, stack_records, stack_scope)
-from .native import registered_stacks, integrated_stack, retirement_pr
+from .native import github_repository, registered_stacks, integrated_stack, retirement_pr
 
 
 class RetirementMixin(ManagerCore):
     def retire_members(self, repo_id: str | None, member: str | None, selector: str | None,
-                       dry_run: bool, *, prune: bool = False) -> None:
+                       dry_run: bool, *, action: str = "cleanup") -> None:
         project = self.project(selector)
-        signature = {"repo": repo_id, "member": member, "prune": prune}
+        prune, abandon = action == "prune", action == "abandon"
+        signature = {"repo": repo_id, "member": member, "prune": prune, "abandon": abandon}
         pending = project.get("pending_retirement")
         if pending:
-            if any(pending.get(key) != value for key, value in signature.items()):
-                raise ProjectError("Repeat the outstanding branch cleanup/prune command to finish retirement first.")
+            if any(pending.get(key, False) != value for key, value in signature.items()):
+                raise ProjectError("Repeat the outstanding branch retirement command to finish retirement first.")
             if dry_run:
                 self.print_retirement(project, pending["targets"], True)
                 return
@@ -58,11 +60,11 @@ class RetirementMixin(ManagerCore):
                 continue
             try:
                 with self.repo_lock(repo) if not dry_run else contextlib.nullcontext():
-                    target = self.base(Path(repo["source"]), refresh=not dry_run, use_cached_default=True)
+                    base_ref = self.base(Path(repo["source"]), refresh=not dry_run, use_cached_default=True)
                 tips = {entry["branch"]: git(Path(repo["source"]), "rev-parse", "--verify", f"refs/heads/{entry['branch']}", check=False)
                         for entry in selected}
                 evidence: dict[str, dict[str, Any]] = {}
-                integrated = integrated_stack(repo, target, evidence=evidence)
+                integrated = set() if abandon else integrated_stack(repo, base_ref, evidence=evidence)
                 with self.native_lock(repo) if stack_records(repo) and not dry_run else contextlib.nullcontext():
                     registered_stacks(repo)
             except ProjectError as error:
@@ -73,13 +75,14 @@ class RetirementMixin(ManagerCore):
             for entry in selected:
                 try:
                     is_integrated = entry["branch"] in integrated
-                    abandoned = retirement_pr(Path(entry["source"]), entry["branch"], tips[entry["branch"]],
-                                              integrated=is_integrated)
-                    if not is_integrated and abandoned is None:
-                        raise ProjectError("exact local tip is not verified integrated into the default branch "
-                                           "or abandoned by a closed pull request")
-                    if abandoned is not None:
-                        evidence[entry["branch"]] = abandoned
+                    if not abandon:
+                        abandoned = retirement_pr(Path(entry["source"]), entry["branch"], tips[entry["branch"]],
+                                                  integrated=is_integrated)
+                        if not is_integrated and abandoned is None:
+                            raise ProjectError("exact local tip is not verified integrated into the default branch "
+                                               "or abandoned by a closed pull request")
+                        if abandoned is not None:
+                            evidence[entry["branch"]] = abandoned
                     sha, status, warnings = self.retirement_check(project, entry)
                     if sha != tips[entry["branch"]]:
                         raise ProjectError("branch changed during integration checks; retry")
@@ -88,7 +91,7 @@ class RetirementMixin(ManagerCore):
                     targets.append({"repo": repo["id"], "branch": entry["branch"], "sha": sha,
                                     "status": status, "warnings": warnings,
                                     "outcome": "integrated" if is_integrated else "abandoned",
-                                    "base_ref": target, "base_sha": git(Path(repo["source"]), "rev-parse", target),
+                                    "base_ref": base_ref, "base_sha": git(Path(repo["source"]), "rev-parse", base_ref),
                                     "proofs": evidence, "backup_ref": f"refs/project-archive/{project['name']}/{uuid.uuid4().hex}"})
                 except ProjectError as error:
                     if not prune:
@@ -107,7 +110,16 @@ class RetirementMixin(ManagerCore):
                     print(f"Skipping {repo['id']}: {message}", file=sys.stderr)
                     targets = [target for target in targets
                                if target["repo"] != repo["id"] or target["branch"] not in live]
+        prs = []
+        if abandon:
+            source = Path(candidates[0]["source"])
+            repository = github_repository(source)
+            targets[0]["repository"] = repository
+            if repository:
+                prs = open_repository_prs(source, repository, {candidates[0]["branch"]}, set())
         self.print_retirement(project, targets, dry_run)
+        for pr in prs:
+            print(f"    {'Would close' if dry_run else 'Will close'} PR #{pr['number']} {pr['url']}")
         if not targets:
             print("No eligible members to retire; project remains active.")
             return
@@ -122,11 +134,28 @@ class RetirementMixin(ManagerCore):
                 print("Dirty/untracked files and unarchived ignored notes in these worktrees will be permanently discarded.", file=sys.stderr)
             self.confirm_retirement("Retire the listed members and keep the project active?")
         previous_links = managed_links(project)
+        if prs:
+            self.close_member_prs(project, candidates[0], targets[0], prs)
         project["pending_retirement"] = {**signature, "targets": targets,
                                          "previous_links": {name: str(path) for name, path in previous_links.items()}}
         project["state"] = "retiring"
         self.save()
         self.finish_retirement(project)
+
+    def close_member_prs(self, project: dict[str, Any], entry: dict[str, Any],
+                         target: dict[str, Any], prs: list[dict[str, Any]]) -> None:
+        source = Path(entry["source"])
+        repository = target["repository"]
+        expected = target["sha"], target["status"], target["warnings"]
+        if github_repository(source) != repository or self.retirement_check(project, entry) != expected:
+            raise ProjectError("Repository or worktree changed before PR closure. Retry branch abandonment.")
+        if target["warnings"]:
+            numbers = {pr["number"] for pr in prs}
+            if open_repository_prs(source, repository, {entry["branch"]}, numbers) != prs:
+                raise ProjectError("PRs changed during confirmation. Retry branch abandonment.")
+        for pr in prs:
+            close_pull_request(pr)
+        target["closed_prs"] = prs
 
     @staticmethod
     def confirm_retirement(prompt: str) -> None:
@@ -177,6 +206,14 @@ class RetirementMixin(ManagerCore):
             entry = next(entry for entry in project_entries(project, include_retired=True)
                          if (entry["id"], entry["branch"]) == (target["repo"], target["branch"]))
             if entry.get("retirement_state") != "retired":
+                if pending.get("abandon"):
+                    source = Path(entry["source"])
+                    repository = target["repository"]
+                    if github_repository(source) != repository:
+                        raise ProjectError("Origin changed during branch abandonment. Restore it before retrying.")
+                    if repository and open_repository_prs(source, repository, {entry["branch"]}, set()):
+                        raise ProjectError("Open PRs remain. Close them before resuming branch abandonment.")
+                    continue
                 abandoned = target.get("outcome") == "abandoned"
                 proof = retirement_pr(Path(entry["source"]), entry["branch"], target["sha"], integrated=not abandoned)
                 if abandoned and proof is None:
@@ -262,6 +299,8 @@ class RetirementMixin(ManagerCore):
                                          "base_sha": target["base_sha"], "pull_requests": target["proofs"],
                                          "archive_ref": target["backup_ref"],
                                          "retired_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+                if pending.get("abandon"):
+                    entry["retirement"]["closed_prs"] = target.get("closed_prs", [])
                 self.save()
         previous_links = {name: Path(path) for name, path in pending["previous_links"].items()}
         self.reconcile_coordinator(project, previous_links)

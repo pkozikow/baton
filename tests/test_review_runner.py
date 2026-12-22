@@ -306,8 +306,8 @@ class ReviewRunnerFixture(unittest.TestCase):
         path = self.root / f"{name}.calls"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
-    def start_opencode(self, *, status: int = 200, body: dict | None = None, disabled: bool = False
-                       ) -> tuple[list[dict], Path]:
+    def start_opencode(self, *, status: int = 200, body: dict | None = None, disabled: bool = False,
+                       barrier: threading.Barrier | None = None) -> tuple[list[dict], Path]:
         calls = []
         paths = []
         config = self.root / "opencode-config"
@@ -346,6 +346,8 @@ class ReviewRunnerFixture(unittest.TestCase):
             def do_POST(self) -> None:
                 calls.append({"path": self.path, "body": json.loads(self.rfile.read(int(self.headers["Content-Length"]))),
                               "authorization": self.headers.get("Authorization"), "preflight": paths.copy()})
+                if barrier is not None:
+                    barrier.wait(timeout=10)
                 self.send_json(status, body if body is not None else {"data": {"text": REVIEW}})
 
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -417,6 +419,34 @@ class PlanReviewGoldenTest(ReviewRunnerFixture):
         self.assertEqual(calls[0]["body"]["model"], {"providerID": "openai", "id": "model", "variant": "high"})
         self.assertEqual(set(self.all_calls()), {"opencode"})
 
+    def test_named_reviewers_keep_separate_skips_and_use_provider_effort(self) -> None:
+        self.env["OPENCODE_BIN"] = str(self.root / "absent-opencode")
+        self.config.write_text(json.dumps({
+            "reviewers": {"first": {"provider": "opencode", "model": "openai/model"},
+                          "second": {"provider": "opencode", "model": "openai/m"},
+                          "native": {"provider": "claude", "model": "medium"}},
+            "model_tiers": {"claude": {"medium": "opus"}},
+            "model_tier_effort": {"claude": {"medium": "low"}},
+        }))
+        result = self.plan_review(reviewers=None)
+        entries = {entry["name"]: entry for entry in self.record(result)["reviewers"]}
+        for name in ("first", "second"):
+            self.assertEqual(entries[name]["failure"], "missing_cli")
+            self.assertIn(f"{name} (missing_cli)", result.stdout)
+        self.assertEqual(entries["native"]["attempts"][0]["reasoning"], "low")
+        self.assertIn("Coverage: 1 of 3", result.stdout)
+
+    def test_reviewers_option_selects_one_named_reviewer(self) -> None:
+        calls, _ = self.start_opencode()
+        self.config.write_text(json.dumps({
+            "reviewers": {"gpt": {"provider": "opencode", "model": "openai/model"},
+                          "second": {"provider": "opencode", "model": "openai/m"}},
+            "plan_review_model": {"gpt": "default", "second": "default"},
+        }))
+        result = self.review("--kind=plan", "--reviewers=second", str(self.plan))
+        self.assertEqual([entry["name"] for entry in self.record(result)["reviewers"]], ["second"])
+        self.assertEqual([call["body"]["model"] for call in calls], [{"providerID": "openai", "id": "m"}])
+
     def test_all_providers_files_arguments_and_stdout(self) -> None:
         # Empty CSV entries are ignored and reviewers run in registry order, not CSV order.
         result = self.plan_review(reviewers="agy,,cursor,claude,codex,")
@@ -467,7 +497,8 @@ class PlanReviewGoldenTest(ReviewRunnerFixture):
         claude_session = self.reviewer(result, "claude")["attempts"][0]["session_id"]
         self.assertEqual(calls["claude"][0]["args"], [*CLAUDE_REVIEW_ARGS, "--session-id", claude_session, "--", prompt])
         self.assertEqual(calls["claude"][0]["stdin"], self.plan.read_text())
-        self.assertEqual(calls["cursor"][0]["args"], ["--print", "--output-format", "text", "--mode", "ask", "--trust"])
+        self.assertEqual(calls["cursor"][0]["args"],
+                         ["--print", "--output-format", "text", "--mode", "ask", "--sandbox", "enabled", "--trust"])
         self.assertEqual(calls["cursor"][0]["stdin"], combined_text)
         # Only the encoded input is exposed in AGY's sandbox working directory.
         work = run_dir / "golden-plan-review-agy.work"
@@ -568,7 +599,7 @@ class PlanReviewGoldenTest(ReviewRunnerFixture):
                          ["--model", "opus", "--", (run_dir / "golden-plan-review.prompt.txt").read_text()])
         self.assertEqual(calls["codex"][0]["args"][1:3], ["--model", "vendor/x y"])
         self.assertEqual(calls["agy"][0]["args"][8:10], ["--model", "gem"])
-        self.assertEqual(calls["cursor"][0]["args"][6:], ["--model", "comp"])
+        self.assertEqual(calls["cursor"][0]["args"][8:], ["--model", "comp"])
         self.assertTrue((run_dir / "golden-plan-review-codex-vendor-x-y.md").is_file())
         self.assertIn("codex model: vendor/x y", result.stdout.splitlines())
 
@@ -591,7 +622,7 @@ class PlanReviewGoldenTest(ReviewRunnerFixture):
         # agy's tier has no saved effort, so it gets the default.
         self.assertEqual(calls["agy"][0]["args"][8:12], ["--model", "gem", "--effort", "high"])
         # Cursor has no effort control.
-        self.assertEqual(calls["cursor"][0]["args"][6:], ["--model", "comp"])
+        self.assertEqual(calls["cursor"][0]["args"][8:], ["--model", "comp"])
         self.assertEqual({name: self.reviewer(result, name)["attempts"][0].get("reasoning") for name in calls},
                          {"claude": "xhigh", "codex": "max", "agy": "high", "cursor": None})
 
@@ -1170,6 +1201,46 @@ class PeerReviewGoldenTest(ReviewRunnerFixture):
     def peer_review(self, reviewers: str, *args: str, ok: bool = True) -> subprocess.CompletedProcess[str]:
         self.env["PEER_REVIEW_REVIEWERS"] = reviewers
         return self.review("--kind=implementation", *args, *(() if args else ("main",)), cwd=self.repo, ok=ok)
+
+    def test_named_timeouts_per_kind_and_environment_precedence(self) -> None:
+        self.commit()
+        self.config.write_text(json.dumps({"reviewers": {
+            "first": {"provider": "cursor", "model": "one", "plan_timeout_seconds": 480,
+                      "implementation_timeout_seconds": 360},
+            "second": {"provider": "cursor", "model": "two"},
+        }}))
+
+        def timeouts(result: subprocess.CompletedProcess[str]) -> dict[str, int]:
+            return {entry["name"]: entry["timeout_seconds"] for entry in self.record(result)["reviewers"]}
+
+        self.assertEqual(timeouts(self.review("--kind=plan", str(self.plan))), {"first": 480, "second": 420})
+        self.assertEqual(timeouts(self.peer_review("", "--focus-area", "security", "main")),
+                         {"first": 360, "second": 300})
+        self.env["PEER_REVIEW_TIMEOUT_SECS"] = "500"
+        self.assertEqual(timeouts(self.peer_review("first")), {"first": 500})
+        self.env["PEER_REVIEW_CURSOR_TIMEOUT_SECS"] = "600"
+        self.assertEqual(timeouts(self.peer_review("first")), {"first": 600})
+
+    def test_named_reviewers_share_opencode_in_parallel_alongside_native_claude(self) -> None:
+        self.commit()
+        calls, _ = self.start_opencode(barrier=threading.Barrier(2))
+        self.config.write_text(json.dumps({
+            "reviewers": {"gpt": {"provider": "opencode", "model": "openai/model#high"},
+                          "second": {"provider": "opencode", "model": "openai/m"}},
+            "implementation_review_model": {"gpt": "default", "second": "default", "claude": "default"},
+        }))
+        result = self.peer_review("")
+        self.assertIn("Coverage: 3 of 3 reviewers produced a review", result.stdout)
+        self.assertCountEqual([call["body"]["model"]["id"] for call in calls], ["model", "m"])
+        entries = self.record(result)["reviewers"]
+        self.assertCountEqual([(entry.get("name", entry["provider"]), entry["provider"], entry["model"])
+                               for entry in entries], [("gpt", "opencode", "openai/model#high"),
+                                                       ("second", "opencode", "openai/m"),
+                                                       ("claude", "claude", "default")])
+        for key in ("log", "review"):
+            paths = {Path(entry[key]) for entry in entries}
+            self.assertEqual(len(paths), 3)
+            self.assertTrue(all(path.is_file() for path in paths))
 
     def test_review_covers_the_whole_branch_from_any_subdirectory(self) -> None:
         self.commit({"outside.txt": "outside\n", "inside/change.txt": "inside\n"})

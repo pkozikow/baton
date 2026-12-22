@@ -139,11 +139,12 @@ class GoldenArgvTest(unittest.TestCase):
                          ["codex", "fork", SESSION, "--cd", "/projects/slot", PROMPT])
         self.assertEqual(codex.start(DIRECTORY, PROMPT), ["codex", "--cd", "/projects/slot", PROMPT])
         self.assertEqual(codex.exec_unattended(SESSION, WORKSPACE, PROMPT),
-                         (["codex", "exec", "--config", 'approval_policy="never"', "-C", str(WORKSPACE),
-                           "-s", "read-only", "fork", "--skip-git-repo-check", SESSION, "-"], PROMPT_STDIN))
+                         (["codex", "exec", "--config", 'approval_policy="never"', "--config", "features.plugins=false",
+                           "-C", str(WORKSPACE), "-s", "read-only", "fork", "--skip-git-repo-check", SESSION, "-"],
+                          PROMPT_STDIN))
         self.assertEqual(codex.exec_unattended(None, WORKSPACE, PROMPT),
-                         (["codex", "exec", "--config", 'approval_policy="never"', "-C", str(WORKSPACE),
-                           "-s", "read-only", "--skip-git-repo-check", "-"], PROMPT_STDIN))
+                         (["codex", "exec", "--config", 'approval_policy="never"', "--config", "features.plugins=false",
+                           "-C", str(WORKSPACE), "-s", "read-only", "--skip-git-repo-check", "-"], PROMPT_STDIN))
         self.assertEqual((codex.session_env, codex.supports_fork, codex.read_confinement),
                          ("CODEX_THREAD_ID", True, "best_effort"))
 
@@ -186,6 +187,8 @@ class GoldenArgvTest(unittest.TestCase):
         self.assertEqual(cursor.exec_unattended(None, WORKSPACE, PROMPT),
                          (["agent", "-p", "--mode", "ask", "--sandbox", "enabled", "--trust", "--workspace",
                            str(WORKSPACE), PROMPT], PROMPT_ARGV))
+        self.assertEqual(cursor.args, ("--print", "--output-format", "text", "--mode", "ask",
+                                       "--sandbox", "enabled", "--trust"))
         with self.assertRaises(UnsupportedProviderOperation):
             cursor.exec_unattended(SESSION, WORKSPACE, PROMPT)
         self.assertEqual((cursor.session_env, cursor.supports_fork, cursor.read_confinement, cursor.default_enabled),
