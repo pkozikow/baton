@@ -18,7 +18,7 @@ def github_repository(source: Path) -> str | None:
     return github_repository_for_remote(git(source, "config", "--get", "remote.origin.url", check=False))
 
 
-GITHUB_OWNER = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?"
+GITHUB_OWNER = r"[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?"
 GITHUB_REPO = r"[A-Za-z0-9._-]+?"
 
 

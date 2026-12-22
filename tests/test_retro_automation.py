@@ -315,6 +315,47 @@ class RetroRunnerTest(unittest.TestCase):
         for path in (directory / "state.json", Path(result["log"]), Path(result["stderr_log"])):
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
+    def test_publication_retry_tightens_existing_dir_recreates_private_log_and_refuses_symlinks(self) -> None:
+        text = f"# Retrospective\nProject UUID: {self.project['uuid']}\n"
+        self.output.write_text(text)
+        directory = state_directory(self.layout, self.project)
+        directory.mkdir(parents=True, mode=0o755)
+        os.chmod(directory, 0o755)
+        log = directory / "attempt-1.log"
+        import hashlib
+        (directory / "state.json").write_text(json.dumps({
+            "uuid": self.project["uuid"], "status": "publication-failed", "attempt": 1,
+            "sha256": hashlib.sha256(self.output.read_bytes()).hexdigest(), "log": str(log),
+        }))
+        # First verify a symlinked log is refused without running retry_publish or touching its target.
+        decoy = self.root / "decoy.log"
+        decoy.write_text("untouched")
+        log.symlink_to(decoy)
+        called = False
+
+        def retry() -> None:
+            nonlocal called
+            called = True
+            print("published")
+
+        refused = execute_retro(self.layout, self.project, self.output, [sys.executable, "-c", "pass"],
+                                self.root, "test", retry_publish=retry)
+        self.assertFalse(called)
+        self.assertEqual(refused["returncode"], 1)
+        self.assertEqual(decoy.read_text(), "untouched")
+        self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+
+        # Removing the symlink simulates a missing log inside an existing 0755 directory.
+        log.unlink()
+        os.chmod(directory, 0o755)
+        retried = execute_retro(self.layout, self.project, self.output, [sys.executable, "-c", "pass"],
+                                self.root, "test", retry_publish=retry)
+        self.assertTrue(called)
+        self.assertEqual(retried["status"], "completed")
+        self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+        self.assertIn("published", log.read_text())
+
     def test_conflicting_draft_project_marker_is_not_success(self) -> None:
         text = f"Project UUID: {uuid.uuid4()}\nOwner session: {self.project['uuid']}\n"
         result = self.execute(f"from pathlib import Path; Path({str(self.output)!r}).write_text({text!r})")

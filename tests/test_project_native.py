@@ -93,6 +93,8 @@ class NativeCatalogTest(unittest.TestCase):
             "https://github.com/octocat/hello-world.git": "github.com/octocat/hello-world",
             "https://github.com/octocat/hello-world/": "github.com/octocat/hello-world",
             "git@github.com:my-org/.github.git": "github.com/my-org/.github",
+            "git@github.com:mona-cat_octo/notes.git": "github.com/mona-cat_octo/notes",
+            "https://github.com/mona_emu_corp/repo.git": "github.com/mona_emu_corp/repo",
             "ssh://git@github.com/a/repo_1.2.git": "github.com/a/repo_1.2",
         }
         for remote, expected in valid.items():
@@ -107,6 +109,8 @@ class NativeCatalogTest(unittest.TestCase):
             "https://github.com/octocat/...git",
             "https://github.com/-octocat/repo",
             "https://github.com/octocat-/repo",
+            "https://github.com/_octocat/repo",
+            "https://github.com/octocat_/repo",
             "https://github.com/octocat/repo/extra",
             "https://github.com/octocat\u00e9/repo",
             "https://github.com/octocat/rep\u00f6",
