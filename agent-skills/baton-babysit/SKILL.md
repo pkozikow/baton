@@ -25,8 +25,12 @@ Use the project UUID. Monitor all active code members by default. Apply the
 same `--repo` and `--member` filters on resume. Start a single monotonic
 deadline before the first status call. Use a 600-second window by default,
 honor a shorter request and extend the window only with the user's agreement.
-Honor any known rate-limit cooldown from the preceding wait before sending new
-GitHub reads.
+Before the first GitHub read and after each remote result, including baseline
+status, check for a rate-limit cooldown. Track the estimated end of the
+five-minute pause separately from the opaque cursor. Keep its original expiry
+for repeated warnings from the same pause. Defer all GitHub reads, including
+feedback and retirement verification, during cooldown. Continue local board
+work and report pending remote checks if the budget runs out.
 
 1. Run `baton pr status --selector UUID --json` with the selected filters. Check
    the exit reason, v1 schema, coverage, warnings and all rows. Keep a valid
@@ -36,7 +40,10 @@ GitHub reads.
    replacing the aggregate cursor. Allow up to 15 seconds per status call and
    leave time for the wait. Keep each PR's last verified row and observation
    time across batches. A deferred row retains the prior evidence at its
-   original age. Record any gaps in coverage.
+   original age. If a deferred unnamed checkout cannot be isolated with the
+   filters, keep the aggregate cursor and record the gap. Inspect that
+   checkout's existing failures and feedback when a rotating wait first
+   returns its evidence.
 3. Inspect existing failures, review feedback and lifecycle changes before
    waiting. Use bounded read-only checks of PR reviews and comments, check
    logs and local code for the verified PR identity and head. Identify
@@ -59,7 +66,7 @@ latest rows at one-minute activity timeout checkpoints, preserving the cursor
 and avoiding faster repolls. When the full selection has no known actionable
 blockers and only confirmation of freshness or stability remains, make an
 uninterrupted `ready` wait if time allows two complete sweeps. Reserve part
-of the remaining budget for a final feedback check. Each round visits up to
+of the remaining budget for final evidence checks. Each round visits up to
 three targets at the one-minute cadence, and each readiness invocation starts
 with zero trusted samples. After a planned cancellation, recheck the time
 needed for both sweeps. A status snapshot, an
@@ -78,33 +85,32 @@ cancel and join any outstanding board wait and keep the last processed board
 cursor. A cancellation to refresh scope can resume within the authorized
 selection and remaining budget. A user stop ends monitoring.
 
-Inspect results for rate limits before making any further GitHub reads,
-including feedback and retirement verification. Track the estimated end of
-the five-minute cooldown separately from the opaque cursor. Keep its original
-expiry for warnings from the same pause. Continue local board work during
-cooldown and report remote checks still pending if the budget runs out.
-
 Act on freshly verified terminal rows before handling the result reason,
-including on status and activity matches. For merges,
+including on status and activity matches. Before starting retirement, allow
+time for preflight and cleanup. If it cannot fit safely in the remaining
+budget, hand it off as pending. Report any incomplete retirement with the
+resume information shown by project status. For eligible merges,
 follow [member retirement](../baton-workflow/references/branches-lifecycle.md#member-retirement),
 verify eligibility against the exact local tip including for squash merges,
 and refresh descendants. If retirement requires archiving notes and the user
 has authorized local archival only, use `baton artifacts commit --no-push`.
 Stop if required notes cannot be preserved within scope. After retirement,
 recheck the active selection in `baton status --json`. If retirement exhausted
-it, report the completed scope and stop. For a closed unmerged
-PR, stop for human disposition and preserve unpublished work.
+it, report the completed scope and stop. For a closed unmerged PR, stop for
+human disposition and preserve unpublished work.
 
 - On `status` or `matched`, inspect changed and pending rows and carry the
   latest cursor forward. Before concluding on a `ready` match, make a bounded
   check of current feedback and confirm each PR's identity, open non-draft
-  state, expected target branch, head SHA and base SHA. Route newly verified
-  merges and closures through the same lifecycle step. If readiness evidence
-  changed, require a fresh `ready` match before reporting readiness. Comments
-  may have been edited since the last event. Record which material findings
-  were addressed, ruled out or handed off to an owner with a next action. Material work left open remains a blocker. Revalidate
-  after a fix. If current feedback coverage is incomplete, report readiness
-  as unconfirmed.
+  state, expected target branch, head SHA and base SHA. Recheck current
+  required CI results and effective policy on those same commits. A check
+  can rerun without changing either SHA. Route newly verified merges and
+  closures through the same lifecycle step. If readiness evidence changed,
+  require a fresh `ready` match. Comments may have been edited since the last
+  event. Record which material findings were addressed, ruled out or handed
+  off to an owner with a next action. Material work left open remains a
+  blocker. Revalidate after a fix. Report readiness as unconfirmed when
+  required CI, policy or feedback coverage is incomplete.
 - On `selection_changed`, refresh membership and filters and take a new
   status baseline without the old cursor. Do the same after PR replacement,
   rebase or retirement. If a requested filter no longer matches, hand back
@@ -118,8 +124,9 @@ PR, stop for human disposition and preserve unpublished work.
   cursor for the same selection. For `invalid_cursor`, check filters and
   rebaseline. For `invalid_input`, correct the invocation only when the
   intended scope is clear.
-- On `timeout`, reassess the rows. Continue with paced activity monitoring
-  within the remaining budget. Retry `ready` only if two complete sweeps and
+- On `timeout`, adopt the returned cursor and reassess the rows. If none
+  is returned, keep a prior valid cursor only for the unchanged selection.
+  Continue with paced activity monitoring within the remaining budget. Retry `ready` only if two complete sweeps and
   final verification still fit. After a planned owner refresh, resume only
   after joining the cancelled waiter and within the remaining budget. Keep the
   prior valid cursor when `unavailable` or `interrupted` returns no cursor
