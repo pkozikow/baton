@@ -23,13 +23,14 @@ cannot be verified. Never claim or launch a session to run this skill.
 
 Use the project UUID. Monitor all active code members by default. Apply the
 same `--repo` and `--member` filters on resume. Start a single monotonic
-deadline before the first status call. Use a 600-second window by default, honor a shorter request and extend the
-window only with the user's agreement.
+deadline before the first status call. Use a 600-second window by default,
+honor a shorter request and extend the window only with the user's agreement.
+Honor any known rate-limit cooldown from the preceding wait before sending new
+GitHub reads.
 
 1. Run `baton pr status --selector UUID --json` with the selected filters. Check
-   the exit reason, v1 schema, coverage, warnings and all rows. On resume,
-   honor any retained rate-limit cooldown before fresh GitHub reads and keep
-   a valid saved cursor for the same selection. Otherwise retain the new
+   the exit reason, v1 schema, coverage, warnings and all rows. Keep a valid
+   saved cursor for the same selection on resume. Otherwise retain the new
    aggregate cursor, if available.
 2. For deferred rows, use targeted status with their repo and member without
    replacing the aggregate cursor. Allow up to 15 seconds per status call and
@@ -56,8 +57,9 @@ Use `any-change` while gates need attention. In a quiet period, reassess the
 latest rows at one-minute activity timeout checkpoints, preserving the cursor
 and avoiding faster repolls. When the full selection has no known actionable
 blockers and only fresh or stable observations remain, make an uninterrupted
-`ready` wait if the remaining time allows two complete sweeps. Each round visits up to three targets at the one-minute cadence, and
-each readiness invocation starts with zero trusted samples. After interruption
+`ready` wait if the remaining time allows two complete sweeps. Each round
+visits up to three targets at the one-minute cadence, and each readiness
+invocation starts with zero trusted samples. After interruption
 recheck the remaining time needed for both sweeps. A status snapshot, an
 activity match or a saved cursor cannot establish stable readiness.
 
@@ -108,8 +110,8 @@ handoffs and settlement to address verified findings. Coordinate stack rebases
 in dependency order after affected workers and reviews have returned. Follow
 [stack operations](../baton-workflow/references/branches-lifecycle.md#stack-readiness-and-operations)
 and member retirement. Rerun the affected tests, material review and independent
-execution validation. Keep artifact commits local and leave review runs unsaved
-when artifact publication is outside scope. Check authorization for the full
+execution validation. When artifact publication is outside scope, keep any
+authorized artifact commits local and leave review runs unsaved. Check authorization for the full
 remote operation before entering [publishing PRs](../baton-workflow/references/branches-lifecycle.md#publishing-prs).
 A stack submit can publish multiple members. If publication is outside scope,
 hand off the validated commits. Obtain explicit authorization before pushing,
@@ -121,6 +123,6 @@ PRs against fresh evidence after each change.
 
 Stop on user request, an exhausted budget, a required human decision or a
 verified ready match for the entire scope. Report each PR's link and observed
-head, state, evidence, next action and responsible party. Include gaps, drafts
-awaiting promotion and approval blockers. Preserve pending rows and hand
+head, state, evidence, next action and responsible party. Include gaps, known
+rate-limit cooldown, drafts awaiting promotion and approval blockers. Preserve pending rows and hand
 back the latest resumable cursor in the private owner conversation.
