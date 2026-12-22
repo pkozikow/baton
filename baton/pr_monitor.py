@@ -76,6 +76,27 @@ class Unavailable(ValueError):
         self.rate_limited = rate_limited
 
 
+def _rate_limit(target: dict[str, Any]) -> None:
+    event = target.get("cooldown_event")
+    if event is not None:
+        event.set()
+    raise Unavailable("GitHub PR lookup rate limited", rate_limited=True)
+
+
+def _http_payload(target: dict[str, Any], output: str) -> tuple[int, str, str]:
+    headers, _, body = output.replace("\r\n", "\n").partition("\n\n")
+    status = re.match(r"HTTP/[0-9.]+ (\d{3})\b", headers)
+    if status is None:
+        raise Unavailable("GitHub HTTP response is unavailable")
+    code = int(status[1])
+    if code == 429 or code == 403 and (
+            "rate limit" in body.lower() or any(line.lower() == "x-ratelimit-remaining: 0"
+                                                or line.lower().startswith("retry-after:")
+                                                for line in headers.splitlines())):
+        _rate_limit(target)
+    return code, headers, body
+
+
 @dataclass(frozen=True)
 class Pull:
     id: str
@@ -92,14 +113,23 @@ def _graphql(target: dict[str, Any], query: str, deadline: float, **variables: s
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise Unavailable("PR lookup time budget exhausted")
-    args = ["gh", "api", "graphql", "--hostname", "github.com", "-f", f"query={query}"]
+    limit = target.get("output_limit")
+    args = ["gh", "api", "graphql", "--hostname", "github.com"]
+    if limit is not None:
+        args.append("--include")
+    args.extend(("-f", f"query={query}"))
     for name, value in variables.items():
         args.extend(("-f", f"{name}={value}"))
     try:
-        limit = target.get("output_limit")
         kwargs = {"output_limit": limit} if limit is not None else {}
         code, output = prs._run(args, target["source"], min(prs.CALL_TIMEOUT, remaining), **kwargs)
+        if limit is not None:
+            status, _, output = _http_payload(target, output)
+            if status != 200:
+                raise Unavailable("GitHub PR lookup denied or unavailable")
         response = json.loads(output)
+    except Unavailable:
+        raise
     except FileNotFoundError:
         raise Unavailable("gh is not installed") from None
     except subprocess.TimeoutExpired:
@@ -116,9 +146,7 @@ def _graphql(target: dict[str, Any], query: str, deadline: float, **variables: s
         or code != 0 and "rate limit" in str(response.get("message", "")).lower()
     )
     if rate_limited:
-        if limited is not None:
-            limited.set()
-        raise Unavailable("GitHub PR lookup rate limited", rate_limited=True)
+        _rate_limit(target)
     if code != 0 or errors:
         raise Unavailable("PR lookup unavailable")
     return _object(response.get("data"))
@@ -264,6 +292,18 @@ def _details(node: dict[str, Any], head: str, warnings: list[str]) -> dict[str, 
     return snapshot
 
 
+def _pull_candidates(connection: dict[str, Any], branch: str, warnings: list[str]
+                     ) -> tuple[list[Pull], list[Pull], bool, list[dict[str, Any]]]:
+    complete = not _more(connection)
+    if not complete:
+        warnings.append("PR discovery is incomplete")
+    nodes = _nodes(connection, 20)
+    pulls = [pull for node in nodes if (pull := _pull(node, branch)) is not None]
+    if len({p.id for p in pulls}) != len(pulls) or len({p.number for p in pulls}) != len(pulls):
+        raise Unavailable("Malformed PR discovery response")
+    open_pulls = [p for p in pulls if p.state == "OPEN"]
+    return pulls, open_pulls, complete, nodes
+
 class Tracker:
     """Store the last verified observation and health for one live branch."""
 
@@ -344,16 +384,7 @@ class Tracker:
         remote = _object(data.get("repository"))
         if not _matches_origin(remote, repository):
             raise Unavailable("PR repository did not match the registered origin")
-        connection = _object(remote.get("pullRequests"))
-        complete = not _more(connection)
-        if not complete:
-            warnings.append("PR discovery is incomplete")
-        nodes = _nodes(connection, 20)
-        pulls = [pull for node in nodes if (pull := _pull(node, branch)) is not None]
-        if len({p.id for p in pulls}) != len(pulls) or len({p.number for p in pulls}) != len(pulls):
-            raise Unavailable("Malformed PR discovery response")
-        open_pulls = [p for p in pulls if p.state == "OPEN"]
-        return repository, pulls, open_pulls, complete, nodes
+        return repository, *_pull_candidates(_object(remote.get("pullRequests")), branch, warnings)
 
     def _sample(self, target: dict[str, Any], deadline: float,
                 warnings: list[str]) -> tuple[dict[str, list[Any]], str | None, dict[str, Any]]:

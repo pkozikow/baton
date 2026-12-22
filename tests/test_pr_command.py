@@ -205,7 +205,8 @@ root = Path({str(self.root)!r})
 fixture = json.loads((root / "remote").read_text())[str(Path.cwd().resolve())]
 cmd = " ".join(sys.argv[1:])
 match = next(kind for kind, fragment in (
-    ("discovery", "DiscoverPullRequests"), ("detail", "ObserveDetailedPullRequest"),
+    ("discovery", "DiscoverPullRequests"), ("predecessors", "DiscoverStackPredecessors"),
+    ("detail", "ObserveDetailedPullRequest"),
     ("protect", "/protection"), ("rules", "/rules/branches/"), ("files", "/files?"),
     ("inline", "/comments?"), ("compare", "/compare/"), ("recheck", "RecheckPullRequestPredecessors"))
     if fragment in cmd)
@@ -217,6 +218,12 @@ if match == "discovery":
     branch = next(arg.partition("=")[2] for arg in sys.argv[1:] if arg.startswith("branch="))
     data = {{"data": {{"repository": {{"nameWithOwner": {pulls.REPOSITORY!r}, "pullRequests":
              {{"pageInfo": {{"hasNextPage": False}}, "nodes": [fixture["pulls"][branch]]}}}}}}}}
+elif match == "predecessors":
+    branches = dict(arg.split("=", 1) for arg in sys.argv[1:] if re.match(r"branch\d+=", arg))
+    repository = {{"nameWithOwner": {pulls.REPOSITORY!r}}}
+    for key, branch in branches.items():
+        repository[key] = {{"pageInfo": {{"hasNextPage": False}}, "nodes": [fixture["pulls"][branch]]}}
+    data = {{"data": {{"repository": repository}}}}
 elif match == "detail":
     if target := fixture.get("late_change_path"):
         counter = root / "late-change"
@@ -227,6 +234,12 @@ elif match == "detail":
     identity = next(arg.partition("=")[2] for arg in sys.argv[1:] if arg.startswith("id="))
     data = {{"data": {{"node": fixture["nodes"][identity]}}}}
 elif match == "recheck":
+    if reordering := fixture.get("reorder_after_first_sweep"):
+        counter = root / "late-reorder"
+        count = int(counter.read_text()) + 1 if counter.exists() else 1
+        counter.write_text(str(count))
+        if count == 2:
+            Path(reordering["path"]).write_text(json.dumps(reordering["catalog"]))
     identities = json.loads(re.search(r"nodes\(ids: (\[.*?\])\)", cmd)[1])
     nodes = [dict(fixture["nodes"][identity]) for identity in identities]
     if fixture["predecessor_moved"]:
@@ -241,11 +254,11 @@ else:
 status = fixture.get("classic_status", 404) if match == "protect" else 200
 if match == "rules" and fixture.get("rate_limited"):
     status = 429
-    data = {{"message": "API rate limit exceeded"}}
-if "api graphql" not in cmd:
+    data = "PLAIN_RATE_LIMIT"
+if "--include" in sys.argv[1:]:
     print(f"HTTP/2.0 {{status}}")
     print()
-print(json.dumps(data))
+print("Retry later" if data == "PLAIN_RATE_LIMIT" else json.dumps(data))
 raise SystemExit(0 if status == 200 else 1)
 """)
 
@@ -266,7 +279,7 @@ raise SystemExit(0 if status == 200 else 1)
         self.assertEqual(self.record.read_bytes(), before)
         self.assertCountEqual(self.calls.read_text().splitlines(),
                               ["discovery", "detail", "protection", "rules", "files", "inline"])
-        self.assertFalse(any(self.record.parent.parent.parent.glob("locks/pr-wait-*")))
+        self.assertFalse((self.record.parent.parent.parent / "pr-wait-locks").exists())
         from_checkout = self.cli("pr", "status", "--json", cwd=Path(self.project["repos"][0]["path"]))
         self.assertEqual(json.loads(from_checkout.stdout)["rows"][0]["repo"], "alpha")
         text = self.cli("pr", "status", "--selector", "p3")
@@ -308,7 +321,10 @@ raise SystemExit(0 if status == 200 else 1)
 
     def test_wait_contention_interrupt_and_reacquisition(self):
         self._fixture()
-        path = self.record.parent.parent.parent / "locks" / f"pr-wait-{self.project['uuid']}.lock"
+        shared_locks = self.record.parent.parent.parent / "locks"
+        shared_locks.mkdir(exist_ok=True)
+        shared_locks.chmod(0o775)
+        path = self.record.parent.parent.parent / "pr-wait-locks" / f"pr-wait-{self.project['uuid']}.lock"
         process = subprocess.Popen(["bash", str(projects.SCRIPT), "pr", "wait", "--selector", "p3",
                                     "--timeout", "20", "--json"], cwd=self.root, env=self.env,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -415,7 +431,9 @@ raise SystemExit(0 if status == 200 else 1)
         output = json.loads(result.stdout)
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
         self.assertTrue(output["partial"])
-        self.assertEqual(output["rows"][-1]["coverage"], "complete")
+        fourth = output["rows"][-1]
+        self.assertIsNotNone(fourth["observed_at"])
+        self.assertEqual(fourth["checks"]["state"], "passed")
         self.assertEqual(output["changes"], [])
 
     def test_filtered_child_rechecks_predecessor_before_ready(self):
@@ -480,6 +498,52 @@ raise SystemExit(0 if status == 200 else 1)
         row = result["rows"][0]
         self.assertTrue(row["dependencies"][0]["stale"])
         self.assertIn("dependency_stale", row["blockers"])
+
+        middle_branch = root_branch + "--middle"
+        middle_path = self.root.resolve() / "middle"
+        self.git(source, "worktree", "add", "-b", middle_branch, str(middle_path), root_branch)
+        self.git(middle_path, "commit", "--allow-empty", "-m", "Middle")
+        middle = dict(member, branch=middle_branch, path=str(middle_path), member="middle")
+        self.project["repos"][0]["members"] = [middle, member]
+        self.record.write_text(json.dumps(self.project))
+        ordered = [{"branch": root_branch}, {"branch": middle_branch, "pullRequest": {"merged": True}},
+                   {"branch": child_branch}]
+        catalog.write_text(json.dumps({"stacks": [{"trunk": {"branch": "main"}, "branches": ordered}]}))
+        self._fixture(check="SUCCESS")
+        data = json.loads(fixture.read_text())
+        remote, = data.values()
+        middle_pr = remote["pulls"][middle_branch]
+        child_pr = remote["pulls"][child_branch]
+        parent_tip = remote["pulls"][root_branch]["headRefOid"]
+        for pr in (middle_pr, remote["nodes"][middle_pr["id"]]):
+            pr.update(state="MERGED", mergeCommit={"oid": squash})
+        for pr in (child_pr, remote["nodes"][child_pr["id"]]):
+            pr.update(baseRefName=root_branch, baseRefOid=parent_tip, baseRef={"target": {"oid": parent_tip}})
+        remote["comparisons"][f"{child_pr['headRefOid']}...{parent_tip}"] = {
+            "base_commit": {"sha": child_pr["headRefOid"]}, "merge_base_commit": {"sha": parent_tip},
+            "commits": [], "files": [], "total_commits": 0,
+        }
+        fixture.write_text(json.dumps(data))
+        result = self._json_cli("status", "--selector", "p3", "--repo", "alpha", "--member", "child")
+        row = result["rows"][0]
+        self.assertEqual(row["expected_base"], root_branch)
+        self.assertEqual({dep["branch"]: dep["stale"] for dep in row["dependencies"]},
+                         {root_branch: False, middle_branch: True})
+
+        ordered = [{"branch": root_branch}, {"branch": child_branch}, {"branch": middle_branch}]
+        catalog.write_text(json.dumps({"stacks": [{"trunk": {"branch": "main"}, "branches": ordered}]}))
+        remote["reorder_after_first_sweep"] = {
+            "path": str(catalog),
+            "catalog": {"stacks": [{"trunk": {"branch": "main"}, "branches": [
+                {"branch": root_branch}, {"branch": middle_branch}, {"branch": child_branch},
+            ]}]},
+        }
+        fixture.write_text(json.dumps(data))
+        result = self.run_command([*invocation, "3"], projects.SCRIPT.parents[1], ok=False)
+        row = json.loads(result.stdout)["rows"][0]
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertEqual(row["expected_base"], middle_branch)
+        self.assertIn("unexpected_base", row["blockers"])
 
     def test_resuming_does_not_repeat_stable_completion(self):
         self._fixture(check="SUCCESS")

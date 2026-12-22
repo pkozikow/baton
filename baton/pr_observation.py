@@ -3,7 +3,6 @@
 from concurrent.futures import Future, ThreadPoolExecutor
 import json
 from pathlib import Path
-import re
 import subprocess
 import time
 from typing import Any
@@ -12,8 +11,8 @@ from urllib.parse import quote, unquote, urlsplit
 from .errors import ProjectError
 from .manifest import entries, entry_stack_root, member_name
 from .native import registered_stacks
-from .pr_monitor import (DISCOVERY, IDENTITY, SHA, Pull, Tracker, Unavailable, _graphql, _matches_origin,
-                         _more, _nodes, _object, _pull, _text, _timestamp, fingerprint)
+from .pr_monitor import (DISCOVERY, IDENTITY, SHA, Pull, Tracker, Unavailable, _graphql, _http_payload, _matches_origin,
+                         _more, _nodes, _object, _pull, _pull_candidates, _text, _timestamp, fingerprint)
 from .pr_policy import Policy, _bool, _list, check_results, effective_policy
 from .web import prs
 from .web.attention import _base_status, _git as local_git, _head, read_stack_catalog
@@ -26,7 +25,6 @@ REST_LIMIT = 4 * 1024 * 1024
 Record = dict[str, Any]
 HEAD_AND_BASE = "baseRefOid baseRef { target { oid } }"
 DETAILED_DISCOVERY = DISCOVERY.replace(IDENTITY, f"{IDENTITY} {HEAD_AND_BASE}")
-PREDECESSOR_DISCOVERY = DISCOVERY.replace(IDENTITY, f"{IDENTITY} mergeCommit {{ oid }}")
 DETAILED_QUERY = """
 query ObserveDetailedPullRequest($id: ID!) {
   node(id: $id) {
@@ -113,24 +111,17 @@ def _rest(target: Record, suffix: str, deadline: float, *, unprotected: bool = F
             f"repos/{repository}/{suffix}"]
     try:
         code, output = prs._run(args, target["source"], min(prs.CALL_TIMEOUT, remaining), output_limit=REST_LIMIT)
-        headers, _, body = output.replace("\r\n", "\n").partition("\n\n")
-        status = re.match(r"HTTP/[0-9.]+ (\d{3})\b", headers)
-        if not status or not body:
-            raise Unavailable("GitHub REST response is unavailable")
+        status, headers, body = _http_payload(target, output)
         data = json.loads(body)
+    except Unavailable:
+        raise
     except prs.ResponseTooLarge:
         raise Unavailable("GitHub response exceeds the byte limit") from None
     except (OSError, subprocess.TimeoutExpired, ValueError):
         raise Unavailable("GitHub REST lookup unavailable") from None
-    rate_limited = status[1] == "429" or (status[1] == "403" and isinstance(data, dict)
-                                         and "rate limit" in str(data.get("message", "")).lower())
-    if rate_limited:
-        if limited is not None:
-            limited.set()
-        raise Unavailable("GitHub PR lookup rate limited", rate_limited=True)
-    if unprotected and status[1] == "404" and isinstance(data, dict) and data.get("message") == "Branch not protected":
+    if unprotected and status == 404 and isinstance(data, dict) and data.get("message") == "Branch not protected":
         return UNPROTECTED, False
-    if code or status[1] != "200":
+    if code or status != 200:
         raise Unavailable("GitHub REST lookup denied or unavailable")
     more = any(line.lower().startswith("link:") and 'rel="next"' in line for line in headers.splitlines())
     return data, more
@@ -289,54 +280,84 @@ def registered_tip(repo: Record, entry: Record, deadline: float) -> str | None:
     return _head(repo, entry, deadline)
 
 
-def _predecessor(target: Record, pull: Pull, base_sha: str | None, deadline: float) -> Record | None:
+def _predecessor_records(target: Record, branches: list[str], deadline: float) -> Record:
+    owner, repo = target["repository"].removeprefix("github.com/").split("/")
+    names = {f"branch{index}": branch for index, branch in enumerate(branches)}
+    variables = ", ".join(f"${name}: String!" for name in names)
+    fields = " ".join(
+        f"{name}: pullRequests(headRefName: ${name}, first: 20, "
+        f"orderBy: {{field: UPDATED_AT, direction: DESC}}) "
+        f"{{ pageInfo {{ hasNextPage }} nodes {{ {IDENTITY} mergeCommit {{ oid }} }} }}"
+        for name in names
+    )
+    query = (f"query DiscoverStackPredecessors($owner: String!, $repo: String!, {variables}) "
+             f"{{ repository(owner: $owner, name: $repo) {{ nameWithOwner {fields} }} }}")
+    repository = _object(_graphql(target, query, deadline, owner=owner, repo=repo, **names).get("repository"))
+    if not _matches_origin(repository, f"{owner}/{repo}"):
+        raise Unavailable("GitHub predecessor repository did not match the registered origin")
+    return {branch: _object(repository.get(name)) for name, branch in names.items()}
+
+
+def _predecessors(target: Record, pull: Pull, base_sha: str | None, deadline: float) -> list[Record]:
     repo = target["manifest"]
-    members = entries(repo, include_retired=True)
-    entry = next(item for item in members if item["branch"] == target["branch"])
+    members = {entry["branch"]: entry for entry in entries(repo, include_retired=True)}
+    entry = members[target["branch"]]
     root = entry_stack_root(repo, entry)
     if root is None:
-        return None
+        return []
     stack = next(view for record, _, view in registered_stacks(
         repo, read=lambda path: read_stack_catalog(path, deadline)) if record["root"] == root)
     branches = [item["branch"] for item in _object(stack)["branches"]]
-    index = branches.index(entry["branch"])
-    if not index:
-        return None
-    branch = target["base"] if target["base"] in branches[:index] else branches[index - 1]
-    prior = next(item for item in members if item["branch"] == branch)
-    retired = prior.get("retirement_state") == "retired"
-    tip = registered_tip(repo, prior, deadline)
+    earlier = branches[:branches.index(entry["branch"])]
+    if target["base"] in earlier:
+        earlier = earlier[earlier.index(target["base"]):]
+    if not earlier:
+        return []
+    if len(earlier) > PAGE:
+        raise Unavailable("Too many registered predecessor layers to verify")
+    connections = _predecessor_records(target, earlier, deadline)
     bases = _base_status(repo, deadline, check_ancestry=False)
-    base = bases.get(branch, {}).get("pr_base")
-    tracker = Tracker()
-    warnings: list[str] = []
-    _, candidates, open_pulls, complete, nodes = tracker._discover(
-        dict(target, branch=branch), deadline, warnings, PREDECESSOR_DISCOVERY
-    )
-    expected = [p for p in candidates if p.head == tip and p.state == "MERGED"]
-    choice = tracker._select(candidates, open_pulls, complete, dict(target, branch=branch,
-                             tip=tip, base=base or repo["base_ref"].removeprefix("refs/remotes/origin/")),
-                             warnings, allow_wrong_base=True)
-    if (not complete or len(open_pulls) > 1 or not tip or choice is None
-            or (retired and (len(expected) != 1 or choice != expected[0]))):
-        raise Unavailable("Registered predecessor PR identity is unavailable")
+    results = []
+    for branch, connection in connections.items():
+        prior = members[branch]
+        retired = prior.get("retirement_state") == "retired"
+        tip = registered_tip(repo, prior, deadline)
+        base = bases.get(branch, {}).get("pr_base")
+        warnings: list[str] = []
+        candidates, open_pulls, complete, nodes = _pull_candidates(connection, branch, warnings)
+        choice = Tracker()._select(candidates, open_pulls, complete, dict(
+            target, branch=branch, tip=tip, base=base or repo["base_ref"].removeprefix("refs/remotes/origin/")),
+            warnings, allow_wrong_base=True)
+        if (not complete or len(open_pulls) > 1 or not tip or choice is None
+                or (retired and (choice.head != tip or choice.state != "MERGED"))):
+            raise Unavailable("Registered predecessor PR identity is unavailable")
+        results.append(_dependency_result(target, pull, base_sha, deadline, entry, prior, tip, base,
+                                          bases[entry["branch"]]["base_reliable"], choice, nodes))
+    return results
+
+
+def _dependency_result(target: Record, pull: Pull, base_sha: str | None, deadline: float, entry: Record,
+                       prior: Record, tip: str, base: str | None, reliable: bool,
+                       choice: Pull, nodes: list[Record]) -> Record:
+    branch = prior["branch"]
+    checkout = Path(entry["path"])
     required_base = choice.head if choice.state == "OPEN" and pull.base == branch else base_sha
-    contained = (local_git(Path(entry["path"]), deadline, "merge-base", "--is-ancestor",
-                           required_base, pull.head)[0] if required_base else -1)
+    contained = (local_git(checkout, deadline, "merge-base", "--is-ancestor", required_base, pull.head)[0]
+                 if required_base else -1)
     merge_commit = None
     integrated = 0
     if choice.state == "MERGED":
         node = next(item for item in nodes if item.get("id") == choice.id)
         merge_commit = _sha(_object(node.get("mergeCommit")).get("oid"))
-        integrated = (local_git(Path(entry["path"]), deadline, "merge-base", "--is-ancestor",
-                                merge_commit, base_sha)[0] if base_sha else -1)
-    stale = (choice.head != tip or choice.state == "CLOSED" or not bases[entry["branch"]]["base_reliable"]
+        integrated = (local_git(checkout, deadline, "merge-base", "--is-ancestor", merge_commit, base_sha)[0]
+                      if base_sha else -1)
+    stale = (choice.head != tip or choice.state == "CLOSED" or not reliable
              or (choice.state == "OPEN" and (choice.base != base or pull.base != branch or base_sha != choice.head))
              or (choice.state == "MERGED" and pull.base == branch))
     ancestry = True if 1 in (contained, integrated) else False if contained == integrated == 0 else None
     return dict(branch=branch, member=member_name(prior), id=choice.id, state=choice.state, head=choice.head,
                 number=choice.number, base=choice.base, local_tip=tip, merge_commit=merge_commit,
-                stale=True if stale else ancestry,
+                stale=True if stale else ancestry, repository=target["repository"],
                 url=f"https://{target['repository']}/pull/{choice.number}")
 
 
@@ -345,6 +366,8 @@ def recheck_dependencies(target: Record, predecessors: list[Record], deadline: f
     ids = list(dict.fromkeys(item["id"] for item in predecessors))
     if not ids:
         return set()
+    if len(ids) > PAGE:
+        raise Unavailable("Too many predecessor PR identities to recheck")
     response = _graphql(dict(target, output_limit=REST_LIMIT), RECHECK_DEPENDENCIES.replace("nodes(ids: IDS)",
                         f"nodes(ids: {json.dumps(ids)})"), deadline)
     nodes = _list(response.get("nodes"))
@@ -447,7 +470,7 @@ class DetailedTracker(Tracker):
                     classic=pool.submit(_policy_page, target, chosen.base, deadline, True),
                     rules=pool.submit(_policy_page, target, chosen.base, deadline, False),
                     inline=pool.submit(_inline, target, chosen.number, deadline),
-                    predecessor=pool.submit(_predecessor, target, chosen, base_sha, deadline),
+                    predecessor=pool.submit(_predecessors, target, chosen, base_sha, deadline),
                 )
                 if not cached:
                     # Leave time for the head and base recheck even when the files request is slow.
@@ -546,12 +569,13 @@ class DetailedTracker(Tracker):
             overlap_state = evidence["overlap"]["state"]
             if overlap_state != "clear":
                 blockers.append("overlap" if overlap_state == "overlap" else "overlap_unknown")
-            if "predecessor" in read and read["predecessor"] is not None:
-                predecessor = read["predecessor"]
-                predecessor["repository"] = target["repository"]
-                evidence["dependencies"] = [predecessor]
-                if predecessor["stale"] is not False:
-                    blockers.append("dependency_stale" if predecessor["stale"] else "dependency_unknown")
+            if read.get("predecessor"):
+                evidence["dependencies"] = read["predecessor"]
+                stale = {dependency["stale"] for dependency in read["predecessor"]}
+                if True in stale:
+                    blockers.append("dependency_stale")
+                elif None in stale:
+                    blockers.append("dependency_unknown")
             elif read.get("predecessor_error"):
                 blockers.append("dependency_unknown")
             elif any(entry_stack_root(target["manifest"], e) for e in entries(target["manifest"])

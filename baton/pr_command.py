@@ -23,6 +23,7 @@ from .pr_observation import DetailedTracker, empty_evidence, recheck_dependencie
 from .watch import (CALL_LIMIT, INTERVAL, Monitor, ObservationManager, _interrupt,
                     _origin, _targets, load_projects)
 from .web import prs
+from .web.attention import _base_status
 
 TARGETS_PER_ROUND = CALL_LIMIT // 10
 LOCAL_WORKERS = 8
@@ -308,13 +309,17 @@ class Observation:
             return "closed"
         return "merged" if "MERGED" in states else None
 
-    def _local_tips(self, branches: dict[tuple[str, str], Record], origins: dict[str, str],
-                    deadline: float) -> dict[tuple[str, str], str | None]:
+    def _local_branches(self, branches: dict[tuple[str, str], Record], origins: dict[str, str],
+                        deadline: float, *, check_bases: bool
+                        ) -> tuple[dict[tuple[str, str], str | None], dict[tuple[str, str], str | None]]:
         tips = {}
+        bases = {}
         with ThreadPoolExecutor(max_workers=LOCAL_WORKERS) as pool:
             repositories = {repo["id"]: repo for repo in branches.values()}
             origin_checks = {identifier: pool.submit(_origin, repo, min(deadline, time.monotonic() + 0.5))
                              for identifier, repo in repositories.items()}
+            base_checks = {identifier: pool.submit(_base_status, repo, deadline, check_ancestry=False)
+                           for identifier, repo in repositories.items()} if check_bases else {}
             pending = {}
             for key, repo in branches.items():
                 branch = key[1]
@@ -328,7 +333,11 @@ class Observation:
                 except ProjectError:
                     pass
             tips.update({key: future.result() if key[0] in verified else None for key, future in pending.items()})
-        return tips
+            for identifier, read in base_checks.items():
+                for branch, metadata in read.result().items():
+                    if metadata["base_reliable"]:
+                        bases[identifier, branch] = metadata["pr_base"]
+        return tips, bases
 
     def _reconcile(self, stable: set[tuple], deadline: float) -> set[tuple] | None:
         predecessors = [(key, dep) for key in self.passing for dep in self.rows[key]["dependencies"]]
@@ -345,7 +354,8 @@ class Observation:
 
         remaining = deadline - time.monotonic()
         registry_reserve = min(0.5, max(0.0, remaining) / 4)
-        local_budget = min(6.0, 0.5 * math.ceil((len(branches) + len(origins)) / LOCAL_WORKERS))
+        local_reads = len(branches) + len(origins) * (2 if ready else 1)
+        local_budget = min(6.0, 0.5 * math.ceil(local_reads / LOCAL_WORKERS))
         if (not self.needs_recheck and remaining <
                 (prs.CALL_TIMEOUT if predecessors else 0) + local_budget + registry_reserve):
             self.needs_recheck = True
@@ -364,7 +374,7 @@ class Observation:
                 elif not self.needs_recheck:
                     self.needs_recheck = True
                     return None
-        tips = self._local_tips(branches, origins, deadline - registry_reserve)
+        tips, bases = self._local_branches(branches, origins, deadline - registry_reserve, check_bases=ready)
         registry = ObservationManager(deadline)
         warnings = load_projects(registry)
         self.scope.verify(list(registry.state["projects"].values()), warnings)
@@ -390,6 +400,10 @@ class Observation:
                 row = self.rows[key]
                 tip = tips[(key[1], key[4])]
                 row["local_tip"] = tip
+                expected = bases.get((key[1], key[4]))
+                row["expected_base"] = expected
+                if expected != row["base"]:
+                    row["blockers"] = [*row["blockers"], "unexpected_base" if expected else "base_unknown"]
                 if tip != row["head"]:
                     row["blockers"] = [*row["blockers"], "local_head_mismatch" if tip else "local_head_unknown"]
         return set() if invalid else stable
@@ -477,7 +491,7 @@ def _run(args: argparse.Namespace, stopped: threading.Event, latest: list[Observ
     latest.append(observation)
     waiting = args.action == "wait"
     try:
-        path = scope.manager.lock_path(f"pr-wait-{scope.uuid}")
+        path = scope.manager.state_dir / "pr-wait-locks" / f"pr-wait-{scope.uuid}.lock"
         if waiting:
             require_trusted_runtime()
         lock = (file_lock(path, "baton pr wait",
