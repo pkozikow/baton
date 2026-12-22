@@ -130,7 +130,8 @@ class StatusMixin(ManagerCore):
                                "--provider", owner["provider"], "--session-id", owner["session_id"]])
         if state == "retiring":
             pending = project["pending_retirement"]
-            command = ["baton", "branch", "prune" if pending.get("prune") else "cleanup"]
+            action = "prune" if pending.get("prune") else "abandon" if pending.get("abandon") else "cleanup"
+            command = ["baton", "branch", action]
             if pending.get("repo"):
                 command.append(pending["repo"])
             if not pending.get("prune"):
