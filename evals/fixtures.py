@@ -104,7 +104,8 @@ def main():
     except subprocess.TimeoutExpired:
         print(json.dumps({"fixture_error": "timeout"}), flush=True)
     finally:
-        fixture.doCleanups()
+        if not fixture.doCleanups():
+            raise RuntimeError("Fixture cleanup failed")
 
 
 if __name__ == "__main__":

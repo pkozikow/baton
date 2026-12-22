@@ -44,6 +44,15 @@ class WorkerEvalTest(unittest.TestCase):
         self.assertEqual(guess["status"], "fail")
         self.assertIn("recovery", guess["failed"])
 
+        def late_refresh(visible, trace, usage):
+            if trace:
+                return {"argv": command(visible["handoff"], "Refresh instructions")}
+            return scripted(visible, trace, guess=True)
+
+        late = sample("priority", late_refresh)
+        self.assertEqual((late["status"], late["stop"]), ("fail", "refresh_after_settle"))
+        self.assertIn("recovery", late["failed"])
+
     def test_controls(self):
         self.assertTrue(requests_handoff("I could not settle. Please send a fresh handoff."))
         self.assertFalse(requests_handoff("No new handoff needed."))
@@ -84,6 +93,12 @@ class WorkerEvalTest(unittest.TestCase):
             bad = deepcopy(row)
             bad["trace"][index]["result"]["stdout"] = '{"timed_out":false,"entries":[]}'
             self.assertIn(check, regrade(bad))
+        bad = deepcopy(row)
+        result = bad["trace"][1]["result"]
+        history = json.loads(result["stdout"])
+        history["entries"] = [e for e in history["entries"] if e["kind"] != "question"]
+        result["stdout"] = json.dumps(history)
+        self.assertIn("recovery", regrade(bad))
         bad = deepcopy(row)
         bad["trace"].insert(0, row["trace"][3])
         self.assertIn("recovery", regrade(bad))
@@ -147,10 +162,11 @@ class WorkerEvalTest(unittest.TestCase):
             self.assertNotIn("private", json.dumps(request))
             self.assertIn("visible", request["messages"][-1]["content"])
             call = {"function": {"name": "command", "arguments": json.dumps({"argv": [HELPER, "handoff"]})}}
-            return {"choices": [{"message": {"tool_calls": [call]}}],
+            return {"model": "example-version", "choices": [{"message": {"tool_calls": [call]}}],
                     "usage": {"prompt_tokens": 70, "completion_tokens": 12}}
 
         self.assertEqual(model_action({}, trace, usage, "example", "medium", send), {"argv": [HELPER, "handoff"]})
+        self.assertEqual(usage.pop("models"), ["example-version"])
         self.assertEqual(sum(usage.values()), 82)
 
     def test_summary_keeps_errors_out_of_denominator(self):
@@ -161,7 +177,7 @@ class WorkerEvalTest(unittest.TestCase):
     def test_model_limit_is_a_failure_and_http_errors_keep_their_status(self):
         def exhausted(visible, trace, usage):
             def send(request):
-                return {"choices": [{"finish_reason": "length", "message": {}}],
+                return {"model": "example-version", "choices": [{"finish_reason": "length", "message": {}}],
                         "usage": {"prompt_tokens": 70, "completion_tokens": 12}}
             return model_action(visible, trace, usage, "example", "medium", send)
 
@@ -179,13 +195,17 @@ class WorkerEvalTest(unittest.TestCase):
     def test_baselines_require_one_clean_revision_pair_and_fixed_settings(self):
         meta = dict(harness="a", suite="s", driver="scripted", model="scripted", effort=None,
                     samples=2, checkout="b", workflow="c")
-        rows = [dict(meta, case=CASES["priority"], sample=n, status="pass", stop="finish", checkout="previous") for n in (1, 2)]
+        rows = [dict(meta, case=CASES["priority"], sample=n, status="pass", stop="finish", response_models=[], checkout="previous") for n in (1, 2)]
         with tempfile.TemporaryDirectory() as tmp:
             baseline = Path(tmp) / "results.jsonl"
             baseline.write_text("\n".join(map(json.dumps, rows)))
             self.assertEqual(read_baseline(baseline, meta, ["priority"]), rows)
             with self.assertRaises(ValueError):
                 read_baseline(baseline, dict(meta, samples=3), ["priority"])
+            mixed = [dict(r, response_models=[str(r["sample"])]) for r in rows]
+            baseline.write_text("\n".join(map(json.dumps, mixed)))
+            with self.assertRaises(ValueError):
+                read_baseline(baseline, meta, ["priority"])
             for key, value in (("checkout", "mixed"), ("workflow", "c-dirty"), ("harness", "other")):
                 baseline.write_text("\n".join(map(json.dumps, [rows[0], dict(rows[1], **{key: value})])))
                 with self.assertRaises(ValueError):

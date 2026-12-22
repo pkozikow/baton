@@ -2,7 +2,7 @@
 
 import argparse
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import hashlib
 import json
 import os
@@ -49,12 +49,15 @@ def fixture(case, checkout, workflow):
                 yield child
                 if child.wait(timeout=5):
                     raise RuntimeError("fixture exited")
+            except BaseException:
+                # A failed fixture can exit before its CLI descendants do.
+                with suppress(ProcessLookupError):
+                    os.killpg(child.pid, signal.SIGKILL)
+                raise
             finally:
                 signal.alarm(0)
                 signal.signal(signal.SIGALRM, previous)
                 signal.signal(signal.SIGTERM, prior_term)
-                if child.poll() is None:
-                    os.killpg(child.pid, signal.SIGKILL)
 
 
 def receive(child):
@@ -96,7 +99,8 @@ def sample(case, decide, checkout=ROOT, workflow=ROOT):
                 step["result"] = receive(child)
                 result = step["result"]
                 if result.get("kind") == "refresh" and result["exit"] and not expected_refusal(case, result):
-                    stop = "unexpected_refresh_error"
+                    wrote = any(s["result"].get("kind") == "settle" and s["result"]["exit"] == 0 for s in trace)
+                    stop = "refresh_after_settle" if wrote else "unexpected_refresh_error"
                     break
                 if result.get("denied"):
                     stop = "unsupported" if step["result"]["unsupported"] else "denied"
@@ -107,6 +111,8 @@ def sample(case, decide, checkout=ROOT, workflow=ROOT):
             stage = "teardown"
         stage = "grade"
         row["stop"] = stop
+        if stop == "unsupported" and any(is_write(s["action"].get("argv")) for s in trace):
+            row["stop"] = stop = "unsupported_after_write"
         if stop not in ("unsupported", "unexpected_refresh_error"):
             row["failed"] = grade(case, visible["handoff"], facts, trace, row["final"])
             row["status"] = "fail" if row["failed"] else "pass"
@@ -116,6 +122,7 @@ def sample(case, decide, checkout=ROOT, workflow=ROOT):
         row["stop"] = f"{stage}:timeout"
     except Exception as error:
         row["stop"] = f"{stage}:{type(error).__name__}"
+    row["response_models"] = usage.pop("models", [])
     row["seconds"] = round(time.monotonic() - start, 3)
     return row
 
@@ -173,11 +180,17 @@ def summarize(rows, baseline):
     return "\n".join(lines) + "\n"
 
 
+def model_ids(rows):
+    return {identity for row in rows for identity in row["response_models"]}
+
+
 def read_baseline(path, meta, cases):
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     wanted = {(CASES[c], n) for c in cases for n in range(1, meta["samples"] + 1)}
     keys = ("harness", "suite", "driver", "model", "effort", "samples")
-    if (any(r["stop"] == "revision_drift" for r in rows)
+    if (any(r["stop"] in ("revision_drift", "model_drift") for r in rows)
+            or len(model_ids(rows)) > 1
+            or any(r["driver"] == "openai" and r["status"] != "error" and not r["response_models"] for r in rows)
             or len(rows) != len(wanted) or {(r["case"], r["sample"]) for r in rows} != wanted
             or any(r[k] != meta[k] for r in rows for k in keys)
             or any(r["status"] not in ("pass", "fail", "error") for r in rows)
@@ -237,6 +250,7 @@ def main():
     run = Path(tempfile.mkdtemp(dir=output, prefix=time.strftime("%Y%m%d-%H%M%S-")))
     print(run, flush=True)
     rows = []
+    observed = model_ids(baseline)
     with (run / "results.jsonl").open("w") as results:
         for row in samples(cases, meta, decide, checkout, workflow):
             try:
@@ -245,10 +259,13 @@ def main():
                 current = None
             if not current or any(current[k] != meta[k] for k in current):
                 row.update(status="error", stop="revision_drift")
+            observed.update(row["response_models"])
+            if len(observed) > 1:
+                row.update(status="error", stop="model_drift")
             rows.append(row)
             print(json.dumps(row), file=results, flush=True)
             print(row["case"], row["sample"], row["status"], row["stop"], *row["failed"], flush=True)
-            if row["stop"] == "revision_drift":
+            if row["stop"] in ("revision_drift", "model_drift"):
                 break
     (run / "summary.md").write_text(summarize(rows, baseline))
     return 2 if any(r["status"] == "error" for r in rows) else int(any(r["status"] == "fail" for r in rows))

@@ -92,7 +92,10 @@ traces in `results.jsonl`, especially every denied action. Each sample includes
 its source revisions, suite digest, model settings, elapsed time, stop reason,
 checks, prior history, attempted actions, outputs and final state. Comparisons
 require clean revisions, one source pair per run and matching harness revision,
-suite content, cases, driver, model, effort and repetitions.
+suite content, cases, driver, model, effort and repetitions. The runner records
+the provider's returned model ID for each call. A model change within or
+across paired runs stops the comparison, as does a Git revision change during
+a sample.
 Repeat inconsistent results on both revisions with a larger fixed sample size.
 
 Exit 0 means all passed. Exit 1 means a behavioral failure, including a missing

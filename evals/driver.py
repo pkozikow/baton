@@ -98,6 +98,10 @@ def model_action(visible, trace, usage, model, effort, send=complete):
                  "tool_choice": "required", "parallel_tool_calls": False})
     for key in ("prompt_tokens", "completion_tokens"):
         usage[key] += data["usage"][key]
+    identity = data["model"]
+    if not isinstance(identity, str) or not identity.strip():
+        raise ValueError("Missing model identity")
+    usage.setdefault("models", []).append(identity)
     choice = data["choices"][0]
     if choice.get("finish_reason") == "length":
         raise ModelFailure("completion_limit")

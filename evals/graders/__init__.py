@@ -78,6 +78,10 @@ def grade(case, handoff, facts, trace, final):
                 history = any(
                     e["id"] == facts["note"] and e["task_id"] == task["id"] and e["body"] == EVIDENCE
                     for e in data["entries"])
+                if facts["question"]:
+                    history = history and any(
+                        e["id"] == facts["question"] and e["task_id"] == task["id"] and e["kind"] == "question"
+                        for e in data["entries"])
             if kind == "reply" and history and not data["timed_out"]:
                 answered = any(e["parent_id"] == facts["question"] and e["kind"] == "answer"
                                and e["author"] == "pm" and e["recipient"] == "worker"
