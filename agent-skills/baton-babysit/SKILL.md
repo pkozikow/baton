@@ -100,10 +100,9 @@ PR, stop for human disposition and preserve unpublished work.
   check of current feedback and confirm each PR's identity, open non-draft
   state, expected target branch, head SHA and base SHA. Route newly verified
   merges and closures through the same lifecycle step. If readiness evidence
-  changed, reassess the PR before reporting it ready. Comments may have been
-  edited since the last event. Record which material findings were addressed,
-  ruled out or handed off to an owner
-  with a next action. Material work left open remains a blocker. Revalidate
+  changed, require a fresh `ready` match before reporting readiness. Comments
+  may have been edited since the last event. Record which material findings
+  were addressed, ruled out or handed off to an owner with a next action. Material work left open remains a blocker. Revalidate
   after a fix. If current feedback coverage is incomplete, report readiness
   as unconfirmed.
 - On `selection_changed`, refresh membership and filters and take a new
