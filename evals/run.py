@@ -141,6 +141,17 @@ def git(path, *args):
                                    text=True, timeout=10).strip()
 
 
+def suite_digest(root):
+    digest = hashlib.sha256()
+    for name in sorted([*root.glob("evals/**/*.py"), *root.glob("evals/cases/*.json"),
+                        *root.glob("tests/test_project_*.py")]):
+        if name.is_dir():
+            continue
+        digest.update(str(name.relative_to(root)).encode())
+        digest.update(name.read_bytes())
+    return digest.hexdigest()
+
+
 def revisions(checkout, workflow):
     @cache
     def revision(path):
@@ -150,12 +161,7 @@ def revisions(checkout, workflow):
             raise ValueError("Expected a Git worktree root")
         return git(path, "rev-parse", "HEAD") + ("-dirty" if git(path, "status", "--porcelain") else "")
 
-    digest = hashlib.sha256()
-    for name in sorted([*ROOT.glob("evals/**/*.py"), *ROOT.glob("evals/cases/*.json"),
-                        *ROOT.glob("tests/test_project_*.py")]):
-        digest.update(str(name.relative_to(ROOT)).encode())
-        digest.update(name.read_bytes())
-    return {"harness": revision(ROOT), "suite": digest.hexdigest(),
+    return {"harness": revision(ROOT), "suite": suite_digest(ROOT),
             "checkout": revision(checkout), "workflow": revision(workflow)}
 
 

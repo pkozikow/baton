@@ -15,7 +15,7 @@ from evals.cases import FAMILIES
 from evals.driver import ProviderError, model_action, scripted
 from evals.graders import grade
 from evals.run import (CASES, counts, create_run_directory, default_output_directory, environment, git, read_baseline,
-                       revisions, sample, samples, summarize)
+                       revisions, sample, samples, suite_digest, summarize)
 
 
 def correct(visible, trace, usage):
@@ -31,6 +31,19 @@ class EvalOutputTest(unittest.TestCase):
         for value in ("", "relative"):
             self.assertEqual(default_output_directory(value), Path.home() / ".local/state/baton/evals")
         self.assertEqual(default_output_directory("/other state"), Path("/other state/baton/evals"))
+
+    def test_output_directory_matching_source_glob_does_not_change_suite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "evals/run.py"
+            source.parent.mkdir()
+            source.write_text("before")
+            initial = suite_digest(root)
+            run = create_run_directory(root / "evals/__pycache__/reports.py", set())
+            (run / "results.jsonl").write_text("{}")
+            self.assertEqual(suite_digest(root), initial)
+            source.write_text("after")
+            self.assertNotEqual(suite_digest(root), initial)
 
     def test_in_tree_output_must_be_ignored(self):
         with tempfile.TemporaryDirectory() as tmp:
