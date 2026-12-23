@@ -44,11 +44,16 @@ Catch-up never launches reviews.
 ## Implementation evidence
 
 In `Evidence`, summarize intent, important constraints or decisions, and
-relevant check outcomes or gaps. Aim for at most **2,000 UTF-8 bytes total**,
-including any carryover from the loop. Scale it down for an input budget
-below the 180,000-byte default. Evidence consumes space for diffs, so trim background and
-quote only authorized, redacted excerpts. Use the run record for the reviewed
-snapshot. Plan review evidence follows its existing path.
+relevant check outcomes or gaps. Aim for at most **2,000 UTF-8 bytes** and
+scale it down for an input budget below the 180,000-byte default. Evidence
+consumes space for diffs, so trim background and quote only authorized,
+redacted excerpts. Use the run record for the reviewed snapshot. Plan review
+evidence follows its existing path.
+
+When the loop supplies a `Prior findings file`, pass that file to the
+executor separately from the brief. It contains the complete triage history
+authorized for this pass. Omit it for standalone reviews and the first loop
+pass when there is no prior triage.
 
 ## Dispatch
 
@@ -60,11 +65,10 @@ snapshot. Plan review evidence follows its existing path.
    revalidates affected findings if the snapshot moved.
 2. Supply the fields below and the resolved absolute
    [executor](../baton-review-executor/SKILL.md) path. Require a complete read.
-   Select authorized excerpts once. In `Evidence`, label user requirements,
-   master and sibling contracts, and prior triage by source so reviewers can
-   distinguish acceptance criteria from history. Apply the implementation
-   evidence requirements above for implementation passes. Report missing
-   context.
+   Select authorized excerpts once. Label user requirements and master and
+   sibling contracts in `Evidence`. For plan reviews, label any included
+   prior triage by source. For implementation, apply the brief and history
+   rules above. Report missing context.
 3. Await the worker and every process. If `baton review show <run-dir>` still
    reports `running`, have the worker finish waiting. Relay blockers without
    substituting a base or taking over a failed review.
@@ -90,8 +94,9 @@ Focus area: <catalog name or none; implementation only>
 Project selector: <project or none>
 Reviewers: <configured or CSV override>
 Extra review focus: <additional instructions or none>
-Evidence: <brief above for implementation; source-labelled criteria, contracts and prior findings as applicable>
-Authorized read scope: <absolute checkout roots, plus the plan for plan reviews>
+Evidence: <brief above for implementation; source-labelled criteria, contracts and prior findings for plans>
+Prior findings file: <absolute file path, when supplied by the implementation loop>
+Authorized read scope: <absolute checkout roots, plus the plan or prior findings file when supplied>
 Fetch: <default or skip>
 Authorized fixes: <none, or explicit files/scope with full task handoff>
 

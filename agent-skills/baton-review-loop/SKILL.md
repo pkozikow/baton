@@ -71,12 +71,21 @@ pass. Neither decision changes the general-round limit.
 ## Track implementation evidence
 
 Refresh the [short implementation brief](../baton-peer-review/SKILL.md#implementation-evidence)
-for each dispatch. Within its 2,000-byte total, carry only relevant open or
-reopened findings, regression links and short reasons for relevant prior
-rejections or deferrals. Refer to finding IDs in `Extra review focus`, and
-revisit rejected or deferred findings only with new evidence. Keep the full
-finding table in the outcome record. Report material evidence or diff coverage
-gaps using the existing coverage rules.
+for each dispatch. Once a pass or parallel batch has been triaged, provide
+the complete finding table as the `Prior findings file` to every subsequent
+dispatcher, including focused, general and confirmation passes. Snapshot it
+as a private UTF-8 Markdown file outside the checkout after reconciling and
+rechecking findings. Carry every disposition and its reason, including
+resolved, rejected and deferred items, with stable IDs and regression links.
+Redact private details and preserve the decision and its rationale. Parallel
+passes share the same snapshot. Keep the inline brief compact and direct
+reviewers to the staged table through the executor.
+
+Reviewers consult the staged table before judging repeats and recheck
+relevant accepted findings. Revisit rejected or deferred findings only with
+new evidence. Report unread history as a coverage gap. Retain each snapshot
+until all its dispatched workers return and keep the full table in the
+outcome record.
 
 After each focused batch, general round or confirmation, the loop parent
 consolidates findings by underlying issue and assigns stable IDs F1, F2 and
@@ -175,7 +184,9 @@ before applying the pass's own fixes.
 5. In both modes, stop on a clean round. This requires a fresh, completed
    report with no accepted P0/P1/P2 findings and reviews from at least two
    reviewers (one if only one is configured). An open or reopened accepted
-   P0/P1/P2 in the finding table also precludes clean credit.
+   P0/P1/P2 in the finding table also precludes clean credit. When prior
+   history is supplied, count only reviewers who confirm reading it toward
+   the minimum coverage for clean credit.
    Fixing a report's findings does not turn that report into a clean review, and a
    round below that coverage is never the clean stopping round. If a late
    focused pass or P3 fix changes behavior after a clean report, credit only the
