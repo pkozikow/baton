@@ -257,7 +257,8 @@ def project_identity() -> dict[str, Any] | None:
 
 
 def _git(*args: str, check: bool = True) -> str:
-    result = subprocess.run(["git", *args], capture_output=True, text=True)
+    result = subprocess.run(["git", *args], capture_output=True, text=True,
+                            env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"})
     if check and result.returncode:
         raise ReviewError(result.stderr.strip() or f"git {' '.join(args)} failed")
     return result.stdout.strip() if result.returncode == 0 else ""
@@ -428,9 +429,10 @@ def directory_summary(diffs: list["FileDiff"], limit: int = 60) -> list[str]:
 
 def file_diffs(repository: Path, revision_range: str) -> list[FileDiff]:
     """Diff the whole branch between the recorded merge base and head in Git's order."""
-    names = subprocess.run(["git", "diff", *DIFF_OPTIONS, "-z", "--name-status", revision_range, "--", "."],
+    command = ["git", "--no-replace-objects", "diff", *DIFF_OPTIONS]
+    names = subprocess.run([*command, "-z", "--name-status", revision_range, "--", "."],
                            cwd=repository, capture_output=True)
-    patch = subprocess.run(["git", "diff", *DIFF_OPTIONS, revision_range, "--", "."], cwd=repository, capture_output=True)
+    patch = subprocess.run([*command, revision_range, "--", "."], cwd=repository, capture_output=True)
     for result in (names, patch):
         if result.returncode:
             raise ReviewError(result.stderr.decode(errors="replace").strip() or "git diff failed")
@@ -553,6 +555,10 @@ def implementation_input(target: str | None, extra: str, focus: tuple[str, str] 
             record["base_sha"] = _git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{base_ref}^{{commit}}")
         except ReviewError:
             raise ReviewError(f"base ref {base_ref!r} does not name a commit in this repository.") from None
+        if not base_ref.startswith("refs/"):
+            resolved = _git("rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", base_ref, check=False)
+            if resolved.startswith(("refs/heads/", "refs/remotes/")):
+                record["resolved_base_ref"] = resolved
         record["merge_base"] = _git("merge-base", record["base_sha"], record["head_sha"])
         diffs = file_diffs(top, f"{record['merge_base']}..{record['head_sha']}")
         full = run_dir / f"{branch_slug}.diff"

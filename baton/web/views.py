@@ -218,7 +218,8 @@ def review_snapshot(uuid: str, review: dict[str, Any]) -> str:
     if review.get("run_id"):
         run_id = str(review["run_id"])
         bits.append(link(project_url(uuid, "/reviews#review-" + quote(run_id, safe="")), run_id))
-        bits.append(review_delta_link(uuid, run_id))
+        if review.get("delta_available"):
+            bits.append(review_delta_link(uuid, run_id))
     for label, key in (("Reviewed", "reviewed"), ("Current", "head")):
         if review.get(key):
             bits.append(f'{label} <code>{e(str(review[key])[:12])}</code>')
@@ -676,14 +677,18 @@ def reviews_page(manager: Any, project: dict[str, Any]) -> Page:
     errors: list[Path] = []
     saved = [] if directory is None else saved_runs_safely(directory, errors=errors)
     github_base = artifact_github_base(project, directory) if saved else None
-    records = {record["id"]: record for _path, record in saved}
     rows = []
     unsaved = unsaved_runs(project, errors=errors)
+    records = {record["id"]: record for _, record in [*unsaved, *saved]}
     for row in reversed(run_rows(saved, unsaved)):
         kind = str(row["kind"]) + (f"/{row['focus']}" if row["focus"] else "")
         is_saved = row["saved"]
         run = f'<code id="review-{e(row["id"])}">{e(row["id"])}</code>'
-        if not project.get("_archived") and row["kind"] == "implementation" and row["status"] == "completed":
+        record = records[row["id"]]
+        if (not project.get("_archived") and row["kind"] == "implementation" and row["status"] == "completed"
+                and record.get("base_sha") and record.get("finished") and record.get("repository")
+                and record.get("diff_root", record.get("cwd")) == record["repository"]
+                and any(r.get("status") == "succeeded" for r in record["reviewers"])):
             run += "<br>" + review_delta_link(project["uuid"], row["id"])
         rows.append([run, e(kind), e(row["started"]), e(row["coverage"]), e(row["status"]),
                      "saved" if is_saved else f'unsaved<br><code class="muted">{e(row["path"])}</code>',
@@ -692,13 +697,12 @@ def reviews_page(manager: Any, project: dict[str, Any]) -> Page:
     summary = ""
     if not project.get("_archived") and project.get("state") == "active" and project.get("slot") in SLOT_NAMES:
         review_data = attention._empty_summary(datetime.now(UTC).isoformat())
-        unique = {record["id"]: record for _, record in [*unsaved, *saved]}
         try:
-            runs = [attention.review_metadata(record) for record in unique.values()]
+            runs = [attention.review_metadata(record) for record in records.values()]
         except ValueError:
             runs = []
         matching = [r for r in runs if r["uuid"] in (None, project["uuid"])]
-        partial = directory is None or bool(errors) or len(matching) != len(unique)
+        partial = directory is None or bool(errors) or len(matching) != len(records)
         attention.add_reviews(project, review_data, matching, monotonic() + 5, partial)
         reviews = "".join(f"<li>{review_snapshot(project['uuid'], review)}</li>" for review in review_data.get("reviews", []))
         summary = ('<h2>Committed review snapshots</h2>' + (f"<ul>{reviews}</ul>" if reviews else

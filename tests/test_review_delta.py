@@ -1,6 +1,10 @@
 import json
+from pathlib import Path
+import subprocess
 import unittest
 
+from baton import review_delta
+from baton.errors import ProjectError
 import test_attention as fixtures
 
 
@@ -104,6 +108,7 @@ class ReviewDeltaTest(unittest.TestCase):
     def test_saved_record_cannot_be_bypassed_by_temporary_copy(self) -> None:
         self.commit(self.path, "Reviewed")
         run = self.review("temporary", saved=False)
+        (self.tmp / "peer-review.ignored.temporary").mkdir()
         self.assertEqual(json.loads(self.delta(run, "--json").stdout)["status"], "unchanged")
         (self.directory / "reviews" / run["id"]).mkdir(parents=True)
         self.assertIn("incomplete", self.delta(run, ok=False).stderr)
@@ -127,3 +132,67 @@ class ReviewDeltaTest(unittest.TestCase):
         self.assertEqual(result.stdout, "")
         self.assertIn("limit", result.stderr)
         self.assertFalse((self.root / "called").exists())
+
+    def test_attributes_come_from_the_compared_commit(self) -> None:
+        self.commit(self.path, "Reviewed")
+        run = self.review("attrs")
+        (self.path / "file").write_text("new line\n")
+        self.git(self.path, "add", "file")
+        self.git(self.path, "commit", "-m", "Text")
+        (self.path / ".gitattributes").write_text("file -diff\n")
+        self.git(self.path, "config", "core.attributesFile", str(self.path / ".gitattributes"))
+        for staged in (False, True):
+            if staged:
+                self.git(self.path, "add", ".gitattributes")
+            self.assertEqual(json.loads(self.delta(run, "--json").stdout)["additions"], 1)
+            self.assertIn("+new line", self.delta(run, "--patch").stdout)
+        info = Path(self.repo["common_dir"]) / "info" / "attributes"
+        info.write_text("file -diff\n")
+        self.assertIn("attributes", self.delta(run, "--patch", ok=False).stderr)
+
+    def test_ambiguous_history_or_unresolved_alias_never_gets_a_match(self) -> None:
+        self.commit(self.path, "Reviewed")
+        run = self.review("alias", base_ref="remotes/origin/main")
+        self.assertEqual(json.loads(self.delta(run, "--json").stdout)["status"], "unchanged")
+        missing = self.review("missingalias", base_ref="origin/unresolvable")
+        self.assertEqual(json.loads(self.delta(missing, "--json", ok=False).stdout)["status"], "unknown")
+        self.git(self.path, "replace", run["head_sha"], run["base_sha"])
+        self.assertIn("replacement", self.delta(run, ok=False).stderr)
+
+    def test_stack_child_must_contain_the_pinned_parent(self) -> None:
+        root = self.repo["branch"]
+        child = root + "--child"
+        path = self.root / "child"
+        self.commit(self.path, "Parent")
+        tip = self.git(self.path, "rev-parse", "HEAD")
+        self.git(self.source, "worktree", "add", "-b", child, str(path), root)
+        self.commit(path, "Child")
+        self.repo.update(stack_root=root, stacks=[{"root": root}], members=[
+            {**self.repo, "path": str(path), "branch": child, "stack_root": root},
+        ])
+        catalog = Path(self.repo["common_dir"]) / "gh-stack"
+        catalog.write_text(json.dumps({"stacks": [{
+            "trunk": {"branch": "main"}, "branches": [{"branch": root}, {"branch": child}],
+        }]}))
+        run = self.review("stack", repository=str(path), branch=child, diff_root=str(path),
+                          base_ref="refs/heads/" + root, base_sha=tip, merge_base=tip,
+                          head_sha=self.git(path, "rev-parse", "HEAD"))
+        self.assertEqual(review_delta.compare(self.project, run["id"])["status"], "unchanged")
+        self.commit(self.path, "Parent advances without changing merge base")
+        with self.assertRaisesRegex(ProjectError, "predecessor"):
+            review_delta.compare(self.project, run["id"])
+
+    def test_raw_path_bytes_are_distinct_from_a_literal_escape(self) -> None:
+        self.commit(self.path, "Reviewed")
+        run = self.review("bytes")
+        blob = self.git(self.path, "rev-parse", "HEAD:README.md")
+        for name in (b"raw-\xff", br"raw-\xff"):
+            subprocess.run(["git", "update-index", "--add", "--cacheinfo", b"100644," + blob.encode() + b"," + name],
+                           cwd=self.path, check=True)
+        self.git(self.path, "commit", "-m", "Raw names")
+        files = json.loads(self.delta(run, "--json").stdout)["files"]
+        self.assertEqual({file["path"] for file in files}, {None, r"raw-\xff"})
+        self.assertIn(b"raw-\xff".hex(), [file.get("path_hex") for file in files])
+        text = self.delta(run).stdout
+        self.assertIn(r"raw-\xff", text)
+        self.assertIn(r"raw-\\xff", text)

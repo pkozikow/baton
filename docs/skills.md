@@ -232,10 +232,15 @@ merge bases, reviewer coverage and a per-file summary. Pass `--selector PROJECT`
 to select a project explicitly, or open the comparison from the dashboard or
 Reviews page. Use `--json` for structured data or `--patch` for the Git diff alone.
 Redirect the patch to preserve its exact bytes. Terminal output escapes control
-characters.
+characters. In JSON a non-UTF-8 path is null and its bytes are available in
+`path_hex` or `old_path_hex`.
 
 Baton compares committed snapshots locally. Staged and unstaged edits are excluded.
-It prefers a saved record and can also use a recent temporary run attributed to
+File comparisons require Git support for `--attr-source` and use attributes from
+the compared HEAD. Local `info/attributes` overrides, replacement objects and
+shallow history prevent a reliable comparison.
+
+Baton prefers a saved record and can also use a recent temporary run attributed to
 the project. The run must cover the entire repository, have a successful reviewer
 and record the head, base commit and merge base. Check the reported focus and
 coverage separately before counting a review.

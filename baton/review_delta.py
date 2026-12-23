@@ -44,7 +44,10 @@ def _review(project: dict[str, Any], run_id: str, deadline: float) -> dict[str, 
                     if time.monotonic() >= deadline:
                         raise ProjectError("Temporary review lookup timed out.")
                     if item.name.startswith("peer-review.") and item.name.endswith(suffix):
-                        record = attention._read_run(fd, item.name, os.getuid())
+                        try:
+                            record = attention._read_run(fd, item.name, os.getuid())
+                        except (ValueError, OSError, RecursionError):
+                            continue
                         if record["id"] == run_id and record["uuid"] == project["uuid"]:
                             if run is not None:
                                 raise ProjectError("Ambiguous temporary review ID.")
@@ -61,19 +64,27 @@ def _review(project: dict[str, Any], run_id: str, deadline: float) -> dict[str, 
     return run
 
 
-def _git(path: Path, deadline: float, *args: str) -> str:
+def _run(path: Path, deadline: float, *args: str) -> tuple[int, str]:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise ProjectError("Review comparison timed out.")
     try:
-        command = ["env", "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1", "git", *args]
-        code, output = prs._run(command, path, remaining, limit=4 * 1024 * 1024)
+        return prs._run([*attention.LOCAL_GIT, *args], path, remaining, limit=4 * 1024 * 1024)
     except ValueError as error:
         raise ProjectError(str(error)) from None
     except OSError:
         raise ProjectError("Cannot run Git in this worktree.") from None
     except subprocess.TimeoutExpired:
         raise ProjectError("Review comparison timed out.") from None
+
+
+def _query(path: Path, deadline: float, *args: str) -> tuple[int, str]:
+    code, output = _run(path, deadline, *args)
+    return code, output.strip()
+
+
+def _git(path: Path, deadline: float, *args: str) -> str:
+    code, output = _run(path, deadline, *args)
     if code:
         raise ProjectError("Git could not compare the recorded commits locally.")
     return output
@@ -109,13 +120,16 @@ def compare(project: dict[str, Any], run_id: str, *, patch: bool = False) -> dic
     if len(matches) != 1 or project["state"] not in ("active", "paused"):
         raise ProjectError("No matching live worktree in the selected project.")
     repo, entry = matches[0]
-    head = attention._head(repo, entry, deadline)
+    head = attention._head(repo, entry, deadline, _query)
     if not head:
         raise ProjectError("Cannot verify the registered branch and worktree.")
     for key in ("base_sha", "head_sha", "merge_base"):
         if not attention._OID.fullmatch(run[key] or "") or len(run[key]) != len(head):
             raise ProjectError(f"Missing or invalid review {key}.")
-    base = attention._base_status(repo, deadline)[entry["branch"]]
+    try:
+        base = attention._base_status(repo, deadline, check_ancestry=False)[entry["branch"]]
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise ProjectError("Invalid registered branch data.") from None
     path = Path(entry["path"])
     if not base["base_reliable"] or base["needs_rebase"]:
         raise ProjectError("Expected base is unreliable or the branch needs a rebase.")
@@ -123,16 +137,18 @@ def compare(project: dict[str, Any], run_id: str, *, patch: bool = False) -> dic
         raise ProjectError("Expected a registered branch ref.")
     if _git(path, deadline, "rev-parse", "--is-shallow-repository").strip() != "false":
         raise ProjectError("Cannot verify history in a shallow repository.")
-    tip = _git(path, deadline, "rev-parse", "--verify", "--end-of-options", base["base_ref"] + "^{commit}").strip()
+    if _git(path, deadline, "for-each-ref", "--count=1", "--format=%(objectname)", "refs/replace/"):
+        raise ProjectError("Cannot verify historical review evidence with Git replacement objects.")
+    tip = _git(path, deadline, "show-ref", "--verify", "--hash", base["base_ref"]).strip()
     if not attention._OID.fullmatch(tip):
         raise ProjectError("Cannot resolve the expected base commit locally.")
     for key in ("base_sha", "head_sha"):
         if _git(path, deadline, "cat-file", "-t", run[key]).strip() != "commit":
             raise ProjectError(f"Expected a commit for {key}.")
-    code, historical = attention._git(path, deadline, "merge-base", "--all", run["base_sha"], run["head_sha"])
-    if code or historical != run["merge_base"]:
-        raise ProjectError("Cannot verify a unique recorded merge base for this review.")
-    snapshot = attention.review_snapshot(repo, entry, {**base, "base_sha": tip}, run, head, deadline, False)
+    # A reliable base with no ancestry result denotes a stack member awaiting the pinned check.
+    if base["needs_rebase"] is None and _query(path, deadline, "merge-base", "--is-ancestor", tip, head)[0]:
+        raise ProjectError("Cannot verify that the branch contains its expected predecessor.")
+    snapshot = attention.review_snapshot(repo, entry, base, run, head, deadline, False, tip=tip, git=_query)
     status, reason = {
         "same committed snapshot": ("unchanged", "Same committed snapshot."),
         "new commits": ("advanced", "New commits since review. Assess the changes."),
@@ -148,7 +164,10 @@ def compare(project: dict[str, Any], run_id: str, *, patch: bool = False) -> dic
         return result
 
     revisions = f'{snapshot["reviewed"]}..{snapshot["head"]}'
-    options = ("diff", *DIFF_OPTIONS, "--no-relative", "--ignore-submodules=none")
+    if os.path.lexists(Path(repo["common_dir"]) / "info" / "attributes"):
+        raise ProjectError("Local info/attributes may override committed Git attributes.")
+    options = (f"--attr-source={head}", "-c", "core.attributesFile=/dev/null", "diff", *DIFF_OPTIONS,
+               "--no-relative", "--ignore-submodules=none")
     if patch:
         result["patch"] = _git(path, deadline, *options, revisions, "--")
         return result
@@ -157,14 +176,19 @@ def compare(project: dict[str, Any], run_id: str, *, patch: bool = False) -> dic
     if status == "advanced":
         commits = int(_git(path, deadline, "rev-list", "--count", revisions, "--"))
         stats = _git(path, deadline, *options, "--numstat", "-z", revisions, "--")
-        files = _files(stats.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="backslashreplace"))
+        files = _files(stats)
     result.update(files=files, commits=commits, additions=sum(f["additions"] or 0 for f in files),
                   deletions=sum(f["deletions"] or 0 for f in files))
     return result
 
 
 def display_text(value: str) -> str:
-    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in value)
+    def escape(c: str) -> str:
+        if 0xDC80 <= ord(c) <= 0xDCFF:
+            return f"\\x{ord(c) - 0xDC00:02x}"
+        return c if c.isprintable() and c != "\\" else repr(c)[1:-1]
+
+    return "".join(map(escape, value))
 
 
 def show(selector: str | None, run_id: str, as_json: bool, patch: bool) -> int:
@@ -176,6 +200,12 @@ def show(selector: str | None, run_id: str, as_json: bool, patch: bool) -> int:
         raise ProjectError("Selector matches an unavailable project.")
     result = compare(manager.project(selector), run_id, patch=patch)
     if as_json:
+        for file in result["files"] or []:
+            for key in ("path", "old_path"):
+                value = file[key]
+                if value and any(0xDC80 <= ord(c) <= 0xDCFF for c in value):
+                    file[key + "_hex"] = value.encode("utf-8", "surrogateescape").hex()
+                    file[key] = None
         print(json.dumps(result, indent=2))
     elif patch:
         text = result["patch"]

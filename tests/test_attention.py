@@ -131,6 +131,13 @@ class AttentionTest(unittest.TestCase):
         self.git(self.path, "update-ref", self.repo["base_ref"], snapshot["head_sha"])
         self.assertEqual(self.sample()["reviews"][0]["status"], "base or history changed")
 
+    def test_contradictory_historical_base_is_unknown(self) -> None:
+        self.commit(self.path, "Reviewed")
+        self.review("badbase", base_sha=self.git(self.path, "rev-parse", "HEAD"))
+        review = self.sample()["reviews"][0]
+        self.assertEqual(review["status"], "unknown")
+        self.assertFalse(review.get("delta_available"))
+
     def test_invalid_review_files_and_branch_mismatch_are_unknown(self) -> None:
         self.review("focus", focus="architecture")
         self.assertEqual(self.sample()["reviews"][0]["status"], "no qualifying review")
