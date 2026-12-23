@@ -142,10 +142,13 @@ questions and settlements while monitoring. Verify PR evidence before acting
 under the existing approval and retirement rules.
 
 The owner coordinates the single detailed `baton pr wait` for the project.
-Use `baton pr status --selector UUID --json` for a detailed snapshot. When the
-user directly invokes [baton-babysit](../../baton-babysit/SKILL.md) in the
-owner session, follow its monitoring and handoff procedure. Only address a
-question to `human` when user input is explicitly needed.
+Use `baton pr status --selector UUID --cursor-file PATH --json` for a bounded
+snapshot of up to four branches. Check row coverage and repeat status with
+the same filters and private file to rotate through deferred branches. Use the same file for
+the wait, which has its own polling and readiness limits. Keep file contents
+private. When the user directly invokes [baton-babysit](../../baton-babysit/SKILL.md),
+follow its setup, monitoring and handoff procedure. Only address a question
+to `human` when user input is explicitly needed.
 
 ## Tasks, questions, and settlement
 

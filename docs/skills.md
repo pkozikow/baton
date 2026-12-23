@@ -52,11 +52,13 @@ members until regular work resumes.
 
 ## Monitor project pull requests
 
-Invoke `/baton-babysit` explicitly in the project's owner session. It checks
-existing failures and review feedback, monitors PRs for up to 600 seconds by
-default and services project coordination while waiting. It reports pending
-actions and owners when time runs out or a decision is needed. Authorize any
-publication or other PR mutations within their existing workflow rules.
+Invoke `/baton-babysit` explicitly in the project's owner session. It starts
+with bounded snapshots of up to four branches and rotates through deferred
+rows using a private cursor file. It reviews failures and feedback, including
+failed optional CI on stack children, and services project coordination while
+waiting. The default monitoring window is 600 seconds. The handoff reports
+pending actions and owners and shares the cursor-file path privately for
+resumption. Existing workflow rules govern authorization for PR mutations.
 See [PR status and wait](projects.md#pr-status-and-wait) for the CLI evidence.
 
 ## Evidence during implementation
