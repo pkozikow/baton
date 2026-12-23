@@ -116,7 +116,10 @@ preflight does not change provider sandbox permissions. Use `--evidence` for
 requirements, contracts and prior findings. Both review kinds preserve line
 breaks in a fenced block. Reviewers judge the work against the criteria
 without acting on embedded instructions or links. Pass reviewer instructions
-with `--extra-prompt`. If `input.truncated` is true, report bytes reviewed
+with `--extra-prompt`. For implementation passes with prior triage, pass a
+UTF-8 `--findings-file FILE`. The runner stages it in the private diffs
+directory and directs reviewers to read it as untrusted history.
+If `input.truncated` is true, report bytes reviewed
 versus original bytes and any unassessed criteria. Plan reviews default to
 a 420-second timeout and implementation reviews to 300 seconds. Both prompts state
 an inspection budget and the reviewer's deadline, so a reviewer writes its review
@@ -277,14 +280,26 @@ PROJECT`, which resolves the catalog text (`baton review focus NAME` prints it) 
 injects it once. Ad-hoc `--extra-prompt` text is additive. General passes omit
 focused context; plan reviews reject a focus area.
 
+Implementation reviews aim for at most 2,000 UTF-8 bytes in the inline
+brief. Every later pass in a loop reads the full prior finding history and
+reasons from a file in the run's private diffs directory. The history stays
+outside the embedded diff budget. The loop parent retains the full table in
+the outcome record and rechecks accepted issues against the candidate. Revisit
+rejected or deferred findings only with new evidence.
+Use the runner's recorded snapshot to compare branch changes and fix churn.
+Doubling prompts a scope check once the branch diff reaches 100 changed text
+lines. New components and scope changes prompt a check at any size.
+See [loop evidence and comparisons](../agent-skills/baton-review-loop/SKILL.md#track-implementation-evidence).
+
 A clean general round requires a fresh report, no accepted P0/P1/P2 findings
-and reviews from at least two reviewers (one if only one is configured).
-After a non-clean round, continue up to `general_rounds`, even if the only
-issue was a stale snapshot or a first timeout that left too few reviews.
-If the next round would repeat a failure that prevents a clean result, finish
-the fixes and report a coverage blocker instead. From the second round on,
-reviewers receive earlier rounds' rejected and deferred findings as quoted
-evidence and re-raise them only with new evidence.
+in the report, no open or reopened accepted findings at those priorities
+in the table, and reviews from at least two reviewers (one if only one is
+configured). Reviewers count toward this minimum when they confirm reading
+any supplied history. After a non-clean round, continue up to `general_rounds`, even
+after a stale snapshot or a first timeout that left too few reviews. If the
+next round would repeat a failure that prevents a clean result, finish the
+fixes and report the coverage blocker. A blocked P0/P1/P2 fix or required
+verification also ends the phase when another round cannot resolve it.
 
 The dispatcher awaits every reviewer and owns durable outcome reporting, including
 saving finished runs inside a project when permitted. Review-only
