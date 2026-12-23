@@ -16,6 +16,66 @@ and releases the slot; `baton abandon` closes the project's PRs first. A
 and per-entry `subplan_path` and PR bases. Never reconstruct registered paths from
 branch names.
 
+## Worktree setup
+
+A repository can prepare each new code worktree automatically. Commit a
+`baton.toml` at the repository root along with executable scripts that start
+with a shebang. For example, setup could install dependencies and verify
+could check that a local build works.
+
+```toml
+[worktree]
+setup = "./scripts/setup-worktree.sh"
+verify = "./scripts/check-worktree.sh"
+```
+
+Only `setup` is required. Each value must name a regular executable file
+inside the checkout. Shell commands, arguments, symlinks, parent traversal
+and paths into `.git` are unsupported. The file limits are 64 KiB for
+`baton.toml` and 1 MiB per script.
+
+**Review the repository and its dependencies before granting trust.** Scripts
+run with your permissions and can invoke other code, access credentials and
+use the network. Baton checks the declaration and declared scripts only.
+Changes to other files, including imported code, do not invalidate trust.
+
+```sh
+baton setup trust /path/to/example-repo
+baton create example --repos example-repo --selector p1
+baton setup verify example-repo --selector example
+baton setup run example-repo --selector example --member second
+baton setup revoke /path/to/example-repo
+```
+
+Use an exact Git checkout root for trust and revoke. Neither command runs a
+script. Baton keeps one approval per Git common directory in the local
+coordinator registry. Linked worktrees share it. A separate clone needs its
+own approval. If the declaration or either script changes, review the new
+files, trust that checkout and retry. This replaces the previous approval.
+Revoking applies to future checks, even if the declaration has been removed.
+
+After registration, `create` (including follow-ups), `add` and `branch add`
+run setup and then any declared verifier for newly created code worktrees.
+An absent declaration does nothing. An unapproved repository gets a notice
+and is skipped. A changed declaration or script, a failed step or a timeout
+returns a nonzero exit. Other newly added repositories still get their turn.
+**The project is already active.** Fix the problem and use the printed
+`baton setup run` command to retry in place. You can also run it to prepare
+an existing worktree. `baton setup verify` runs just the verifier and requires
+one. Both commands accept `--selector` and `--member` as for `baton path`.
+There is no background retry or record of successful runs.
+
+Write idempotent, noninteractive scripts. Each step has 15 minutes, closed
+input and inherited output. Baton runs a private copy of the approved bytes.
+Use the working directory or `BATON_WORKTREE` for repository files because
+`$0` and `BASH_SOURCE` point to the temporary copy. The environment also
+includes `BATON_PROJECT_UUID`, `BATON_SLOT`, `BATON_REPO_ID` and
+`BATON_BRANCH`. Baton removes provider session identifiers and its runtime
+write override. `BATON_REPO` retains its coordinator meaning. Avoid printing
+secrets, starting daemons or calling project mutations. Baton holds the
+project slot lock during setup and kills remaining processes in the script's
+process group when the step ends.
+
 ## Portable project briefings
 
 Use `baton brief` to recover context or share it with a reviewer. From a project
