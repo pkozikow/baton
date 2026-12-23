@@ -51,6 +51,18 @@ class CIReportsTest(unittest.TestCase):
                                 text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_shards_must_cover_all_discovered_ids_once(self) -> None:
+        self.write_reports()
+        ids = sorted(REPORTS.REQUIRED_CORE_TESTS) + ["extra.one", "extra.two"]
+        for last in (["extra.one", "extra.two"], ["extra.one"], ["extra.one", "extra.one"]):
+            for i, subset in enumerate((ids[:-2], last), 1):
+                report = dict(self.report(subset), discovered_ids=ids)
+                (self.directory / f"core-{i}.json").write_text(json.dumps(report))
+            errors = REPORTS.check_reports(self.directory, 2)
+            self.assertEqual(bool(errors), last != ids[-2:], errors)
+        (self.directory / "core-2.json").unlink()
+        self.assertTrue(REPORTS.check_reports(self.directory, 2))
+
     def test_each_required_case_must_pass_once(self) -> None:
         original = copy.deepcopy(self.core)
         for status in ('skipped', 'failed', 'error', 'expected_failure', 'unexpected_success', 'missing', 'duplicate'):

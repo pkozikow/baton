@@ -128,6 +128,8 @@ def main() -> int:
     parser.add_argument("--start-directory", type=Path, default=Path(__file__).parent / "tests")
     parser.add_argument("--pattern", default="test_*.py", help="discovery filename pattern")
     parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1))
+    parser.add_argument("--shard", nargs=2, type=int, metavar=("INDEX", "COUNT"),
+                        help="run one of COUNT round-robin shards (1-based, requires --jobs > 1)")
     parser.add_argument("--json-report", type=Path)
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
@@ -158,6 +160,17 @@ def main() -> int:
                 callable(getattr(sys.modules[cls.__module__], "load_tests", None)) or
                 test.id() != f"{cls.__module__}.{cls.__qualname__}.{test._testMethodName}"):
                 parser.error(f"parallel execution requires ordinary loadable TestCases: {test.id()}; use --jobs 1")
+    groups = task_groups(tests) if args.jobs > 1 else []
+    if args.shard:
+        index, count = args.shard
+        if args.jobs == 1 or not 1 <= index <= count:
+            parser.error("--shard requires --jobs > 1 and 1 <= INDEX <= COUNT")
+        # Group before slicing so module and class fixtures keep their normal lifetimes.
+        groups = groups[index - 1::count]
+        if index != 1:
+            discovery_results = []
+        if not groups and not discovery_results:
+            parser.error("empty shard")
     report = {
         "jobs": args.jobs,
         "selected_tests": len(selected),
@@ -170,6 +183,10 @@ def main() -> int:
         "tests": [],
         "successful": True,
     }
+
+    if args.shard:
+        report["discovered_ids"] = ids
+        report["selected_tests"] = len(discovery_results) + sum(map(len, groups))
 
     def collect(result: dict[str, Any]) -> None:
         report["tests_run"] += result["tests_run"]
@@ -184,8 +201,7 @@ def main() -> int:
         collect(run_suite(suite, verbosity))
     elif discovery_results:
         collect(run_suite(unittest.TestSuite(discovery_results), verbosity))
-    if args.jobs > 1 and tests:
-        groups = task_groups(tests)
+    if groups:
         try:
             with ProcessPoolExecutor(max_workers=args.jobs, mp_context=multiprocessing.get_context("spawn")) as pool:
                 pending = {pool.submit(run_group, group, start_directory, verbosity): group

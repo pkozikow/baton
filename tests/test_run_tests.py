@@ -80,6 +80,36 @@ class RunTestsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(report["tests_run"], 4)
 
+    def test_shards_cover_discovery_once_and_keep_shared_fixtures_together(self) -> None:
+        self.module("test_shared", """
+            import unittest
+            class Cases(unittest.TestCase):
+                @classmethod
+                def setUpClass(cls): pass
+                def test_a(self): pass
+                def test_b(self): pass
+        """)
+        self.module("test_regular", """
+            import unittest
+            class Cases(unittest.TestCase):
+                def test_c(self): pass
+                def test_d(self): pass
+        """)
+        self.module("test_skip", "import unittest; raise unittest.SkipTest('optional')")
+        seen = []
+        for index in (1, 2):
+            result, report, _ = self.run_suite(2, "--shard", str(index), "2")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            ids = [row["id"] for row in report["tests"]]
+            self.assertEqual(len(ids), report["selected_tests"])
+            self.assertIn(sum(name.startswith("test_shared.") for name in ids), (0, 2))
+            seen.extend(ids)
+        self.assertCountEqual(seen, report["discovered_ids"])
+        self.assertEqual(len(seen), 5)
+        for jobs, index in ((1, "1"), (2, "0"), (2, "3")):
+            result, _, _ = self.run_suite(jobs, "--shard", index, "2")
+            self.assertEqual(result.returncode, 2)
+
     def test_failures_errors_subtests_and_unexpected_successes_fail(self) -> None:
         self.module("test_outcomes", """
             import unittest

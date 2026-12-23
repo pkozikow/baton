@@ -14,7 +14,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
+  suite:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, skills]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -64,21 +68,40 @@ jobs:
           gh stack --version
           python3 -c 'import sys, hatchling; assert sys.version_info[:2] == (3, 13), sys.version'
       - name: Core tests
-        run: uv run --locked python run_tests.py --jobs 4 --json-report experiments/ci/core.json
+        if: matrix.shard != 'skills'
+        run: uv run --locked python run_tests.py --jobs 4 --shard ${{ matrix.shard }} 4 --json-report experiments/ci/core-${{ matrix.shard }}.json
       - name: Skill tests
-        if: ${{ !cancelled() && steps.capabilities.outcome == 'success' }}
+        if: matrix.shard == 'skills'
         run: uv run --locked python run_tests.py --start-directory agent-skills/tests --jobs 4 --json-report experiments/ci/skills.json
       - name: Build distributions
-        if: ${{ !cancelled() && steps.capabilities.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.shard == 'skills' && steps.capabilities.outcome == 'success' }}
         run: uv build --no-build-isolation --python .venv/bin/python
-      - name: Check required executed tests
-        if: ${{ !cancelled() && steps.capabilities.outcome == 'success' }}
-        run: uv run --locked python check_ci_reports.py experiments/ci
       - name: Upload test reports
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: test-reports
+          name: test-reports-${{ matrix.shard }}
           path: experiments/ci/*.json
           if-no-files-found: error
           retention-days: 7
+
+  # Keep the required check stable and fail it even if a shard fails before uploading.
+  test:
+    needs: suite
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require all suites and the build to succeed
+        if: needs.suite.result != 'success'
+        run: exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: test-reports-*
+          merge-multiple: true
+          path: experiments/ci
+      - name: Check required executed tests
+        run: python3 check_ci_reports.py experiments/ci --core-shards 4
