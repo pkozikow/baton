@@ -246,6 +246,12 @@ and record the head, base commit and merge base. Older records with only a
 short base name cannot establish branch identity. Check the reported focus and
 coverage separately before counting a review.
 
+An older review can identify the recorded commits without establishing whether
+Git replacements affected the review input. Baton labels this case in the
+summary and JSON and warns on stderr for patches. A matching ID alone cannot
+certify what the reviewer saw. New review runs disable replacements and grafts
+and record that policy.
+
 | Status | Interpretation |
 | --- | --- |
 | `unchanged` | Same committed snapshot. The base tip may have advanced independently. |

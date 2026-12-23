@@ -142,9 +142,6 @@ def compare(project: dict[str, Any], run_id: str, *, patch: bool = False) -> dic
     tip = _git(path, deadline, "show-ref", "--verify", "--hash", base["base_ref"]).strip()
     if not attention._OID.fullmatch(tip):
         raise ProjectError("Cannot resolve the expected base commit locally.")
-    for key in ("base_sha", "head_sha"):
-        if _git(path, deadline, "cat-file", "-t", run[key]).strip() != "commit":
-            raise ProjectError(f"Expected a commit for {key}.")
     # A reliable base with no ancestry result denotes a stack member awaiting the pinned check.
     if base["needs_rebase"] is None and _query(path, deadline, "merge-base", "--is-ancestor", tip, head)[0]:
         raise ProjectError("Cannot verify that the branch contains its expected predecessor.")
@@ -155,7 +152,11 @@ def compare(project: dict[str, Any], run_id: str, *, patch: bool = False) -> dic
         "base or history changed": ("diverged", "Base or history changed. Reassess the full branch."),
         "unknown": ("unknown", "Cannot verify the recorded snapshot against the current checkout and base."),
     }[snapshot["status"]]
-    result = dict(snapshot, status=status, reason=reason, focus=run["focus"], base_ref=base["base_ref"],
+    original = run.get("object_policy") == "original"
+    if not original:
+        reason += " Comparing recorded IDs only. The runner did not verify the absence of Git replacements."
+    result = dict(snapshot, status=status, reason=reason, original_objects_verified=original,
+                  focus=run["focus"], base_ref=base["base_ref"],
                   reviewed_base_ref=run["resolved_base_ref"] or run["base_ref"], reviewed_merge_base=run["merge_base"],
                   files=None, commits=None, additions=None, deletions=None)
     if status in ("diverged", "unknown"):
@@ -173,8 +174,13 @@ def compare(project: dict[str, Any], run_id: str, *, patch: bool = False) -> dic
     revisions = f'{snapshot["reviewed"]}..{snapshot["head"]}'
     if os.path.lexists(Path(repo["common_dir"]) / "info" / "attributes"):
         raise ProjectError("Local info/attributes may override committed Git attributes.")
-    options = (f"--attr-source={head}", "-c", "core.attributesFile=/dev/null", "diff", *DIFF_OPTIONS,
-               "--no-relative", "--ignore-submodules=none")
+    code, names = _run(path, deadline, "config", "--null", "--name-only", "--get-regexp", r"^diff\..*\.binary$")
+    if code not in (0, 1):
+        raise ProjectError("Cannot check local diff drivers.")
+    # Keep committed driver assignments but use Git's content detection in every checkout.
+    drivers = [arg for name in names.split("\0") if name for arg in ("-c", name + "=auto")]
+    options = (f"--attr-source={head}", "-c", "core.attributesFile=/dev/null", *drivers,
+               "diff", *DIFF_OPTIONS, "--no-relative", "--ignore-submodules=none")
     if patch:
         result["patch"] = _git(path, deadline, *options, revisions, "--")
         return result
@@ -212,6 +218,8 @@ def show(selector: str | None, run_id: str, as_json: bool, patch: bool) -> int:
                     file[key] = None
         print(json.dumps(result, indent=2))
     elif patch:
+        if not result["original_objects_verified"]:
+            print(result["reason"], file=sys.stderr)
         text = result["patch"]
         if sys.stdout.isatty():
             text = "".join(c if c in "\n\t" or c.isprintable() else repr(c)[1:-1] for c in text)

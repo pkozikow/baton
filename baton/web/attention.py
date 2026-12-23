@@ -35,7 +35,7 @@ _FILE_SCAN_LIMIT = 4096
 _RUN_SCAN_LIMIT = 256
 _CHILD_TIMEOUT = 0.5
 LOCAL_GIT = ("env", "GIT_ALLOW_PROTOCOL=", "GIT_ATTR_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1",
-             "GIT_GRAFT_FILE=/dev/null", "GIT_NO_REPLACE_OBJECTS=1", "git")
+             "GIT_GRAFT_FILE=", "GIT_NO_REPLACE_OBJECTS=1", "git")
 _OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 
 
@@ -230,7 +230,7 @@ def _read_run(directory: int, name: str, owner: int) -> dict[str, Any]:
 def review_metadata(record: dict[str, Any]) -> dict[str, Any]:
     details = {key: record.get(key)
                for key in ("id", "repository", "branch", "kind", "focus", "status", "started", "finished",
-                           "base_ref", "resolved_base_ref", "base_sha", "head_sha", "merge_base", "pid_start", "plan")}
+                           "object_policy", "base_ref", "resolved_base_ref", "base_sha", "head_sha", "merge_base", "pid_start", "plan")}
     # Older runners limited the diff to the launch directory.
     details["diff_root"] = record.get("diff_root", record.get("cwd"))
     if any(value is not None and (not isinstance(value, str) or len(value) > 4096) for value in details.values()):
@@ -434,6 +434,9 @@ def review_snapshot(repo: dict[str, Any], entry: dict[str, Any], base: dict[str,
             return current
         if not _OID.fullmatch(recorded_tip) or len(recorded_tip) != len(head):
             return current
+        for oid in (recorded_tip, prior):
+            if git(path, deadline, "cat-file", "-t", oid) != (0, "commit"):
+                return current
         historical = merge_base
         if (prior, recorded_tip) != (head, tip):
             code, historical = git(path, deadline, "merge-base", "--all", recorded_tip, prior)
@@ -468,6 +471,8 @@ def _freshness(repo: dict[str, Any], entry: dict[str, Any], base: dict[str, Any]
             row["status"] = "unknown"
         elif live:
             row["delta_available"] = True
+            if run.get("object_policy") != "original":
+                row["legacy_objects"] = True
     for key in ("head", "reviewed"):
         if row[key]:
             row[key] = row[key][:12]

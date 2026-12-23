@@ -131,6 +131,11 @@ class AttentionTest(unittest.TestCase):
         self.git(self.path, "update-ref", self.repo["base_ref"], snapshot["head_sha"])
         self.assertEqual(self.sample()["reviews"][0]["status"], "base or history changed")
 
+    def test_annotated_base_object_is_not_a_recorded_commit(self) -> None:
+        self.git(self.path, "tag", "-a", "base", "-m", "Base")
+        self.review("tagged", base_sha=self.git(self.path, "rev-parse", "refs/tags/base"))
+        self.assertEqual(self.sample()["reviews"][0]["status"], "unknown")
+
     def test_contradictory_historical_base_is_unknown(self) -> None:
         self.commit(self.path, "Reviewed")
         self.review("badbase", base_sha=self.git(self.path, "rev-parse", "HEAD"))

@@ -215,6 +215,8 @@ def review_snapshot(uuid: str, review: dict[str, Any]) -> str:
     target = " / ".join(str(review[key]) for key in ("repo", "branch") if review.get(key))
     status = review.get("status") or "unknown"
     bits = [e(status)]
+    if review.get("legacy_objects"):
+        bits.append("Recorded IDs only")
     if review.get("run_id"):
         run_id = str(review["run_id"])
         bits.append(link(project_url(uuid, "/reviews#review-" + quote(run_id, safe="")), run_id))

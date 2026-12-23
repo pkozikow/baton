@@ -1262,6 +1262,13 @@ class PeerReviewGoldenTest(ReviewRunnerFixture):
                               (diffs / "inside/change.txt.diff").read_bytes(), (diffs / "outside.txt.diff").read_bytes()))
         self.assertEqual(snapshots, [snapshots[0]] * 3)
 
+    def test_review_records_exact_branch_despite_matching_tag(self) -> None:
+        self.commit()
+        self.git("tag", "feature")
+        record = self.record(self.peer_review("claude"))
+        self.assertEqual(record["branch"], "feature")
+        self.assertEqual(record["object_policy"], "original")
+
     def test_review_diff_stays_on_recorded_commits_when_base_moves(self) -> None:
         base = self.git("rev-parse", "main")
         self.commit()

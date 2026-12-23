@@ -133,6 +133,33 @@ class ReviewDeltaTest(unittest.TestCase):
         self.assertIn("limit", result.stderr)
         self.assertFalse((self.root / "called").exists())
 
+    def test_legacy_comparison_marks_object_policy_unverified(self) -> None:
+        self.commit(self.path, "Reviewed")
+        run = self.review("legacy")
+        legacy = json.loads(self.delta(run, "--json").stdout)
+        self.assertFalse(legacy["original_objects_verified"])
+        self.assertIn("recorded IDs only", legacy["reason"])
+        self.assertIn("recorded IDs only", self.delta(run, "--patch").stderr)
+        new = self.review("new", object_policy="original")
+        self.assertTrue(json.loads(self.delta(new, "--json").stdout)["original_objects_verified"])
+
+    def test_local_binary_override_cannot_hide_text(self) -> None:
+        self.commit(self.path, "Reviewed")
+        run = self.review("driver")
+        (self.path / ".gitattributes").write_text("file diff=example\n")
+        (self.path / "file").write_text("text\n")
+        self.git(self.path, "add", "file", ".gitattributes")
+        self.git(self.path, "commit", "-m", "Driver")
+        self.assertIn("+text", self.delta(run, "--patch").stdout)
+        self.git(self.path, "config", "diff.example.binary", "true")
+        self.assertIn("+text", self.delta(run, "--patch").stdout)
+        self.assertEqual(json.loads(self.delta(run, "--json").stdout)["additions"], 2)
+        (self.path / "file").write_bytes(b"\x00binary")
+        self.git(self.path, "commit", "-am", "Binary")
+        self.git(self.path, "config", "diff.example.binary", "false")
+        files = json.loads(self.delta(run, "--json").stdout)["files"]
+        self.assertIsNone(next(f for f in files if f["path"] == "file")["additions"])
+
     def test_attributes_come_from_the_compared_commit(self) -> None:
         self.commit(self.path, "Reviewed")
         run = self.review("attrs")
