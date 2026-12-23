@@ -198,7 +198,13 @@ uv run --locked python run_tests.py --start-directory agent-skills/tests test_pl
 uv run --locked python run_tests.py --start-directory agent-skills/tests --pattern 'test_review_models.py'
 ```
 
-CI runs both complete test roots and builds the package. Reserve these full-suite
+CI splits core tests across four runners and runs skill tests and the build
+on a fifth. The required `test` check verifies that every core test ran once
+and that dependency-sensitive tests passed. To reproduce one core shard, run
+`uv run --locked python run_tests.py --jobs 4 --shard 1 4` with a shard number
+from 1 to 4. Shared fixtures stay together.
+
+Reserve these full-suite
 commands locally for major/cross-cutting changes, test harness changes, explicit
 requests or diagnosis requiring broad coverage:
 

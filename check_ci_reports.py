@@ -19,9 +19,12 @@ REQUIRED_CORE_TESTS = frozenset({
 })
 
 
-def check_reports(directory: Path) -> list[str]:
+def check_reports(directory: Path, core_shards: int = 1) -> list[str]:
     errors: list[str] = []
-    for name, required in (("core", REQUIRED_CORE_TESTS), ("skills", frozenset())):
+    core = ["core"] if core_shards == 1 else [f"core-{i}" for i in range(1, core_shards + 1)]
+    outcomes: dict[str, list[str]] = {}
+    discovered = None
+    for name in [*core, "skills"]:
         path = directory / f"{name}.json"
         try:
             report: dict[str, Any] = json.loads(path.read_text())
@@ -32,21 +35,30 @@ def check_reports(directory: Path) -> list[str]:
                 errors.append(f"{path}: selected/executed test counts differ")
             if not any(test['status'] == 'passed' for test in tests):
                 errors.append(f"{path}: no passing tests")
-            outcomes: dict[str, list[str]] = {}
-            for test in tests:
-                outcomes.setdefault(test["id"], []).append(test["status"])
-            for test_id in sorted(required):
-                if outcomes.get(test_id) != ["passed"]:
-                    errors.append(f"{path}: required test {test_id} must pass exactly once; got {outcomes.get(test_id, [])}")
+            if name in core:
+                if core_shards > 1:
+                    ids = sorted(report["discovered_ids"])
+                    if discovered is not None and discovered != ids:
+                        errors.append(f"{path}: core shards discovered different tests")
+                    discovered = ids
+                for test in tests:
+                    outcomes.setdefault(test["id"], []).append(test["status"])
         except (OSError, ValueError, KeyError, TypeError) as exc:
             errors.append(f"{path}: invalid or missing report: {exc}")
+    if discovered is not None and (sorted(outcomes) != discovered or any(len(v) != 1 for v in outcomes.values())):
+        errors.append("core shards must execute every discovered test exactly once")
+    for test_id in sorted(REQUIRED_CORE_TESTS):
+        if outcomes.get(test_id) != ["passed"]:
+            errors.append(f"required test {test_id} must pass exactly once; got {outcomes.get(test_id, [])}")
     return errors
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    errors = check_reports(parser.parse_args().directory)
+    parser.add_argument("--core-shards", type=int, default=1)
+    args = parser.parse_args()
+    errors = check_reports(args.directory, args.core_shards)
     for error in errors:
         print(error, file=sys.stderr)
     return int(bool(errors))
