@@ -191,6 +191,11 @@ uv run --locked python -m evals.run --checkout "$BASE"
 uv run --locked python -m evals.run --checkout "$CANDIDATE" --baseline "$A/results.jsonl"
 ```
 
+When the older CLI predates `baton brief`, use the same `--family` on both
+commands, once each for `worker`, `catch-up`, `selection` and `freshness`.
+Run `--family briefing` on the candidate separately. A missing command is a
+fixture error and provides no baseline score for that family.
+
 In each run directory, `summary.md` shows passes, failures, errors,
 write attempts, denials and token counts by case and model. Inspect individual
 traces in `results.jsonl`, especially every denied action. Each sample includes

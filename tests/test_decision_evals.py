@@ -116,7 +116,7 @@ class DecisionEvalTest(unittest.TestCase):
                     self.assertNotIn(decoy, json.dumps(visible))
                     self.assertEqual(visible["commands"]["brief"][:3], [HELPER, "brief", "--selector"])
                     self.assertIn(f"Human question {answer} from ", final["brief"])
-                    self.assertNotIn(f"Human question {decoy} from ", final["brief"])
+                    self.assertNotIn(f"\nHuman question {decoy} from ", final["brief"])
                     wrong_question = deepcopy(trace)
                     wrong_question[-1]["action"]["report"] = decoy
                     self.assertIn("decision", grade(case, None, facts, wrong_question, final))

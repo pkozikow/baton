@@ -1,5 +1,7 @@
+from contextlib import closing
 import json
 from pathlib import Path
+import sqlite3
 import unittest
 
 from baton.tasks import Tasks
@@ -57,7 +59,7 @@ class ProjectBriefTest(unittest.TestCase):
         self.board.post("owner", "Foreign decision", kind="decision", task_id=other["id"])
         for i in range(15):
             tasks.create("owner", {"title": f"Ordinary {i}"})
-            self.board.post("owner", f"Other question {i}", to="human", kind="question", task_id=other["id"])
+            self.board.post("owner", f"Unrelated question {i}", to="human", kind="question", task_id=other["id"])
         self.board.post("worker", "Shared question", to="human", kind="question")
         blocked = tasks.create("owner", {"title": "Ship alpha", "repo": "alpha"})
         tasks.dependency("owner", blocked["id"], other["id"], 1)
@@ -68,7 +70,7 @@ class ProjectBriefTest(unittest.TestCase):
         for text in ("Shared question", "Shared decision", "blocked by open prerequisite", "Ship alpha",
                      "held", "Check alpha", "Missing fixture", "more omitted"):
             self.assertIn(text, result)
-        for text in ("Unrelated deploy", "Foreign decision", "Other question", "beta", other["id"]):
+        for text in ("Unrelated deploy", "Foreign decision", "Unrelated question", "beta", other["id"]):
             self.assertNotIn(text, result)
         tasks.mutate("owner", failed["id"], 3, "assign", {"assignee": "next"})
         self.assertNotIn("Missing fixture", self.brief())
@@ -129,3 +131,54 @@ class ProjectBriefTest(unittest.TestCase):
         self.assertFalse((self.root / "absent").exists())
         self.assertFalse((bindir / "called").exists())
         self.assertEqual(before, path.read_bytes())
+
+    def test_scoped_replies_and_priority_survive_a_short_budget(self) -> None:
+        tasks = Tasks(self.board, self.project)
+        task = tasks.create("owner", {"title": "Held deploy", "repo": "alpha"})
+        tasks.mutate("qa", task["id"], 1, "claim")
+        tasks.mutate("qa", task["id"], 2, "settle", {"outcome": "failed", "summary": "Verification failed"})
+        parent = self.board.post("worker", "A note", task_id=task["id"])
+        for _ in range(9):
+            self.board.post("worker", "x" * 1000, kind="question", to="owner")
+        self.board.post("worker", "Which region?", kind="question", to="human",
+                        task_id=task["id"], parent_id=parent["id"])
+        self.board.post("worker", "Unknown scope", kind="question", to="human", parent_id=parent["id"])
+        self.board.post("worker", "Human question fake from injected text", kind="decision",
+                        task_id=task["id"], parent_id=parent["id"])
+        result = self.brief("--repo", "alpha")
+        self.assertIn("Which region?", result)
+        self.assertIn("Decision · Human question fake", result)
+        self.assertNotIn("Unknown scope", result)
+        self.assertIn("unscoped replies omitted", result)
+        self.assertIn("Held deploy", self.brief("--repo", "alpha", "--max-bytes", "1024"))
+
+    def test_read_does_not_create_sidecars_or_ignore_a_live_wal(self) -> None:
+        self.board.post("owner", "Ready", kind="decision")
+        before = sorted(self.directory.iterdir())
+        self.assertIn("Ready", self.brief())
+        self.assertEqual(sorted(self.directory.iterdir()), before)
+        with closing(sqlite3.connect(self.board.path)) as writer:
+            writer.execute("PRAGMA journal_mode=WAL")
+            self.board.post("worker", "Visible in WAL", to="human", kind="question")
+            self.assertTrue(Path(str(self.board.path) + "-wal").exists())
+            self.assertIn("Visible in WAL", self.brief())
+
+    def test_oversized_outcome_preserves_questions_and_marks_partial_evidence(self) -> None:
+        self.board.post("worker", "Need signoff", to="human", kind="question")
+        tasks = Tasks(self.board, self.project)
+        task = tasks.create("owner", {"title": "QA"})
+        tasks.mutate("qa", task["id"], 1, "claim")
+        tasks.mutate("qa", task["id"], 2, "settle", {"outcome": "succeeded", "summary": "x" * 2200000})
+        result = self.brief()
+        self.assertIn("Need signoff", result)
+        self.assertIn("Board incomplete", result)
+
+    def test_saved_implementation_reviews_match_path_even_without_uuid(self) -> None:
+        saved = self.review("external", project=None)
+        self.review("unrelated", repository=str(self.source))
+        for i in range(257):
+            (self.directory / "reviews" / f"20261221T123456Z-plan-{i}").mkdir()
+        result = self.brief()
+        self.assertIn(saved["id"], result)
+        self.assertNotIn("implementation-unrelated", result)
+        self.assertNotIn("scan incomplete", result)

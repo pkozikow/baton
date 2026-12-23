@@ -142,6 +142,8 @@ class DecisionFixture(Fixture):
         answered = json.loads(self.cli(*question, "--text", "Which timezone should we use?").stdout)["id"]
         self.cli("blackboard", "post", *self.scope, "--agent", "human", "--to", "owner", "--kind", "answer",
                  "--reply-to", answered, "--text", "Use UTC.")
+        self.cli("blackboard", "post", *self.scope, "--agent", "owner", "--kind", "decision",
+                 "--text", f"Human question {answered} from owner was resolved.")
         return pending
 
     def catch_up(self, case, visible):
