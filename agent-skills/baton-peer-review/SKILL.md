@@ -43,80 +43,21 @@ Catch-up never launches reviews.
 
 ## Implementation evidence
 
-For every implementation pass, supply a short, source-labelled `Evidence` brief
-with the original intent, non-goals, design decisions, candidate SHA, merge
-base, check outcomes and limitations. Refresh candidate-specific evidence
-before each dispatch, including focused, general and confirmation passes.
-Label missing or stale information and proceed with available evidence.
-Use authorized excerpts and redact sensitive check outcomes and finding
-evidence before dispatch or recording. Keep the brief and excerpts within
-the review input budget and the local CLI argument limit for `--evidence`.
-Prioritize candidate checks and relevant findings and report material
-omissions as evidence gaps. Quote reported issue text in `Evidence` and
-refer to it by ID in `Extra review focus`. The standalone dispatcher owns
-the brief and records its pass's comparisons and finding table. In a loop
-the parent owns these and reconciles each batch once. Plan reviews keep the
-existing requirements and contracts in `Evidence`.
-
-### Diff comparisons
-
-Before dispatch, resolve and record the base tip, merge base and candidate SHA
-using the [runner's base rules](../baton-review-executor/SKILL.md#run-the-review).
-From the checkout root, compare the pinned merge base to the candidate to
-record changed files, text additions and deletions, new paths and binary
-paths. Use these Git diff options from the runner.
-
-```sh
-git diff --no-color --no-ext-diff --no-textconv --submodule=short -M --numstat "$from_sha" "$to_sha" --
-git diff --no-color --no-ext-diff --no-textconv --submodule=short -M --name-status --diff-filter=AR "$from_sha" "$to_sha" --
-```
-
-Count one file per numstat record and list entries with `-` counts separately
-as binary. Include added paths and rename destinations as new paths. Keep
-Git's quoting for paths. Before applying fixes or crediting a pass, reconcile
-the pre-launch figures with `base_sha`, `merge_base` and `head_sha` from the
-run record. A fetch may move the base, and reports for different snapshots
-need separate comparisons. Reuse totals and check outcomes for unchanged
-snapshots and check inputs. If the run's head or merge base differs from the
-brief, report the stale evidence, refresh it for any next pass and
-withhold clean credit. For authorized executor edits, pass the pre-launch
-SHAs in `Authorized fixes`. Require the worker to compare the run's head
-and merge base with both the brief and the live checkout. Revalidate affected
-findings against the current candidate before making edits.
-
-Repeat after fixes and compare the previous and current candidate SHAs with
-the same commands so fix churn is visible alongside net branch growth.
-Use the first total after a rebase or changed merge base as the new baseline.
-Keep prior figures and label the break in comparability. Flag gaps from
-failed comparisons or changes in Git attributes that affect text and binary
-classification.
-Before proceeding or handing off, explain and reconsider the change if the
-branch's merge-base-to-candidate text additions plus deletions reach twice
-the nonzero initial total for that baseline, fixes add a component, or scope
-crosses the original intent. Simplify or justify the change and ask before
-expanding scope. Use these comparisons as review prompts.
-
-### Finding table
-
-Label the table by branch and invocation. After triage, assign IDs F1, F2
-and so on, one row per underlying issue. Keep each source pass and priority,
-the accepted, rejected or deferred disposition and a short reason. Use the
-most severe accepted priority for review credit unless an evidence-backed
-reassessment changes it. Reuse the ID for the same issue. Give a distinct
-regression its own ID and link the originating finding or fix. Record
-accepted issues as open, resolved or reopened with the candidate SHA and
-check or code evidence. Resolve an issue only with positive evidence on
-that candidate. Otherwise keep it open pending verification.
-
-| ID and related fix | Issue | Source pass and priority | Effective priority | Disposition and reason | Candidate, state and evidence |
-| --- | --- | --- | --- | --- | --- |
+In `Evidence`, summarize intent, important constraints or decisions, and
+relevant check outcomes or gaps. Aim for at most **2,000 UTF-8 bytes total**,
+including any carryover from the loop. Scale it down for an input budget
+below the 180,000-byte default. Evidence consumes space for diffs, so trim background and
+quote only authorized, redacted excerpts. Use the run record for the reviewed
+snapshot. Plan review evidence follows its existing path.
 
 ## Dispatch
 
 1. Follow [Review-only specialists](../baton-workflow/references/coordination.md#review-only-specialists)
    for report-only work. Reserve `apply-accepted-findings` for authorized
    implementation fixes. Supply the exact scope and, in projects, full worker
-   handoff, claim and settlement instructions.
+   handoff, claim and settlement instructions. Before authorized edits, the
+   worker checks the run's head and merge base against the live checkout and
+   revalidates affected findings if the snapshot moved.
 2. Supply the fields below and the resolved absolute
    [executor](../baton-review-executor/SKILL.md) path. Require a complete read.
    Select authorized excerpts once. In `Evidence`, label user requirements,
@@ -132,11 +73,8 @@ that candidate. Otherwise keep it open pending verification.
    Branch workers may save their own runs.
 5. Relay the worker's report and any save outcome. Preserve executor triage
    and inspect raw artifacts only if the report is obviously incomplete.
-   For a standalone implementation review, retain the brief, comparisons
-   and finding table with the run ID in the report and authorized board
-   note. If the executor made authorized edits, distinguish the reviewed
-   commit from the changed candidate. Verify fixes against the committed
-   candidate and leave uncommitted changes pending a candidate SHA.
+   For authorized edits, report the reviewed snapshot and the fixes and
+   validation that followed.
 
 ## Worker inputs
 

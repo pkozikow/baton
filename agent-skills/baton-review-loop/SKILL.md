@@ -70,31 +70,47 @@ pass. Neither decision changes the general-round limit.
 
 ## Track implementation evidence
 
-The loop parent owns the [finding table and diff comparisons](../baton-peer-review/SKILL.md#implementation-evidence)
-for this branch and invocation. Capture the initial comparison before any
-dispatch. Before every dispatch refresh the implementation brief and include
-the current finding table in `Evidence`, carrying every prior disposition
-with a one-line reason from the first subsequent pass. Shorten supporting
-excerpts to fit the existing review input budget and the local CLI argument
-limit for `--evidence`. If the compact table still cannot fit, prioritize
-open and reopened findings, record omitted history as an evidence gap and
-retain the complete table in the audit record. Report
-evidence gaps and unembedded diffs under the existing coverage rules. In
-`Extra review focus`, ask reviewers to verify relevant accepted issues and
-to revisit rejected or deferred issues only with new evidence.
+Refresh the [short implementation brief](../baton-peer-review/SKILL.md#implementation-evidence)
+for each dispatch. Within its 2,000-byte total, carry only relevant open or
+reopened findings, regression links and short reasons for relevant prior
+rejections or deferrals. Refer to finding IDs in `Extra review focus`, and
+revisit rejected or deferred findings only with new evidence. Keep the full
+finding table in the outcome record. Report material evidence or diff coverage
+gaps using the existing coverage rules.
 
-After a focused batch, general round or confirmation, reconcile triage and
-factual disagreements together. Update the table once per batch or round.
-Recheck accepted issues after fixes and at the next pass against the candidate SHA, using a
-test or concrete code evidence. Reopen an item on evidence that the issue
-recurred. Reviewer silence, including a report with no findings, does not
-resolve a carried issue.
+After each focused batch, general round or confirmation, the loop parent
+consolidates findings by underlying issue and assigns stable IDs F1, F2 and
+so on for that branch and invocation. Track source passes, priorities,
+disposition and reason. Use the most severe accepted priority unless evidence
+supports a reassessment. Link regressions to the earlier finding or fix. Mark accepted findings open,
+resolved or reopened with the candidate commit and test or code evidence.
+Recheck them after fixes and during the next pass. Keep unverifiable findings
+open pending evidence.
 
-After each batch or round and its fixes, record the candidate and compare
-its branch totals and its change from the previous head. Apply the growth
-check before another dispatch or handoff. Keep the table and comparison
-history, plus the sanitized initial brief and candidate-specific updates by
-run ID, in existing board notes when authorized and in the final report.
+### Compare reviewed snapshots
+
+Use `base_sha`, `merge_base` and `head_sha` from the completed run record.
+Take the first fresh run as the baseline. Keep counts from different reviewed
+snapshots separate and reuse counts for identical comparisons. After fixes,
+measure the current candidate against its merge base and measure the change
+from the previous candidate to show fix churn. Use the runner's diff options
+from the checkout root.
+
+```sh
+git diff --no-color --no-ext-diff --no-textconv --submodule=short -M --numstat "$from_sha" "$to_sha" --
+git diff --no-color --no-ext-diff --no-textconv --submodule=short -M --name-status --diff-filter=AR "$from_sha" "$to_sha" --
+```
+
+Record changed files, text additions and deletions, binary paths from `-` line
+counts, and added paths or rename destinations. Keep Git's path quoting. Start
+a new baseline after a rebase or change of merge base and flag gaps if Git
+attributes change line classification or a comparison fails.
+
+Reconsider scope if the current branch diff has at least **100 added plus
+deleted text lines** and at least doubles its nonzero baseline. Also reconsider
+when fixes add a component or cross the original intent, regardless of line
+count. Explain the decision and ask before expanding scope. Retain the finding
+table and comparisons in the final report and in project notes when authorized.
 
 ## Run the Configured Phases
 
@@ -111,10 +127,9 @@ and the merge base recomputed from HEAD and the expected reliable base with
 the run's `head_sha` and `merge_base`. Advance of the base tip alone preserves
 freshness when the merge base stays the same. Keep the checkout free of
 interfering changes. If the snapshot differs, recheck findings against the
-current candidate and withhold clean credit for the pass. Also compare the
-run's head and merge base with the brief. Revalidate findings that relied
-on stale brief evidence against the current candidate before edits. Make
-these determinations before applying the pass's own fixes.
+current candidate and withhold clean credit for the pass. Verify any finding
+that relied on an outdated check before applying it. Make these determinations
+before applying the pass's own fixes.
 
 1. Resolve the assigned worktree. Use `Base ref: default` unless instructed
    otherwise. An explicit base bypasses the runner's stack checks. In a
@@ -219,8 +234,8 @@ merge-base changes after the loop.
 Only behavior changes warrant consideration for confirmation, including QA
 fixes and behavior-changing P3 fixes after an otherwise clean round. If needed,
 commit the delta and use at most one general confirmation pass total within
-the remaining configured budget. Follow the general-pass rules, including
-the refreshed brief, prior findings and candidate comparisons. Apply accepted
-fixes, and validate and commit changes as usual. Then stop even if budget
-remains, without restarting focused review or recursing. If no pass remains,
-record the material delta and any review gap.
+the remaining configured budget. Follow the general-pass rules for evidence,
+triage and snapshot tracking. Apply accepted fixes, and validate and commit
+changes as usual. Then stop even if budget remains, without restarting focused
+review or recursing. If no pass remains, record the material delta and any
+review gap.
