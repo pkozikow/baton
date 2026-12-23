@@ -144,6 +144,10 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("member")
         command.add_argument("--selector", help=selector_help)
         command.add_argument("--dry-run", action="store_true")
+    brief = commands.add_parser("brief", help="Print portable read-only project context")
+    brief.add_argument("--selector", help=selector_help)
+    brief.add_argument("--repo", help="Limit work and evidence to one repository plus shared context")
+    brief.add_argument("--max-bytes", type=int, default=32000, help="UTF-8 output limit (default 32000, minimum 512)")
     cleanup = commands.add_parser("cleanup")
     cleanup.add_argument("--dry-run", action="store_true")
     cleanup.add_argument("--force", action="store_true",
@@ -160,11 +164,6 @@ def build_parser() -> argparse.ArgumentParser:
     inputs.add_argument("--from", dest="from_uuid", metavar="FULL_UUID")
     commands.add_parser("doctor", help="Check installation freshness, paths, and configured review models")
     commands.add_parser("gdoc", help="Link Markdown artifacts to Google Docs; pull Docs into Git and push diagrams")
-    brief = commands.add_parser("brief", help="Print portable read-only project context")
-    brief.add_argument("--selector", help=selector_help)
-    brief.add_argument("--repo", help="Limit work and evidence to one repository plus shared context")
-    brief.add_argument("--max-bytes", type=int, default=32000, help="UTF-8 output limit (default 32000, minimum 512)")
-
     handoff = commands.add_parser("handoff", help="Render registered or plan-only worker metadata and handoff rules")
     handoff.add_argument("--agent", required=True)
     handoff.add_argument("--repo", required=True)
