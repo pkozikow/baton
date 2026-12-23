@@ -248,12 +248,18 @@ def default_output_directory(state_home):
 def create_run_directory(output, roots):
     parent = (output or default_output_directory(os.environ.get("XDG_STATE_HOME", ""))).expanduser().resolve()
     # A visible results file would invalidate the recorded revision after the first sample.
+    # Path.resolve() preserves aliases on case-insensitive filesystems.
+    ancestors = [p for p in (parent, *parent.parents) if p.exists()]
     for root in roots:
-        if parent.is_relative_to(root) and (root / ".git").exists():
-            try:
-                git(root, "check-ignore", "-q", "--", str(parent) + "/")
-            except subprocess.CalledProcessError:
-                raise ValueError(f"choose an ignored directory or a path outside {root}") from None
+        if not (root / ".git").exists():
+            continue
+        alias = next((p for p in ancestors if p.samefile(root)), None)
+        if alias is None:
+            continue
+        try:
+            git(root, "check-ignore", "-q", "--", str(parent.relative_to(alias)) + "/")
+        except subprocess.CalledProcessError:
+            raise ValueError(f"choose an ignored directory or a path outside {root}") from None
     if output is None:
         parent.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     parent.mkdir(mode=0o700, parents=True, exist_ok=True)

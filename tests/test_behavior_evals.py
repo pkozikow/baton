@@ -46,6 +46,17 @@ class EvalOutputTest(unittest.TestCase):
             self.assertEqual(first.parent, parent)
             self.assertNotEqual(first, second)
 
+    def test_mixed_case_worktree_alias_cannot_bypass_ignore_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "Repo"
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            alias = root.with_name("REPO")
+            if not alias.exists() or not alias.samefile(root):
+                self.skipTest("requires a case-insensitive filesystem")
+            with self.assertRaisesRegex(ValueError, "ignored directory"):
+                create_run_directory(alias / "results", {root})
+            self.assertFalse((root / "results").exists())
+
     def test_cli_writes_private_reports_and_checks_output_before_sampling(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp).resolve()
