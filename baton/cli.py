@@ -188,6 +188,7 @@ def build_parser() -> argparse.ArgumentParser:
     pause.add_argument("--selector", help=selector_help)
     pause.add_argument("--confirm-stopped", action="store_true",
                        help="Confirm the owner and workers have exited when Baton cannot verify it")
+    commands.add_parser("pr", help="Inspect or wait for pull requests in one project")
     rename = commands.add_parser("rename")
     rename.add_argument("name")
     resume = commands.add_parser("resume", help="Assign a paused project to a free slot")
@@ -297,6 +298,9 @@ def main() -> int:
     if sys.argv[1:2] == ["gdoc"]:
         from .gdoc import main as gdoc_main
         return gdoc_main(sys.argv[2:])
+    if sys.argv[1:2] == ["pr"]:
+        from .pr_command import main as pr_main
+        return pr_main(sys.argv[2:])
     if sys.argv[1:2] == ["watch"]:
         from .watch import main as watch_main
         return watch_main(sys.argv[2:])
