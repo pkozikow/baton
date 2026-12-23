@@ -106,24 +106,72 @@ is marked ready for review. If execution validation is pending, label it clearly
 Merge readiness requires applicable independent validation evidence, with
 material failures and required coverage gaps resolved.
 
-Follow repository conventions and include the issue link when available.
-Make each PR description stand on its own, including each PR in a stack.
-Explain what changes relative to its base and why. Replace plan shorthand
-such as “passed Gate 2” with the behavior checked and the result. Readers
-must be able to understand the PR without the plan or any Baton project artifact.
+Follow explicit repository conventions. When available, sample a few recent
+merged PR titles from the same repository for style. Prefer a title that names
+an observable outcome supported by the change, even when title history is
+unavailable. Include the issue link when available. Give each PR, including
+each stack member, its own problem, solution and verification relative to its
+base. Replace plan shorthand such as “passed Gate 2” with the behavior
+checked and the result. Leave out internal review terminology and process
+details that do not help readers assess the change.
+
+Before creating or editing a PR or [replying to PR feedback](#replying-to-pr-feedback),
+check the outgoing title, body, quotes and attachments. Remove credentials
+and secrets. Redact private links, internal material and personal or customer
+data the intended readers are not authorized to access. Before uploading or
+linking an attachment, inspect its contents and verify its sharing settings.
+Omit an attachment if you cannot check either. Recheck the outgoing material
+after redacting or omitting anything. If a specific exposure risk persists,
+stop that write and describe the risk without repeating the sensitive material.
+Keep that material out of the handoff.
 
 Only the project parent dispatches PR creation. For each independent branch,
 it assigns a PR subagent the committed candidate and entry's `pr_base`.
 Outside Baton projects, the main agent dispatches the PR subagent using the
-agreed base. Branch implementers end at candidate handoff.
-For native stacks, the parent publishes the group: run `gh stack submit --auto`
-(it pushes every branch and opens draft PRs on the right bases) from a member
-checkout of the group, after rebasing any child with `needs_rebase` and running
-the repo's pre-push checks in every member checkout, diffing against that
-member's `base_ref`, including repository-required note/archive guards. A PR
-subagent may then only set titles/descriptions with `gh pr edit`. Give it the
-entry's `pr_base` and prohibit repo ship/PR workflows, rebases, merges, pushes
-and `gh pr create`. Never run a repo's own PR/ship workflow on a stack child.
+agreed base. Give every PR subagent this reference and require it to follow
+this publication section and check the exact outgoing content before
+creating or editing the PR. When publishing an independent PR includes a
+branch push, apply the same privacy check to the branch name and the full
+messages of the commits being pushed. Branch implementers end at candidate
+handoff.
+
+For native stacks, the parent publishes the group from a member checkout.
+After rebasing any child with `needs_rebase`, identify the members that
+`gh stack submit --auto` will push or whose PRs it can create or update.
+In each affected member's own checkout, verify its base and head and inspect
+the branch name and full commit messages in `base_ref..HEAD`. Apply the same
+privacy check to any PR template available in the submission checkout. Use
+the [stack history rules](#stack-readiness-and-operations) if sanitizing
+commit text requires a rewrite. Recheck any changed inputs before submission.
+
+For each affected member, run the repository's pre-push checks in its own
+checkout against its final base and head, including repository-required
+note/archive guards. Repeat affected checks if the base or head changes.
+Once the input and pre-push checks pass, `gh stack submit --auto` pushes the
+branches and opens draft PRs on the right bases. Read back each actual draft's
+title and body against the writing and privacy guidance above. For any draft
+that needs changes, check the revised text before editing. Verify the final
+text before reporting publication complete.
+
+A PR subagent may only set stack PR titles and descriptions with `gh pr edit`.
+Give it the entry's `pr_base` and prohibit repo ship/PR workflows, rebases,
+merges, pushes and `gh pr create`. Never run a repo's own PR/ship workflow
+on a stack child.
+
+## Replying to PR feedback
+
+Verify the feedback against the code and available test evidence. Lead the reply
+with the conclusion, followed by the concrete code, commit or test result that
+supports it. Include attribution only when supplied by the user or repository
+instructions. Check the final reply, including quotes and attachments, against
+the same privacy rules as a PR description.
+
+With explicit authorization to reply, post once to the intended review thread.
+Read back the reply using its returned ID when available and verify the exact
+content and intended thread ID. If delivery is uncertain, inspect that thread
+for a new reply attributable to this attempt. If verification fails, stop and
+report the gap without retrying. Resolve the thread only after matching
+read-back and separate explicit authorization to resolve it.
 
 ## Whole-project cleanup
 

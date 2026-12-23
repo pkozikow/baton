@@ -70,6 +70,9 @@ missing required sections. Workers also refresh their task handoff.
   triggers this read and the owner's required retirement follow-up without a
   separate cleanup request, subject to the catch-up deferral above. Honor safety
   blockers. This duty does not authorize publication or whole-project cleanup.
+- **Before replying to PR feedback or resolving a review thread:** read
+  [Replying to PR feedback](references/branches-lifecycle.md#replying-to-pr-feedback).
+  Each action requires explicit authorization.
 
 ## Task routing
 
