@@ -258,7 +258,7 @@ def project_identity() -> dict[str, Any] | None:
 
 def _git(*args: str, check: bool = True) -> str:
     result = subprocess.run(["git", *args], capture_output=True, text=True,
-                            env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"})
+                            env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull})
     if check and result.returncode:
         raise ReviewError(result.stderr.strip() or f"git {' '.join(args)} failed")
     return result.stdout.strip() if result.returncode == 0 else ""
@@ -551,14 +551,15 @@ def implementation_input(target: str | None, extra: str, focus: tuple[str, str] 
                 record.setdefault("warnings", []).append(warning)
                 print(f"Warning: {warning}", file=sys.stderr, flush=True)
         record["head_sha"] = _git("rev-parse", "HEAD")
+        resolved = _git("rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", base_ref, check=False)
         try:
-            record["base_sha"] = _git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{base_ref}^{{commit}}")
-        except ReviewError:
-            raise ReviewError(f"base ref {base_ref!r} does not name a commit in this repository.") from None
-        if not base_ref.startswith("refs/"):
-            resolved = _git("rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", base_ref, check=False)
             if resolved.startswith(("refs/heads/", "refs/remotes/")):
                 record["resolved_base_ref"] = resolved
+                record["base_sha"] = _git("show-ref", "--verify", "--hash", resolved)
+            else:
+                record["base_sha"] = _git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{base_ref}^{{commit}}")
+        except ReviewError:
+            raise ReviewError(f"base ref {base_ref!r} does not name a commit in this repository.") from None
         record["merge_base"] = _git("merge-base", record["base_sha"], record["head_sha"])
         diffs = file_diffs(top, f"{record['merge_base']}..{record['head_sha']}")
         full = run_dir / f"{branch_slug}.diff"

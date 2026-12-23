@@ -242,7 +242,8 @@ shallow history prevent a reliable comparison.
 
 Baton prefers a saved record and can also use a recent temporary run attributed to
 the project. The run must cover the entire repository, have a successful reviewer
-and record the head, base commit and merge base. Check the reported focus and
+and record the head, base commit and merge base. Older records with only a
+short base name cannot establish branch identity. Check the reported focus and
 coverage separately before counting a review.
 
 | Status | Interpretation |

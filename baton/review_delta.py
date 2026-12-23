@@ -86,6 +86,8 @@ def _query(path: Path, deadline: float, *args: str) -> tuple[int, str]:
 def _git(path: Path, deadline: float, *args: str) -> str:
     code, output = _run(path, deadline, *args)
     if code:
+        if args[0].startswith("--attr-source="):
+            raise ProjectError("Cannot diff committed files. Check local objects and Git support for --attr-source.")
         raise ProjectError("Git could not compare the recorded commits locally.")
     return output
 
@@ -135,10 +137,8 @@ def compare(project: dict[str, Any], run_id: str, *, patch: bool = False) -> dic
         raise ProjectError("Expected base is unreliable or the branch needs a rebase.")
     if not base["base_ref"].startswith(("refs/heads/", "refs/remotes/")):
         raise ProjectError("Expected a registered branch ref.")
-    if _git(path, deadline, "rev-parse", "--is-shallow-repository").strip() != "false":
-        raise ProjectError("Cannot verify history in a shallow repository.")
-    if _git(path, deadline, "for-each-ref", "--count=1", "--format=%(objectname)", "refs/replace/"):
-        raise ProjectError("Cannot verify historical review evidence with Git replacement objects.")
+    if not attention.history_available(path, deadline, _query):
+        raise ProjectError("Cannot verify shallow history or Git replacement objects.")
     tip = _git(path, deadline, "show-ref", "--verify", "--hash", base["base_ref"]).strip()
     if not attention._OID.fullmatch(tip):
         raise ProjectError("Cannot resolve the expected base commit locally.")
@@ -156,11 +156,18 @@ def compare(project: dict[str, Any], run_id: str, *, patch: bool = False) -> dic
         "unknown": ("unknown", "Cannot verify the recorded snapshot against the current checkout and base."),
     }[snapshot["status"]]
     result = dict(snapshot, status=status, reason=reason, focus=run["focus"], base_ref=base["base_ref"],
-                  reviewed_base_ref=run["base_ref"], reviewed_merge_base=run["merge_base"],
+                  reviewed_base_ref=run["resolved_base_ref"] or run["base_ref"], reviewed_merge_base=run["merge_base"],
                   files=None, commits=None, additions=None, deletions=None)
     if status in ("diverged", "unknown"):
         if patch:
             raise ProjectError(reason)
+        return result
+
+    if status == "unchanged":
+        if patch:
+            result["patch"] = ""
+        else:
+            result.update(files=[], commits=0, additions=0, deletions=0)
         return result
 
     revisions = f'{snapshot["reviewed"]}..{snapshot["head"]}'
@@ -171,12 +178,9 @@ def compare(project: dict[str, Any], run_id: str, *, patch: bool = False) -> dic
     if patch:
         result["patch"] = _git(path, deadline, *options, revisions, "--")
         return result
-    files = []
-    commits = 0
-    if status == "advanced":
-        commits = int(_git(path, deadline, "rev-list", "--count", revisions, "--"))
-        stats = _git(path, deadline, *options, "--numstat", "-z", revisions, "--")
-        files = _files(stats)
+    commits = int(_git(path, deadline, "rev-list", "--count", revisions, "--"))
+    stats = _git(path, deadline, *options, "--numstat", "-z", revisions, "--")
+    files = _files(stats)
     result.update(files=files, commits=commits, additions=sum(f["additions"] or 0 for f in files),
                   deletions=sum(f["deletions"] or 0 for f in files))
     return result

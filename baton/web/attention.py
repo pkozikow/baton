@@ -34,7 +34,8 @@ _BOARD_ROW_LIMIT = 200
 _FILE_SCAN_LIMIT = 4096
 _RUN_SCAN_LIMIT = 256
 _CHILD_TIMEOUT = 0.5
-LOCAL_GIT = ("env", "GIT_ALLOW_PROTOCOL=", "GIT_ATTR_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1", "git")
+LOCAL_GIT = ("env", "GIT_ALLOW_PROTOCOL=", "GIT_ATTR_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1",
+             "GIT_GRAFT_FILE=/dev/null", "GIT_NO_REPLACE_OBJECTS=1", "git")
 _OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 
 
@@ -379,6 +380,23 @@ def _project_uuid(run: dict[str, Any]) -> str | None:
     return uuid if isinstance(uuid, str) else None
 
 
+def history_available(path: Path, deadline: float, git: Callable = _git) -> bool:
+    if not path.is_absolute() or unsafe_artifact_path(path):
+        return False
+    code, output = git(path, deadline, "rev-parse", "--is-shallow-repository", "--glob=refs/replace/*")
+    return not code and output == "false"
+
+
+def recorded_branch(run: dict[str, Any]) -> str | None:
+    resolved = run.get("resolved_base_ref")
+    base = resolved or run.get("base_ref")
+    if not isinstance(base, str) or not base.startswith(("refs/heads/", "refs/remotes/")):
+        return None
+    if not resolved and base.startswith("refs/remotes/") and base.endswith("/HEAD"):
+        return None
+    return base
+
+
 def review_snapshot(repo: dict[str, Any], entry: dict[str, Any], base: dict[str, Any],
                     run: dict[str, Any] | None, head: str | None, deadline: float, partial: bool,
                     *, tip: str | None = None, git: Callable = _git) -> dict[str, Any]:
@@ -411,6 +429,9 @@ def review_snapshot(repo: dict[str, Any], entry: dict[str, Any], base: dict[str,
         return current
     recorded_tip = run.get("base_sha")
     if recorded_tip is not None:
+        # Resolving an old short name today cannot prove what it named during the review.
+        if not recorded_branch(run):
+            return current
         if not _OID.fullmatch(recorded_tip) or len(recorded_tip) != len(head):
             return current
         historical = merge_base
@@ -439,11 +460,14 @@ def review_snapshot(repo: dict[str, Any], entry: dict[str, Any], base: dict[str,
 
 
 def _freshness(repo: dict[str, Any], entry: dict[str, Any], base: dict[str, Any],
-               run: dict[str, Any] | None, deadline: float, partial: bool) -> dict[str, Any]:
+               run: dict[str, Any] | None, deadline: float, partial: bool, live: bool) -> dict[str, Any]:
     row = review_snapshot(repo, entry, base, run, _head(repo, entry, deadline), deadline, partial)
     row.pop("merge_base")
     if run and run.get("base_sha") and row["status"] != "unknown":
-        row["delta_available"] = True
+        if not history_available(Path(entry["path"]), deadline):
+            row["status"] = "unknown"
+        elif live:
+            row["delta_available"] = True
     for key in ("head", "reviewed"):
         if row[key]:
             row[key] = row[key][:12]
@@ -512,7 +536,7 @@ def _review_checks(project: dict[str, Any], result: dict[str, Any], runs: list[d
                     result["attention"].append(f"Base unavailable · {label}")
                 result["unknown"].append(f"Base comparison unavailable · {label} · {result['observed_at']}")
             run = snapshots.get((entry["path"], branch))
-            yield bind(_freshness, repo, entry, base, run, deadline, partial)
+            yield bind(_freshness, repo, entry, base, run, deadline, partial, project["state"] in ("active", "paused"))
 
 
 def _record_review(result: dict[str, Any], row: dict[str, Any]) -> None:

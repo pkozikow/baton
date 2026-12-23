@@ -1328,6 +1328,7 @@ exec "$REAL_GIT" "$@"
         self.assertEqual(calls["agy"][0]["args"][-5:],
                          ["--add-dir", str(self.repo), "--add-dir", str(run_dir / "diffs"), "--sandbox"])
         record = self.record(result)
+        self.assertEqual(record["resolved_base_ref"], "refs/heads/main")
         self.assertEqual({key: record[key] for key in ("kind", "repository", "branch", "base_ref", "base_sha",
                                                        "merge_base", "head_sha", "warnings")},
                          {"kind": "implementation", "repository": str(self.repo), "branch": "feature",

@@ -680,13 +680,21 @@ def reviews_page(manager: Any, project: dict[str, Any]) -> Page:
     rows = []
     unsaved = unsaved_runs(project, errors=errors)
     records = {record["id"]: record for _, record in [*unsaved, *saved]}
+    available = set()
+    if records and not project.get("_archived") and project.get("state") in ("active", "paused"):
+        deadline = monotonic() + 5
+        for repo in project["repos"]:
+            if attention.history_available(Path(repo["common_dir"]), deadline):
+                available.update((entry["path"], entry["branch"]) for entry in entries(repo))
     for row in reversed(run_rows(saved, unsaved)):
         kind = str(row["kind"]) + (f"/{row['focus']}" if row["focus"] else "")
         is_saved = row["saved"]
         run = f'<code id="review-{e(row["id"])}">{e(row["id"])}</code>'
         record = records[row["id"]]
-        if (not project.get("_archived") and row["kind"] == "implementation" and row["status"] == "completed"
-                and record.get("base_sha") and record.get("finished") and record.get("repository")
+        if (row["kind"] == "implementation" and row["status"] == "completed"
+                and record.get("base_sha") and record.get("finished") and attention.recorded_branch(record)
+                and isinstance(record.get("repository"), str) and isinstance(record.get("branch"), str)
+                and (record["repository"], record["branch"]) in available
                 and record.get("diff_root", record.get("cwd")) == record["repository"]
                 and any(r.get("status") == "succeeded" for r in record["reviewers"])):
             run += "<br>" + review_delta_link(project["uuid"], row["id"])

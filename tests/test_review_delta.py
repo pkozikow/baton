@@ -67,7 +67,7 @@ class ReviewDeltaTest(unittest.TestCase):
 
     def test_rename_binary_and_control_characters(self) -> None:
         self.commit(self.path, "Reviewed")
-        run = self.review("general", focus="security", base_ref="origin/main")
+        run = self.review("general", focus="security", base_ref="origin/main", resolved_base_ref=self.repo["base_ref"])
         new = "with\ttab\nand\033escape.txt"
         self.git(self.path, "mv", "README.md", new)
         (self.path / "binary").write_bytes(b"\x00\xff")
@@ -149,15 +149,31 @@ class ReviewDeltaTest(unittest.TestCase):
         info = Path(self.repo["common_dir"]) / "info" / "attributes"
         info.write_text("file -diff\n")
         self.assertIn("attributes", self.delta(run, "--patch", ok=False).stderr)
+        identical = self.review("same")
+        self.assertEqual(self.delta(identical, "--patch").stdout, "")
+        self.assertEqual(json.loads(self.delta(identical, "--json").stdout)["commits"], 0)
 
     def test_ambiguous_history_or_unresolved_alias_never_gets_a_match(self) -> None:
         self.commit(self.path, "Reviewed")
-        run = self.review("alias", base_ref="remotes/origin/main")
+        old = self.review("old", base_ref="origin/main")
+        self.assertEqual(json.loads(self.delta(old, "--json", ok=False).stdout)["status"], "unknown")
+        run = self.review("alias", base_ref="refs/remotes/origin/HEAD", resolved_base_ref=self.repo["base_ref"])
         self.assertEqual(json.loads(self.delta(run, "--json").stdout)["status"], "unchanged")
         missing = self.review("missingalias", base_ref="origin/unresolvable")
         self.assertEqual(json.loads(self.delta(missing, "--json", ok=False).stdout)["status"], "unknown")
         self.git(self.path, "replace", run["head_sha"], run["base_sha"])
         self.assertIn("replacement", self.delta(run, ok=False).stderr)
+
+    def test_grafts_cannot_fabricate_descendants(self) -> None:
+        self.commit(self.path, "Reviewed")
+        run = self.review("graft")
+        self.git(self.path, "commit", "--amend", "--allow-empty", "-m", "Rewritten")
+        head = self.git(self.path, "rev-parse", "HEAD")
+        grafts = Path(self.repo["common_dir"]) / "info" / "grafts"
+        grafts.write_text(f"{head} {run['head_sha']}\n")
+        self.assertEqual(self.git(self.path, "merge-base", head, run["head_sha"]), run["head_sha"])
+        self.assertEqual(json.loads(self.delta(run, "--json").stdout)["status"], "diverged")
+        self.assertFalse(self.delta(run, "--patch", ok=False).stdout)
 
     def test_stack_child_must_contain_the_pinned_parent(self) -> None:
         root = self.repo["branch"]

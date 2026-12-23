@@ -352,6 +352,10 @@ class WebTest(unittest.TestCase):
         self.assertNotIn("Changed files", diverged)
         self.assertNotIn("delta-counts", diverged)
 
+        self.git(checkout, "replace", head, reviewed)
+        self.assertNotIn(f'href="{delta}"', self.page(reviews))
+        self.assertIn("replacement", self.page(delta, 404))
+
     def test_review_delta_http_rejects_invalid_and_archived_targets(self) -> None:
         archived_uuid = "b" * 32
         self.archive("archived", archived_uuid, "2026-12-20T12:00:00+00:00", 1)
