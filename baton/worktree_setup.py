@@ -85,12 +85,22 @@ def _private_directory(directory_path: Path) -> bool:
         return False
     if not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid() or directory.st_mode & 0o077:
         raise ProjectError(f"Expected a private setup trust directory: {directory_path}")
-    for parent in directory_path.parents:
+    _validate_storage(directory_path)
+    return True
+
+
+def _validate_storage(path: Path) -> None:
+    directories = (path, *path.parents)
+    for parent in directories:
         info = parent.lstat()
         shared = info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX
         if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.getuid()) or shared:
             raise ProjectError(f"Unsafe setup trust directory ancestor: {parent}")
-    return True
+    if sys.platform == "darwin":
+        # macOS can grant delete_child on an otherwise private directory.
+        result = subprocess.run(["/bin/ls", "-ldne", *directories], capture_output=True, timeout=10)
+        if result.returncode or re.search(rb"(?m)^\s*\d+: .* allow .*?(?:write|delete|add_|chown)", result.stdout):
+            raise ProjectError(f"Cannot establish private setup storage under macOS ACLs: {path}")
 
 
 def _read_record(record: Path) -> Any:
@@ -149,12 +159,29 @@ def _clone_id(common: Path) -> str:
     return identity
 
 
+def _require_checkout(root: Path, common: Path, branch: str | None = None) -> None:
+    inventory = git(root, "worktree", "list", "--porcelain", "-z")
+    if not any(row.startswith(f"worktree {root}\0") and
+               (branch is None or f"branch refs/heads/{branch}" in row.split("\0"))
+               for row in inventory.split("\0\0")):
+        raise ProjectError(f"Worktree does not match Git inventory: {root}")
+    metadata = Path(git(root, "rev-parse", "--absolute-git-dir")).resolve()
+    if metadata == common and branch is None:
+        return
+    if metadata.parent != common / "worktrees" or (root / ".git").is_symlink():
+        raise ProjectError(f"Unexpected worktree metadata: {root}")
+    backlink = _read(metadata, PurePosixPath("gitdir")).decode().rstrip("\n")
+    if (metadata / backlink).resolve() != root / ".git":
+        raise ProjectError(f"Worktree metadata points elsewhere: {root}")
+
+
 def change_trust(manager: Any, directory: Path, *, revoke: bool) -> None:
     _check_git_environment()
     root = directory.expanduser().resolve(strict=True)
     if Path(git(root, "rev-parse", "--show-toplevel")).resolve() != root:
         raise ProjectError("Specify the exact root of a Git checkout.")
     common = common_dir(root)
+    _require_checkout(root, common)
     record = _record(manager.state_dir, common)
     if revoke:
         if _private_directory(record.parent):
@@ -162,6 +189,7 @@ def change_trust(manager: Any, directory: Path, *, revoke: bool) -> None:
         print(f"Revoked worktree setup trust for {common}.")
         return
     recipe = _recipe(root)
+    _validate_storage(record.parent.parent)
     record.parent.mkdir(mode=0o700, exist_ok=True)
     _private_directory(record.parent)
     write_json(record, {"clone": _clone_id(common), "fingerprint": recipe.fingerprint})
@@ -232,10 +260,7 @@ def _execute(manager: Any, project: dict[str, Any], entry: dict[str, Any], *, au
         manager.validate_repo(entry)
         if unsafe_artifact_path(root):
             raise ProjectError(f"Unsafe checkout path: {root}")
-        inventory = git(Path(entry["source"]), "worktree", "list", "--porcelain", "-z")
-        if not any(row.startswith(f"worktree {root}\0") and f"branch refs/heads/{entry['branch']}" in row.split("\0")
-                   for row in inventory.split("\0\0")):
-            raise ProjectError(f"Worktree does not match Git inventory: {root}")
+        _require_checkout(root, common, entry["branch"])
         recipe = _recipe(root)
         if approved != recipe.fingerprint or (initial is not None and initial != approved):
             raise ProjectError(f"Worktree setup changed. Review the new files before granting trust with {trust}")
@@ -273,7 +298,7 @@ def after_creation(manager: Any, project: dict[str, Any], entries: list[dict[str
                 if os.path.lexists(Path(pending["path"]) / DECLARATION):
                     print(f"Retry with {_retry(project, pending)}", file=sys.stderr)
             raise
-        except (ProjectError, OSError, ValueError) as error:
+        except (ProjectError, OSError, ValueError, subprocess.TimeoutExpired) as error:
             failed = True
             print(f"{entry['id']} at {entry['path']}: {error}\nRetry with {_retry(project, entry)}",
                   file=sys.stderr, flush=True)

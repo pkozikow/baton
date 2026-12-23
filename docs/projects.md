@@ -56,6 +56,13 @@ own approval. If the declaration or either script changes, review the new
 files, trust that checkout and retry. This replaces the previous approval.
 Revoking applies to future checks, even if the declaration has been removed.
 
+Use a private local coordinator registry. For setup, Baton requires a
+user-owned approval directory with no group or other permissions. Its
+ancestors must belong to you or root and prevent other users from replacing
+entries. Group or world write access requires the sticky bit. On macOS,
+check ACLs as well as Unix permissions. Use a registered Git checkout,
+since copying a linked worktree's files does not register another worktree.
+
 After registration, `create` (including follow-ups), `add` and `branch add`
 run setup and then any declared verifier for newly created code worktrees.
 An absent declaration does nothing. An unapproved repository gets a notice

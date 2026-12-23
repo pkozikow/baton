@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import time
 import unittest
 from unittest.mock import patch
@@ -286,3 +287,43 @@ test -z "${{CODEX_THREAD_ID:-}}"
         with ThreadPoolExecutor(max_workers=4) as pool:
             identities = set(pool.map(worktree_setup._clone_id, [self.root] * 8))
         self.assertEqual(identities, {worktree_setup._clone_id(self.root)})
+
+    def test_trust_refuses_a_copy_of_a_linked_worktree(self) -> None:
+        root = self.configured_repo()
+        self.create("alpha")
+        copied = self.root / "copied"
+        shutil.copytree(self.checkout("alpha"), copied)
+        self.cli("setup", "trust", str(copied), ok=False)
+        self.cli("setup", "trust", str(root))
+        self.cli("setup", "revoke", str(copied), ok=False)
+        self.cli("setup", "run", "alpha", "--selector", "p3")
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_worktree_pointer_must_match_its_registered_metadata(self) -> None:
+        root = self.configured_repo()
+        self.create("alpha")
+        self.cli("setup", "trust", str(root))
+        checkout = self.checkout("alpha")
+        other = self.root / "other"
+        self.git(root, "worktree", "add", "--force", str(other), self.git(checkout, "branch", "--show-current"))
+        shutil.copyfile(other / ".git", checkout / ".git")
+        self.cli("setup", "run", "alpha", "--selector", "p3", ok=False)
+        self.assertFalse(self.calls())
+
+    def test_failed_trust_leaves_unapproved_creation_alone(self) -> None:
+        root = self.configured_repo()
+        registry = fixtures.registry_directory(self.projects / ".git")
+        registry.chmod(0o775)
+        self.cli("setup", "trust", str(root), ok=False)
+        self.assertFalse((registry / "setup-trust").exists())
+        self.create("alpha")
+        self.assertFalse(self.calls())
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS ACLs")
+    def test_acl_can_grant_other_users_write_access_despite_private_modes(self) -> None:
+        root = self.configured_repo()
+        registry = fixtures.registry_directory(self.projects / ".git")
+        registry.chmod(0o700)
+        self.run_command(["/bin/chmod", "+a", "everyone allow delete_child", str(registry)], self.root)
+        self.cli("setup", "trust", str(root), ok=False)
+        self.assertFalse((registry / "setup-trust").exists())
