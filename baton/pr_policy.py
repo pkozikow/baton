@@ -54,10 +54,9 @@ def _review_requirements(value: Any, code_owner: str) -> tuple[int, bool, bool]:
     count = review.get("required_approving_review_count")
     if type(count) is not int or not 0 <= count <= 100:
         raise Unavailable("GitHub required review count is unavailable")
-    unsupported = (
-        bool(_list(review.get("required_reviewers", [])))
-        or _bool(review, "require_extra_approval_for_unattributed_changes")
-    )
+    # GitHub's review decision includes any extra attribution approval when the count is nonzero.
+    _bool(review, "require_extra_approval_for_unattributed_changes")
+    unsupported = bool(_list(review.get("required_reviewers", [])))
     required = count > 0 or _bool(review, code_owner) or _bool(review, "require_last_push_approval")
     return count, required, unsupported
 
@@ -153,7 +152,6 @@ def check_results(node: dict[str, Any], head: str, base: str | None, policy: Pol
     if len({run[3] for run in runs}) != len(runs):
         raise Unavailable("GitHub returned duplicate check identities")
     required = []
-    used = set()
     possibly_required = set()
     ambiguous = False
     for name, app_id in policy.checks if policy else ():
@@ -166,27 +164,25 @@ def check_results(node: dict[str, Any], head: str, base: str | None, policy: Pol
             ambiguous = True
         elif candidates:
             match, = candidates
-            used.add(match[3])
             outcome = match[2]
         else:
             outcome = "PENDING"
         required.append(dict(context=name, app_id=app_id, outcome=outcome))
     outcomes = {check["outcome"] for check in required}
-    if not complete or not policy or ambiguous:
-        state = "unknown"
-    elif not required:
-        state = "not_required"
-    elif outcomes - PASSING - PENDING:
-        state = "failed"
-    elif outcomes & PENDING:
-        state = "pending"
-    else:
-        state = "passed"
     optional_failures = [dict(context=name, app_id=app_id, outcome=outcome)
                          for name, app_id, outcome, identity, _ in runs
                          if policy is not None and identity not in possibly_required and outcome not in PASSING | PENDING]
-    revision = (fingerprint([commit_oid, policy.revision,
-                             sorted((run for run in runs if run[3] in used), key=lambda run: run[3])])
+    if not complete or not policy or ambiguous:
+        state = "unknown"
+    elif optional_failures or outcomes - PASSING - PENDING:
+        state = "failed"
+    elif outcomes & PENDING or (not required and any(run[2] in PENDING for run in runs)):
+        state = "pending"
+    elif not required:
+        state = "not_required"
+    else:
+        state = "passed"
+    revision = (fingerprint([commit_oid, policy.revision, sorted(runs, key=lambda run: run[3])])
                 if policy and state != "unknown" else None)
     return dict(state=state, required=required, optional_failures=optional_failures, stable=False,
                 revision=revision), complete and not ambiguous

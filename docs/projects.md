@@ -101,19 +101,28 @@ publication and member retirement rules.
 ## PR status and wait
 
 ```sh
-baton pr status --selector PROJECT --json
-baton pr wait --selector PROJECT --until any-change --timeout 300 --since "$cursor" --json
+baton pr status --selector PROJECT --cursor-file "$CURSOR_FILE" --json
+baton pr wait --selector PROJECT --until any-change --timeout 300 --cursor-file "$CURSOR_FILE" --json
 baton pr wait --selector PROJECT --repo REPO --member MEMBER --until ready --json
 ```
 
 From a registered checkout or project coordinator, omit `--selector` to select
 its active project. Use `--repo` and optionally `--member` to narrow the selection.
-Status takes one sample round for up to three branches and identifies any
-deferred rows. Keep its cursor to compare the next wait against the rows status
-verified. The first verified observation establishes the baseline for each
-uncovered row. Wait defaults to `any-change` and 600 seconds. The maximum
-timeout is 3600 seconds. Use narrower filters when the selection cannot be
-sampled twice in the time available.
+Status takes one bounded sample round of up to four branches. If the selection
+needs additional rounds, repeat status with the same `--cursor-file` path to
+rotate into deferred rows. The first verified observation sets a baseline for
+each branch. Refreshing status keeps existing baselines so the next wait can
+report intervening changes. Wait defaults to `any-change` and 600 seconds.
+The maximum timeout is 3600 seconds. Use narrower filters when the selection
+cannot be sampled twice in the time available.
+
+Both commands create the cursor file if absent and update it if it holds a
+valid cursor for the same project and filters. Use a physical path in an
+existing directory that you own and that only you can write. Baton creates the
+file with mode `0600` and rejects symlinks, hardlinks and noncursor files.
+File mode keeps comparison state out of the invocation and JSON response, with
+`cursor: null` in the response. Both commands also accept an inline JSON
+response token via `--since "$cursor"`.
 
 - `any-change` returns on a verified PR transition, including CI, review,
   comments, thread resolution, bot feedback, retargeting or closure.
@@ -121,8 +130,10 @@ sampled twice in the time available.
   apart on identical PR heads, base commits and effective policy. Checks must
   match every configured required context and App binding. When GitHub has
   reported checks on a verified test merge commit, Baton evaluates those checks.
-  It uses head checks when the test merge commit has no reported status. Wait
-  starts with zero trusted samples.
+  It uses head checks when the test merge commit has no reported status.
+  Optional failures on the evaluated commit also block green. Active jobs on
+  that commit block green when the base has no required checks. Wait starts
+  with zero trusted samples.
 - `ready` also needs open non-draft PRs, expected bases, matching local tips,
   verified mergeability, satisfied reviews and [configured review bots](configuration.md#review-bots),
   resolved threads, verified clearance of predecessor and file-overlap checks,
@@ -133,9 +144,12 @@ classic protection need Administration read access for fine-grained credentials.
 Effective rules use Metadata read access. Review, check and compare evidence
 also needs visibility into the PR and commits. A missing required check is
 pending. An unreadable policy or incomplete check page leaves the check
-decision unknown. Optional failures are shown separately where policy is
-verified. Overlap comparisons include both names in a rename and hold known
-overlap through later base advances until GitHub ancestry verifies base
+decision unknown. The `optional_failures` list identifies verified failures
+outside the required contexts. Baton uses GitHub's review decision to verify
+effective approval requirements, including attribution-dependent approvals
+when the policy requires a nonzero number of approvals. Overlap comparisons
+include both names in a rename and hold known overlap through later base
+advances until GitHub ancestry verifies base
 incorporation. A cold start reports uncertainty about earlier base movements.
 A GitHub rate-limit response pauses remote polling for five minutes.
 
@@ -144,12 +158,11 @@ JSON mode emits one versioned object with `reason`, `warnings`, `partial`,
 member and branch, PR identity, observed commits, nested gate evidence,
 blockers and observation age. `checks.revision` is an opaque comparison digest
 for verified CI evidence. It changes when the evaluated commit, policy, or
-observed required runs change and is null when verification is unavailable.
-Rows with `coverage` of `deferred` were outside
-this round's batch. A missing cursor with a coverage warning means the result
-cannot resume within the 64 KiB or 100-target limits. Cursors keep bounded
-comparison and polling hints, and resume requires the same project and
-filters. Short-lived events can fall between polls.
+observed runs change and is null when verification is unavailable.
+Rows with `coverage` of `deferred` were outside this round's batch. Inline
+tokens appear only in JSON and can hold up to 64 KiB. Cursor files can hold up
+to 8 MiB. Both formats support up to 100 targets and require the same project
+and filters when resuming. Short-lived events can fall between polls.
 
 | Exit | Reason |
 | --- | --- |

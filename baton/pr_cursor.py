@@ -2,17 +2,25 @@
 
 import base64
 import binascii
+from contextlib import contextmanager
 from datetime import datetime
+import fcntl
 import json
 import math
+import os
+from pathlib import Path
 import re
+import stat
 import time
-from typing import Any
+from typing import Any, Iterator
+from uuid import uuid4
 
+from .artifacts import open_artifact
 from .slots import PROJECT_UUID
 from .pr_monitor import SHA
 
 MAX_CURSOR = 64 * 1024
+MAX_CURSOR_FILE = 8 * 1024 * 1024
 MAX_TARGETS = 100
 COOLDOWN = 300
 DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -91,12 +99,8 @@ def _prior(row: Any, now: float) -> bool:
     )
 
 
-def decode_cursor(token: str, *, now: float | None = None) -> Record:
-    stamp = time.time() if now is None else now
+def _decode(raw: bytes, stamp: float) -> Record:
     try:
-        if not token or len(token) > MAX_CURSOR:
-            raise ValueError
-        raw = base64.b64decode(token, altchars=b"-_", validate=True)
         cursor = json.loads(raw)
         if (not isinstance(cursor, dict)
                 or set(cursor) != {"version", "uuid", "filters", "selection", "time", "offset", "cooldown", "rows"}
@@ -118,8 +122,18 @@ def decode_cursor(token: str, *, now: float | None = None) -> Record:
                 or any(not _pattern(key, DIGEST) or not _prior(row, stamp) for key, row in rows.items())):
             raise ValueError
         return cursor
-    except (ValueError, TypeError, RecursionError, binascii.Error):
+    except (ValueError, TypeError, RecursionError):
         raise InvalidCursor("Invalid or unsupported PR cursor") from None
+
+
+def decode_cursor(token: str, *, now: float | None = None) -> Record:
+    try:
+        if not token or len(token) > MAX_CURSOR:
+            raise ValueError
+        raw = base64.b64decode(token, altchars=b"-_", validate=True)
+    except (ValueError, binascii.Error):
+        raise InvalidCursor("Invalid or unsupported PR cursor") from None
+    return _decode(raw, time.time() if now is None else now)
 
 
 def encode_cursor(cursor: Record, target_count: int) -> str | None:
@@ -133,3 +147,82 @@ def encode_cursor(cursor: Record, target_count: int) -> str | None:
             return None
         chunks.append(chunk)
     return base64.urlsafe_b64encode("".join(chunks).encode()).decode("ascii")
+
+
+def _file_stamp(info: os.stat_result) -> tuple[int, int, int, int, int]:
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
+            or info.st_mode & (stat.S_IRWXG | stat.S_IRWXO)):
+        raise InvalidCursor("PR cursor file must be a private regular file owned by you")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+class CursorFile:
+    """Read a private cursor and publish its replacement only if the original is unchanged."""
+
+    def __init__(self, name: str) -> None:
+        self.path = Path(name).absolute()
+        if not self.path.name or ".." in self.path.parts:
+            raise InvalidCursor("Invalid PR cursor file path")
+        with self._directory() as directory:
+            self.parent = self._parent(directory)
+            self.stamp = self._stamp(directory)
+            self.retained = None
+            if self.stamp is not None:
+                descriptor = os.open(self.path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                with os.fdopen(descriptor, "rb") as stream:
+                    if _file_stamp(os.fstat(descriptor)) != self.stamp:
+                        raise InvalidCursor("PR cursor file changed while opening")
+                    raw = stream.read(MAX_CURSOR_FILE + 1)
+                    if len(raw) > MAX_CURSOR_FILE or _file_stamp(os.fstat(descriptor)) != self.stamp:
+                        raise InvalidCursor("PR cursor file is too large or changed while reading")
+                self.retained = _decode(raw, time.time())
+
+    @contextmanager
+    def _directory(self) -> Iterator[int]:
+        root = Path(self.path.anchor)
+        directory = open_artifact(root, self.path.parent.relative_to(root))
+        try:
+            yield directory
+        finally:
+            os.close(directory)
+
+    @staticmethod
+    def _parent(directory: int) -> tuple[int, int]:
+        info = os.fstat(directory)
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)):
+            raise InvalidCursor("PR cursor directory must be owned by you and writable only by you")
+        return info.st_dev, info.st_ino
+
+    def _stamp(self, directory: int) -> tuple[int, int, int, int, int] | None:
+        try:
+            return _file_stamp(os.stat(self.path.name, dir_fd=directory, follow_symlinks=False))
+        except FileNotFoundError:
+            return None
+
+    def save(self, cursor: Record) -> None:
+        raw = json.dumps(cursor, sort_keys=True, separators=(",", ":")).encode()
+        if len(raw) > MAX_CURSOR_FILE:
+            raise InvalidCursor("PR cursor file is too large. Use narrower filters to resume.")
+        with self._directory() as directory:
+            if self._parent(directory) != self.parent:
+                raise InvalidCursor("PR cursor directory changed during observation")
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            temporary = f".baton-pr-cursor-{uuid4().hex}"
+            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+            try:
+                with os.fdopen(descriptor, "wb") as stream:
+                    os.fchmod(stream.fileno(), 0o600)
+                    stream.write(raw)
+                if self._stamp(directory) != self.stamp:
+                    raise InvalidCursor("PR cursor file changed during observation")
+                if self.stamp is None:
+                    os.link(temporary, self.path.name, src_dir_fd=directory, dst_dir_fd=directory,
+                            follow_symlinks=False)
+                else:
+                    os.replace(temporary, self.path.name, src_dir_fd=directory, dst_dir_fd=directory)
+            finally:
+                try:
+                    os.unlink(temporary, dir_fd=directory)
+                except FileNotFoundError:
+                    pass

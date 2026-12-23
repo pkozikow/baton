@@ -259,8 +259,9 @@ def _reviews(node: Record, head: str, logins: list[str], policy: Policy | None
     if policy is not None and not policy.unsupported_reviews and not more_reviews and not more_threads:
         approvals_count = sum(state == "APPROVED" for state in approvals.values())
         satisfied = (not unresolved and decision not in ("CHANGES_REQUESTED", "REVIEW_REQUIRED")
-                     and "CHANGES_REQUESTED" not in approvals.values() and approvals_count >= policy.review_count
-                     and (not policy.review_required or decision == "APPROVED"))
+                     and "CHANGES_REQUESTED" not in approvals.values() and approvals_count >= policy.review_count)
+        if satisfied and policy.review_required:
+            satisfied = True if decision == "APPROVED" else None
     warnings = []
     if more_reviews:
         warnings.append("Review history is incomplete")

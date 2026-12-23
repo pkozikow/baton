@@ -17,7 +17,7 @@ from .doctor_freshness import require_trusted_runtime
 from .errors import ProjectError
 from .gitutil import file_lock, inside
 from .manifest import entries, entry_stack_root, project_entries
-from .pr_cursor import COOLDOWN, InvalidCursor, decode_cursor, encode_cursor
+from .pr_cursor import COOLDOWN, MAX_TARGETS, CursorFile, InvalidCursor, decode_cursor, encode_cursor
 from .pr_monitor import Unavailable, fingerprint
 from .pr_observation import DetailedTracker, empty_evidence, recheck_dependencies, registered_predecessors, registered_tip
 from .watch import (CALL_LIMIT, INTERVAL, Monitor, ObservationManager, _interrupt,
@@ -25,7 +25,7 @@ from .watch import (CALL_LIMIT, INTERVAL, Monitor, ObservationManager, _interrup
 from .web import prs
 from .web.attention import _base_status
 
-TARGETS_PER_ROUND = CALL_LIMIT // 10
+WAIT_TARGETS_PER_ROUND = CALL_LIMIT // 10
 LOCAL_WORKERS = 8
 Record = dict[str, Any]
 
@@ -214,6 +214,9 @@ class Observation:
             return
         tag = fingerprint(key)
         prior = self.history.get(tag)
+        # A refreshed status can extend the baseline without consuming a transition before wait.
+        if prior is not None and self.args.action == "status":
+            return
         same_pr = prior is not None and prior["identity"] == row["identity"]
         values = _observation_values(row)
         old_values = prior["values"] if same_pr else {}
@@ -247,15 +250,19 @@ class Observation:
                                  observed=time.time(),
                                  stable_event=prior.get("stable_event") if same_pr else None)
 
-    def finish(self, reason: str, *, resume: bool = True) -> Record:
+    def cursor_state(self) -> Record:
         cooldown = max(0.0, self.monitor.limited_until - time.monotonic())
-        cursor = (encode_cursor(dict(version=1, uuid=self.scope.uuid, filters=[self.scope.repo, self.scope.member],
-                                    selection=self.scope.identity, time=time.time(), offset=self.offset,
-                                    cooldown=time.time() + cooldown if cooldown else 0, rows=self.history),
-                                len(self.keys)) if resume else None)
+        return dict(version=1, uuid=self.scope.uuid, filters=[self.scope.repo, self.scope.member],
+                    selection=self.scope.identity, time=time.time(), offset=self.offset,
+                    cooldown=time.time() + cooldown if cooldown else 0, rows=self.history)
+
+    def finish(self, reason: str, *, resume: bool = True) -> Record:
         warnings = list(dict.fromkeys(self.warn))
-        if resume and cursor is None:
-            warnings.append("PR cursor cannot be retained within its limits. Use narrower filters to resume.")
+        cursor = None
+        if resume and self.args.cursor_file is None:
+            cursor = encode_cursor(self.cursor_state(), len(self.keys))
+            if cursor is None:
+                warnings.append("PR cursor cannot be retained inline. Use --cursor-file or narrower filters to resume.")
         now = time.monotonic()
         rows = [_public_row(key, self.rows.get(key, {}), max(0.0, now - self.rows[key]["sample_time"])
                             if key in self.rows and "sample_time" in self.rows[key] else None) for key in self.keys]
@@ -270,9 +277,22 @@ class Observation:
     def batch(self) -> list[tuple]:
         if self.needs_recheck:
             return []
-        length = min(TARGETS_PER_ROUND, len(self.keys) - self.visited)
         order = self.keys[self.offset:] + self.keys[:self.offset]
-        return order[:length]
+        if self.args.action == "wait":
+            return order[:min(WAIT_TARGETS_PER_ROUND, len(self.keys) - self.visited)]
+        batch = []
+        budget = CALL_LIMIT
+        for key in order:
+            repo = self.scope.targets[key]["manifest"]
+            entry = next(entry for entry in entries(repo) if entry["branch"] == key[4])
+            # Status starts cold, so it needs no follow-up base compare or late recheck.
+            # A stack target can also make one batched predecessor lookup.
+            cost = 7 + bool(entry_stack_root(repo, entry))
+            if cost > budget:
+                break
+            budget -= cost
+            batch.append(key)
+        return batch
 
     def poll(self, project: Record, batch: list[tuple], deadline: float) -> None:
         observations, warnings = self.monitor.poll([project], deadline, batch=batch, selected=set(self.keys))
@@ -306,7 +326,10 @@ class Observation:
                 revision = fingerprint([row["identity"], row["head"], row["base"], row["base_sha"], checks["revision"]])
                 self.passing[key] = PassingSample(row["sample_time"], revision)
         self.visited += len(batch)
-        self.offset = (self.offset + len(batch)) % len(self.keys)
+        advance = len(batch)
+        if self.args.action == "status" and advance == len(self.keys):
+            advance = 1
+        self.offset = (self.offset + advance) % len(self.keys)
 
     def terminal_reason(self, batch: list[tuple]) -> str | None:
         if self.args.until not in ("green", "ready"):
@@ -474,10 +497,12 @@ def _parse(argv: list[str]) -> argparse.Namespace:
         command.add_argument("--repo")
         command.add_argument("--member")
         command.add_argument("--json", action="store_true")
+        cursor = command.add_mutually_exclusive_group()
+        cursor.add_argument("--since", metavar="CURSOR")
+        cursor.add_argument("--cursor-file", metavar="PATH")
         if action == "wait":
             command.add_argument("--until", choices=("any-change", "green", "ready"), default="any-change")
             command.add_argument("--timeout", type=float, default=600, metavar="SECONDS")
-            command.add_argument("--since", metavar="CURSOR")
     args = parser.parse_args(argv)
     if any(field is not None and (not field.strip() or not field.isprintable() or len(field) > 255)
            for field in (args.selector, args.repo, args.member)):
@@ -485,7 +510,7 @@ def _parse(argv: list[str]) -> argparse.Namespace:
     if args.member is not None and args.repo is None:
         raise InvalidInput("--member requires --repo")
     if args.action == "status":
-        args.timeout, args.since, args.until = prs.TOTAL_BUDGET, None, None
+        args.timeout, args.until = prs.TOTAL_BUDGET, None
     if not math.isfinite(args.timeout) or not 0 < args.timeout <= 3600:
         raise InvalidInput("--timeout must be positive and at most 3600 seconds")
     return args
@@ -495,9 +520,14 @@ def _run(args: argparse.Namespace, stopped: threading.Event, latest: list[Observ
     start = time.monotonic()
     deadline = start + args.timeout
     try:
-        retained = decode_cursor(args.since) if args.since is not None else None
+        cursor_file = CursorFile(args.cursor_file) if args.cursor_file is not None else None
+        retained = cursor_file.retained if cursor_file else None
+        if args.since is not None:
+            retained = decode_cursor(args.since)
     except InvalidCursor as error:
         return 2, _envelope("invalid_cursor", [str(error)])
+    except OSError:
+        return 2, _envelope("invalid_cursor", ["Cannot open the PR cursor file safely"])
     try:
         scope = _select(args, min(deadline, start + prs.TOTAL_BUDGET), retained)
     except SelectionChanged as error:
@@ -514,6 +544,10 @@ def _run(args: argparse.Namespace, stopped: threading.Event, latest: list[Observ
         if not retained["rows"].keys() <= {fingerprint(key) for key in scope.targets}:
             return 2, _envelope("invalid_cursor", ["PR cursor contains rows outside the selection"])
 
+    if cursor_file and len(scope.targets) > MAX_TARGETS:
+        return 1, _envelope("unavailable", ["PR cursor has too many targets. Use narrower filters to resume."],
+                            partial=True)
+
     observation = Observation(scope, retained, args)
     latest.append(observation)
     waiting = args.action == "wait"
@@ -526,7 +560,18 @@ def _run(args: argparse.Namespace, stopped: threading.Event, latest: list[Observ
         with lock as acquired:
             if not acquired:
                 return 1, observation.finish("duplicate_waiter", resume=False)
-            return _observe(args, stopped, deadline, observation)
+            code, output = _observe(args, stopped, deadline, observation)
+            if cursor_file and output["reason"] != "selection_changed":
+                try:
+                    cursor_file.save(observation.cursor_state())
+                except (OSError, InvalidCursor) as error:
+                    warning = str(error) if isinstance(error, InvalidCursor) else "Cannot save the PR cursor file safely"
+                    output["warnings"].append(warning)
+                    output["partial"] = True
+                    if code in (0, 3):
+                        output["reason"] = "unavailable"
+                        code = 1
+            return code, output
     except (OSError, ProjectError, ValueError) as error:
         observation.warn.append(str(error))
         return 1, observation.finish("unavailable")
@@ -604,8 +649,6 @@ def _print(output: Record, as_json: bool) -> None:
         print("".join(c for c in detail if c.isprintable()))
     for warning in output["warnings"]:
         print("".join(c for c in warning if c.isprintable()))
-    if output["cursor"]:
-        print(f"Cursor {output['cursor']}")
 
 
 def main(argv: list[str]) -> int:

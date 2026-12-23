@@ -12,7 +12,7 @@ import unittest
 from baton.errors import ProjectError
 from baton.gitutil import file_lock
 from baton.web import prs
-from baton.pr_cursor import decode_cursor, encode_cursor, InvalidCursor
+from baton.pr_cursor import CursorFile, InvalidCursor, decode_cursor, encode_cursor
 from baton.pr_monitor import Pull, Tracker, fingerprint, Unavailable
 from baton.pr_observation import _dependency_stale, _file_paths, _overlap, _reviews
 from baton.pr_policy import check_results, effective_policy
@@ -71,7 +71,7 @@ class PolicyTest(unittest.TestCase):
         head = pr["headRefOid"]
         optional = _run_check(head, "FAILURE")
         result, _ = check_results(_detail(pr, [optional]), head, BASE, effective_policy({}, []))
-        self.assertEqual(result["state"], "not_required")
+        self.assertEqual(result["state"], "failed")
         self.assertEqual(result["optional_failures"][0]["outcome"], "FAILURE")
         policy = effective_policy({}, [RULE])
         other = _run_check(head, run_id="interesting")
@@ -85,6 +85,46 @@ class PolicyTest(unittest.TestCase):
             check_results(pulls.detail(pr, sha=pulls.NEW_HEAD), head, BASE, policy)
         with self.assertRaises(Unavailable):
             effective_policy({"required_status_checks": {"contexts": ["build"]}}, [])
+
+    def test_optional_ci_blocks_failed_checks_and_unprotected_running_checks(self):
+        pr = pulls.pull()
+        head = pr["headRefOid"]
+        build = _run_check(head)
+        protected = effective_policy({}, [RULE])
+        unprotected = effective_policy({}, [])
+        for policy in (protected, unprotected):
+            with self.subTest(policy=policy):
+                lint = _run_check(head, "FAILURE", name="lint", run_id="lint")
+                failed, complete = check_results(_detail(pr, [build, lint]), head, BASE, policy)
+                self.assertTrue(complete)
+                self.assertEqual(failed["state"], "failed")
+                self.assertEqual(failed["optional_failures"], [
+                    {"context": "lint", "app_id": APP, "outcome": "FAILURE"},
+                ])
+        pending, _ = check_results(_detail(pr, [_run_check(head, None)]), head, BASE, unprotected)
+        self.assertEqual(pending["state"], "pending")
+        passing, _ = check_results(_detail(pr, [build]), head, BASE, unprotected)
+        self.assertEqual(passing["state"], "not_required")
+        self.assertNotEqual(pending["revision"], passing["revision"])
+
+    def test_attribution_approval_uses_effective_github_review_decision(self):
+        pr = pulls.pull()
+        head = pr["headRefOid"]
+        parameters = {"required_approving_review_count": 0, "require_extra_approval_for_unattributed_changes": True}
+        rule = {"type": "pull_request", "parameters": parameters}
+        policy = effective_policy({}, [rule])
+        node = _detail(pr, reviewDecision=None)
+        self.assertTrue(_reviews(node, head, [], policy)[0]["satisfied"])
+
+        parameters["required_approving_review_count"] = 1
+        policy = effective_policy({}, [rule])
+        approval = dict(id="approve", state="APPROVED", author=dict(login="reviewer", __typename="User"),
+                        submittedAt="2026-01-20T01:00:00Z")
+        for decision, expected in ((None, None), ("REVIEW_REQUIRED", False), ("APPROVED", True)):
+            with self.subTest(decision=decision):
+                node = _detail(pr, reviews=[approval], reviewDecision=decision)
+                self.assertIs(_reviews(node, head, [], policy)[0]["satisfied"], expected)
+        self.assertFalse(_reviews(_detail(pr, reviewDecision="APPROVED"), head, [], policy)[0]["satisfied"])
 
     def test_test_merge_checks_take_precedence_and_require_current_parents(self):
         pr = pulls.pull()
@@ -175,6 +215,47 @@ class PolicyTest(unittest.TestCase):
             with self.assertRaises(InvalidCursor):
                 decode_cursor(encode_cursor(value, 4))
 
+
+    def test_cursor_file_retains_large_state_and_rejects_unsafe_updates(self):
+        with TemporaryDirectory() as directory:
+            parent = Path(directory).resolve()
+            path = parent / "pr-cursor.json"
+            now = time.time()
+            activity = {fingerprint(i): "2026-01-20T01:00:00Z" for i in range(100)}
+            rows = {fingerprint(i): dict(identity=fingerprint(i), values={}, activity={
+                kind: activity for kind in ("review", "issue_comment", "inline_comment")
+            }, overlap_base=None, overlap_observed_base=None, overlap_history_uncertain=False,
+                stable_event=None, observed=now) for i in range(4)}
+            cursor = dict(version=1, uuid="a" * 32, filters=[None, None], time=now, offset=2,
+                          selection=fingerprint("scope"), cooldown=0, rows=rows)
+            self.assertIsNone(encode_cursor(cursor, 4))
+            fresh = CursorFile(str(path))
+            self.assertIsNone(fresh.retained)
+            fresh.save(cursor)
+            self.assertGreater(path.stat().st_size, 64 * 1024)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+            first, stale = CursorFile(str(path)), CursorFile(str(path))
+            self.assertEqual(first.retained, cursor)
+            updated = dict(cursor, offset=3)
+            first.save(updated)
+            with self.assertRaises(InvalidCursor):
+                stale.save(cursor)
+            self.assertEqual(CursorFile(str(path)).retained, updated)
+
+            symlink, hardlink = parent / "symlink", parent / "hardlink"
+            symlink.symlink_to(path)
+            with self.assertRaises(InvalidCursor):
+                CursorFile(str(symlink))
+            os.link(path, hardlink)
+            with self.assertRaises(InvalidCursor):
+                CursorFile(str(hardlink))
+            hardlink.unlink()
+            path.chmod(0o644)
+            with self.assertRaises(InvalidCursor):
+                CursorFile(str(path))
+            path.chmod(0o600)
+            self.assertEqual(CursorFile(str(path)).retained, updated)
 
     def test_private_wait_lock_never_truncates_a_hardlink(self):
         with TemporaryDirectory() as directory:
@@ -362,6 +443,36 @@ raise SystemExit(0 if status == 200 else 1)
                                  "--timeout", "1", code=3)
         self.assertEqual(timeout["changes"], [])
 
+    def test_cursor_file_resumes_changes_after_status_refresh(self):
+        self._fixture()
+        cursor = self.root.resolve() / "pr-cursor.json"
+        arguments = ("--selector", "p3", "--cursor-file", str(cursor))
+        status = self._json_cli("status", *arguments)
+        self.assertIsNone(status["cursor"])
+        self.assertEqual(status["rows"][0]["checks"]["state"], "pending")
+        self._fixture(check="FAILURE", comments=[pulls.COMMENT])
+        refreshed = self._json_cli("status", *arguments)
+        self.assertIsNone(refreshed["cursor"])
+        self.assertEqual(refreshed["rows"][0]["checks"]["state"], "failed")
+        before = cursor.read_bytes()
+        filtered = self._json_cli("status", *arguments, "--repo", "alpha", code=2)
+        self.assertEqual(filtered["reason"], "invalid_cursor")
+        self.assertEqual(cursor.read_bytes(), before)
+
+        matched = self._json_cli("wait", *arguments, "--timeout", "5")
+        self.assertIsNone(matched["cursor"])
+        self.assertEqual(matched["reason"], "matched")
+        self.assertEqual({event["kind"] for event in matched["changes"]}, {"checks", "issue_comment"})
+        self.assertNotEqual(cursor.read_bytes(), before)
+        self.assertEqual(self._json_cli("wait", *arguments, "--timeout", "1", code=3)["changes"], [])
+
+        unrelated = self.root / "unrelated"
+        unrelated.write_text("keep this")
+        unrelated.chmod(0o600)
+        self.assertEqual(self._json_cli("status", "--selector", "p3", "--cursor-file", str(unrelated),
+                                       code=2)["reason"], "invalid_cursor")
+        self.assertEqual(unrelated.read_text(), "keep this")
+
     def test_terminal_invalid_and_filtered_results(self):
         for state in ("MERGED", "CLOSED"):
             self._fixture(status=state)
@@ -423,8 +534,9 @@ raise SystemExit(0 if status == 200 else 1)
             self.git(Path(entry["source"]), "remote", "set-url", "origin", "https://github.com/baton/example.git")
         self._fixture(check="SUCCESS")
         status = self._json_cli("status", "--selector", "p3")
-        self.assertEqual([row["coverage"] for row in status["rows"]].count("deferred"), 1)
-        self.assertEqual(len(decode_cursor(status["cursor"])["rows"]), 3)
+        self.assertEqual([row["coverage"] for row in status["rows"]], ["complete"] * 4)
+        self.assertEqual(len(decode_cursor(status["cursor"])["rows"]), 4)
+        self.assertLessEqual(len(self.calls.read_text().splitlines()), 30)
         self.calls.unlink()
 
         result = self.run_command([sys.executable, "-c",
@@ -462,17 +574,21 @@ raise SystemExit(0 if status == 200 else 1)
         self.assertEqual(result["reason"], "selection_changed")
         self.assertIsNone(result["cursor"])
 
-    def test_fourth_uncovered_target_establishes_its_own_baseline_after_slow_round(self):
-        for repo in ("beta", "gamma", "zeta"):
+    def test_fifth_uncovered_target_establishes_its_own_baseline_after_slow_round(self):
+        for repo in ("beta", "gamma", "omega", "zeta"):
             self.make_repo(repo)
         self.env["BATON_ALLOW_UNTRUSTED_WRITES"] = "1"
-        self.cli("add", "beta", "gamma", "zeta", "--selector", "p3")
+        self.cli("add", "beta", "gamma", "omega", "zeta", "--selector", "p3")
         for entry in json.loads(self.record.read_text())["repos"]:
             self.git(Path(entry["source"]), "remote", "set-url", "origin", "https://github.com/baton/example.git")
         self._fixture(check="SUCCESS")
         baseline = self._json_cli("status", "--selector", "p3")
         self.assertEqual(baseline["rows"][-1]["repo"], "zeta")
         self.assertEqual(baseline["rows"][-1]["coverage"], "deferred")
+        rotated = self._json_cli("status", "--selector", "p3", "--since", baseline["cursor"])
+        self.assertEqual(rotated["rows"][-1]["coverage"], "complete")
+        self.assertEqual(len(decode_cursor(rotated["cursor"])["rows"]), 5)
+        self.assertLessEqual(len(self.calls.read_text().splitlines()), 60)
         self.calls.unlink()
         fixture = self.root / "remote"
         data = json.loads(fixture.read_text())
@@ -518,16 +634,17 @@ raise SystemExit(code)
         self.assertEqual(alpha["repo"], "alpha")
         self.assertEqual(alpha["coverage"], "unavailable")
         self.assertTrue(any("PR lookup timed out" in warning for warning in alpha["warnings"]), alpha)
-        self.assertEqual(self.calls.read_text().splitlines().count("discovery"), 4)
-        fourth = output["rows"][-1]
-        self.assertEqual(fourth["repo"], "zeta")
-        self.assertEqual(fourth["coverage"], "complete")
-        self.assertIsNotNone(fourth["observed_at"])
-        self.assertEqual(fourth["checks"]["state"], "passed")
+        self.assertEqual(self.calls.read_text().splitlines().count("discovery"), 5)
+        fifth = output["rows"][-1]
+        self.assertEqual(fifth["repo"], "zeta")
+        self.assertEqual(fifth["coverage"], "complete")
+        self.assertIsNotNone(fifth["observed_at"])
+        self.assertEqual(fifth["checks"]["state"], "passed")
         self.assertEqual(output["changes"], [])
 
-    def test_filtered_child_rechecks_predecessor_before_ready(self):
-        entry = self.project["repos"][0]
+    def _add_native_child(self):
+        self.project = json.loads(self.record.read_text())
+        entry = next(entry for entry in self.project["repos"] if entry["id"] == "alpha")
         source, root_path = Path(entry["source"]), Path(entry["path"])
         root_branch = entry["branch"]
         child_branch = root_branch + "--child"
@@ -543,6 +660,81 @@ raise SystemExit(code)
         (Path(entry["common_dir"]) / "gh-stack").write_text(json.dumps({"stacks": [{
             "trunk": {"branch": "main"}, "branches": [{"branch": root_branch}, {"branch": child_branch}],
         }]}))
+        return entry, child_branch
+
+    def test_status_covers_four_targets_and_unprotected_stack_ci_blocks_wait(self):
+        self.env["BATON_ALLOW_UNTRUSTED_WRITES"] = "1"
+        for repo in ("beta", "gamma"):
+            self.make_repo(repo)
+        self.cli("add", "beta", "gamma", "--selector", "p3")
+        _, child_branch = self._add_native_child()
+        for entry in json.loads(self.record.read_text())["repos"]:
+            self.git(Path(entry["source"]), "remote", "set-url", "origin", "https://github.com/baton/example.git")
+            if entry["id"] in ("beta", "gamma"):
+                self.git(Path(entry["path"]), "commit", "--allow-empty", "-m", "Independent head")
+        self._fixture(check="SUCCESS")
+        fixture = self.root / "remote"
+        data = json.loads(fixture.read_text())
+        alpha = data[str((self.repos / "alpha").resolve())]
+        alpha["rules"] = []
+        child = next(node for node in alpha["nodes"].values() if node["headRefName"] == child_branch)
+        commit = child["commits"]["nodes"][0]["commit"]
+        rollup = commit["statusCheckRollup"]["contexts"]
+        file = self.root.resolve() / "pr-cursor.json"
+        wait_two_sweeps = """
+import sys
+import time
+from types import SimpleNamespace
+from baton import pr_command
+
+samples = []
+close_sweep = pr_command.Observation.close_sweep
+
+def count_sweeps(observation, deadline):
+    result = close_sweep(observation, deadline)
+    if result is not None:
+        row, = observation.rows.values()
+        assert row["coverage"] == "complete", row
+        samples.append(row["checks"]["state"])
+    return result
+
+pr_command.Observation.close_sweep = count_sweeps
+pr_command.INTERVAL = 0
+pr_command.time = SimpleNamespace(
+    time=time.time, monotonic=lambda: time.monotonic() + (60 if len(samples) >= 2 else 0)
+)
+code = pr_command.main(sys.argv[2:])
+assert samples == [sys.argv[1]] * 2, samples
+raise SystemExit(code)
+"""
+        for outcome, expected, until in ((None, "pending", "green"), ("FAILURE", "failed", "ready")):
+            with self.subTest(outcome=outcome, until=until):
+                rollup["nodes"] = [_run_check(commit["oid"], outcome)]
+                fixture.write_text(json.dumps(data))
+                if self.calls.exists():
+                    self.calls.unlink()
+                status = self._json_cli("status", "--selector", "p3", "--cursor-file", str(file))
+                self.assertIsNone(status["cursor"])
+                self.assertEqual([row["coverage"] for row in status["rows"]], ["complete"] * 4)
+                calls = self.calls.read_text().splitlines()
+                self.assertEqual(calls.count("compare"), 4)
+                self.assertEqual(calls.count("predecessors"), 1)
+                self.assertLessEqual(len(calls), 30)
+                row = next(row for row in status["rows"] if row["branch"] == child_branch)
+                self.assertEqual(row["checks"]["state"], expected)
+                self.assertIn("checks_" + expected, row["blockers"])
+                result = self.run_command([sys.executable, "-c", wait_two_sweeps, expected, "wait", "--selector", "p3",
+                    "--repo", "alpha", "--member", "child", "--until", until, "--timeout", "60", "--json"],
+                    projects.SCRIPT.parents[1], ok=False)
+                self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+                self.assertEqual(json.loads(result.stdout)["reason"], "timeout")
+
+    def test_filtered_child_rechecks_predecessor_before_ready(self):
+        entry, child_branch = self._add_native_child()
+        source, root_path = Path(entry["source"]), Path(entry["path"])
+        root_branch = entry["branch"]
+        member, = entry["members"]
+        child = Path(member["path"])
         self._fixture(check="SUCCESS", predecessor_moved=True)
         result = self._json_cli("status", "--selector", "p3", "--repo", "alpha", "--member", "child")
         self.assertEqual(len(result["rows"]), 1)
