@@ -2,6 +2,7 @@ import json
 import os
 import sqlite3
 from pathlib import Path
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -161,6 +162,23 @@ class AttentionTest(unittest.TestCase):
             self.assertIn("Board busy", " ".join(result["unknown"]))
             self.assertEqual(len(result["attention"]), 1)
         writer.close()
+
+    def test_parallel_branch_checks_preserve_order_and_deadline(self) -> None:
+        self.repo["members"] = [dict(self.repo, branch=f"other-{i}") for i in range(3)]
+        barrier = threading.Barrier(4)
+        head = attention._head
+        deadlines = set()
+
+        def together(repo: dict, entry: dict, deadline: float) -> str | None:
+            deadlines.add(deadline)
+            barrier.wait(timeout=3)
+            return head(repo, entry, deadline)
+
+        with patch.object(attention, "_head", together):
+            rows = self.sample()["reviews"]
+        self.assertEqual(len(deadlines), 1)
+        self.assertEqual([row["branch"] for row in rows], [self.repo["branch"], "other-0", "other-1", "other-2"])
+        self.assertEqual([row["status"] for row in rows], ["no qualifying review", "unknown", "unknown", "unknown"])
 
     def test_native_child_needs_rebase_and_expected_base_stays_visible(self) -> None:
         root = self.repo["branch"]

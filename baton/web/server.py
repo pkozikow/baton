@@ -124,6 +124,8 @@ class Dashboard:
         self.closing = threading.Event()
         self.local: LocalSnapshot | None = None
         self.share_until = 0.0
+        self.refresh: threading.Thread | None = None
+        self.refresh_failed = False
         self.next_slot = 0
 
     def scan(self) -> LocalSnapshot:
@@ -140,18 +142,42 @@ class Dashboard:
         return LocalSnapshot(manager, selected, attention.scan(manager, selected, deadline),
                              warnings, observed_at, True)
 
+    def _refresh(self, head: bool) -> None:
+        try:
+            local = self.scan()
+        except (OSError, ProjectError, ValueError, KeyError, TypeError, AttributeError):
+            local = None
+        with self.lock:
+            if self.closing.is_set():
+                return
+            self.refresh_failed = local is None or not local.available
+            if local is not None and local.available:
+                self.local = local
+                if not head:
+                    self.monitor.snapshot(local.projects, start=True)
+
     def show(self, *, head: bool) -> views.Page:
         with self.lock:
             if self.closing.is_set():
                 return views.Page("Coordinator slots", "Dashboard is stopping.", 503, fragment=True)
-            if self.local is None or monotonic() >= self.share_until:
+            refreshing = self.refresh is not None and self.refresh.is_alive()
+            if self.local is None:
                 self.local = self.scan()
                 self.share_until = monotonic() + 15
+            elif monotonic() >= self.share_until and not refreshing:
+                # Measure from launch so the next 15-second poll can trigger another scan.
+                self.share_until = monotonic() + 15
+                self.refresh = threading.Thread(target=self._refresh, args=(head,))
+                self.refresh.start()
+                refreshing = True
             local = self.local
             if local.available:
-                observations, warnings = self.monitor.snapshot(local.projects, start=not head)
+                start = not head and not refreshing and not self.refresh_failed
+                observations, warnings = self.monitor.snapshot(local.projects, start=start)
             else:
                 observations, warnings = [], []
+            if self.refresh_failed:
+                warnings = [*warnings, "Local refresh failed. Showing previous scan."]
         return views.attention_page(local.manager, local.projects, local.evidence, observations,
                                     local.warnings, warnings, local.observed_at)
 
@@ -159,6 +185,8 @@ class Dashboard:
         self.closing.set()
         with self.lock:
             self.monitor.close()
+        if self.refresh is not None:
+            self.refresh.join()
 
 
 def route(path: str, query: dict[str, list[str]]) -> views.Page:

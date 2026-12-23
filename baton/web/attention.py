@@ -1,7 +1,9 @@
 """Bounded local evidence for the dashboard and watcher."""
 
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from functools import partial as bind
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -11,7 +13,7 @@ import stat
 import subprocess
 import threading
 import time
-from typing import Any
+from typing import Any, Callable, Iterator
 
 from blackboard import BlackboardError
 from ..artifacts import open_artifact, read_artifact, unsafe_artifact_path
@@ -366,8 +368,9 @@ def _project_uuid(run: dict[str, Any]) -> str | None:
     return uuid if isinstance(uuid, str) else None
 
 
-def _freshness(repo: dict[str, Any], entry: dict[str, Any], base: dict[str, Any], head: str | None,
+def _freshness(repo: dict[str, Any], entry: dict[str, Any], base: dict[str, Any],
                run: dict[str, Any] | None, deadline: float, partial: bool) -> dict[str, Any]:
+    head = _head(repo, entry, deadline)
     current = dict(repo=repo["id"], branch=entry["branch"], status="unknown", run_id=None,
                    head=head[:12] if head else None, reviewed=None, coverage=None, time=None)
     if run is not None:
@@ -421,6 +424,7 @@ def scan(manager: Any, projects: list[dict[str, Any]], deadline: float) -> dict[
     for record in temporary:
         if (uuid := record["uuid"]) in results:
             temporary_by_project[uuid].append(record)
+    checks = []
     for project in projects:
         uuid = project["uuid"]
         result = results[uuid]
@@ -436,12 +440,23 @@ def scan(manager: Any, projects: list[dict[str, Any]], deadline: float) -> dict[
         partial = temp_partial or saved_partial
         if partial:
             result["unknown"].append(f"Review run scan incomplete · {result['observed_at']}")
-        add_reviews(project, result, list(runs.values()), deadline, partial)
+        for check in _review_checks(project, result, list(runs.values()), deadline, partial):
+            checks.append((result, check))
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        pending = [(result, pool.submit(check)) for result, check in checks]
+        for result, future in pending:
+            _record_review(result, future.result())
     return results
 
 
 def add_reviews(project: dict[str, Any], result: dict[str, Any], runs: list[dict[str, Any]],
                 deadline: float, partial: bool) -> None:
+    for check in _review_checks(project, result, runs, deadline, partial):
+        _record_review(result, check())
+
+
+def _review_checks(project: dict[str, Any], result: dict[str, Any], runs: list[dict[str, Any]],
+                   deadline: float, partial: bool) -> Iterator[Callable[[], dict[str, Any]]]:
     branches = {(entry["path"], entry["branch"]) for repo in project["repos"] for entry in entries(repo)}
     snapshots = {} if partial else _review_attempts(runs, branches, deadline, result)
     for repo in project["repos"]:
@@ -461,9 +476,13 @@ def add_reviews(project: dict[str, Any], result: dict[str, Any], runs: list[dict
                     result["attention"].append(f"Base unavailable · {label}")
                 result["unknown"].append(f"Base comparison unavailable · {label} · {result['observed_at']}")
             run = snapshots.get((entry["path"], branch))
-            row = _freshness(repo, entry, base, _head(repo, entry, deadline), run, deadline, partial)
-            result["reviews"].append(row)
-            if row["status"] in ("new commits", "base or history changed"):
-                result["follow_up"].append(f"Review snapshot · {row['status']} · {label}")
-            elif row["status"] == "unknown":
-                result["unknown"].append(f"Review freshness unavailable · {label} · {result['observed_at']}")
+            yield bind(_freshness, repo, entry, base, run, deadline, partial)
+
+
+def _record_review(result: dict[str, Any], row: dict[str, Any]) -> None:
+    label = f"{row['repo']}/{row['branch']}"
+    result["reviews"].append(row)
+    if row["status"] in ("new commits", "base or history changed"):
+        result["follow_up"].append(f"Review snapshot · {row['status']} · {label}")
+    elif row["status"] == "unknown":
+        result["unknown"].append(f"Review freshness unavailable · {label} · {result['observed_at']}")

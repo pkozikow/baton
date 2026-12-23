@@ -139,6 +139,68 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertGreater(calls[0], 4)
 
+    def test_expired_scan_is_served_while_one_refresh_runs(self) -> None:
+        dashboard = server.Dashboard(notify=False)
+        self.addCleanup(dashboard.close)
+        started = threading.Event()
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def scan() -> server.LocalSnapshot:
+            started.set()
+            if not release.wait(5):
+                raise TimeoutError()
+            return server.LocalSnapshot(None, [], {}, ["Updated"], "after", True)
+
+        dashboard.local = server.LocalSnapshot(None, [], {}, ["Cached"], "before", True)
+        with patch.object(dashboard, "scan", side_effect=scan) as calls:
+            self.assertIn("Cached", dashboard.show(head=True).body)
+            self.assertTrue(started.wait(2))
+            dashboard.share_until = 0
+            self.assertIn("Cached", dashboard.show(head=True).body)
+            self.assertEqual(calls.call_count, 1)
+            release.set()
+            dashboard.refresh.join(5)
+            dashboard.share_until = time.monotonic() + 15
+            self.assertIn("Updated", dashboard.show(head=True).body)
+            self.assertEqual(calls.call_count, 1)
+
+    def test_registry_outage_keeps_previous_slots_until_recovery(self) -> None:
+        dashboard = server.Dashboard(notify=False)
+        self.addCleanup(dashboard.close)
+        dashboard.local = server.LocalSnapshot(None, [], {}, ["Cached"], "before", True)
+        missing = server.LocalSnapshot(None, [], {}, ["Unavailable"], "during", False)
+        recovered = server.LocalSnapshot(None, [], {}, ["Recovered"], "after", True)
+        with patch.object(dashboard, "scan", side_effect=[missing, recovered]), patch.object(
+                dashboard.monitor, "snapshot", return_value=([], [])) as monitor:
+            dashboard.show(head=False)
+            dashboard.refresh.join(5)
+            dashboard.share_until = 0
+            page = dashboard.show(head=False).body
+            self.assertIn("Cached", page)
+            self.assertIn("Local refresh failed", page)
+            dashboard.refresh.join(5)
+            self.assertEqual([call.kwargs["start"] for call in monitor.call_args_list], [False, False, True])
+            page = dashboard.show(head=True).body
+            self.assertIn("Recovered", page)
+            self.assertNotIn("Local refresh failed", page)
+
+    def test_refresh_failure_preserves_scan_and_shutdown_joins_worker(self) -> None:
+        dashboard = server.Dashboard(notify=False)
+        self.addCleanup(dashboard.close)
+        dashboard.local = server.LocalSnapshot(None, [], {}, ["Cached"], "before", True)
+        with patch.object(dashboard, "scan", side_effect=OSError()):
+            dashboard.show(head=True)
+            dashboard.refresh.join(5)
+            page = dashboard.show(head=True).body
+            self.assertIn("Local refresh failed", page)
+            self.assertIn("Cached", page)
+            dashboard.share_until = 0
+            dashboard.show(head=True)
+            dashboard.close()
+            self.assertFalse(dashboard.refresh.is_alive())
+            self.assertEqual(dashboard.show(head=True).status, 503)
+
     def test_out_of_range_local_time(self):
         raw = "0001-01-01T00:00:00+01:00"
         self.assertEqual(views.observed_time(raw), raw)
