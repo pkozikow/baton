@@ -1,5 +1,6 @@
 """One clean subprocess owns the disposable repositories, CLI and board."""
 
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -12,6 +13,7 @@ from .cases import DECISIONS, FAMILIES, WORKER
 
 sys.path.insert(0, str(ROOT / "tests"))
 from test_project_handoff import ProjectHandoffTest
+from test_project_manager import state_file
 
 
 class Fixture(ProjectHandoffTest):
@@ -201,9 +203,11 @@ class DecisionFixture(Fixture):
         return result
 
     def snapshot(self):
-        snapshot = {kind: self.execute(argv)["stdout"] for kind, argv in self.commands.items()}
+        snapshot = {}
         if self.family == "briefing":
+            snapshot["registry"] = hashlib.sha256(state_file(self.projects).read_bytes()).hexdigest()
             snapshot["board"] = self.mask(self.cli("blackboard", "read", *self.scope, "--json").stdout)
+        snapshot.update({kind: self.execute(argv)["stdout"] for kind, argv in self.commands.items()})
         return snapshot
 
 

@@ -104,21 +104,18 @@ ENTRY_SCOPE = """((parent_id IS NULL AND task_id IS NULL) OR
 
 def unanswered_questions(connection: sqlite3.Connection, limit: int = -1, *,
                          body_limit: int = 0, recipient: str | None = None,
-                         repo: str | None = None) -> list[dict[str, Any]]:
-    order = "(recipient='human') DESC, rowid" if body_limit else "rowid"
+                         repo: str | None = None, preview: bool = False) -> list[dict[str, Any]]:
+    order = "(recipient='human') DESC, rowid" if body_limit or preview else "rowid"
     addressed = " AND recipient=?" if recipient is not None else ""
     parameters = [] if recipient is None else [recipient]
     if repo is not None:
         addressed += " AND " + ENTRY_SCOPE
         parameters.append(repo)
-    # Keep large message bodies out of the priority sort.
-    body = ""
+    columns = "rowid,id,recipient" if preview else "id,author,recipient,created_at,task_id"
     if body_limit:
-        body = f""", CASE WHEN row_number() OVER (ORDER BY {order}) <= ?
-                   THEN (SELECT substr(b.body,1,1000) || iif(instr(b.body,char(0)),'…','')
-                         FROM entries b WHERE b.rowid=entries.rowid) END AS body"""
+        columns += f", CASE WHEN row_number() OVER (ORDER BY {order}) <= ? THEN substr(body, 1, 1000) END AS body"
         parameters.insert(0, body_limit)
-    return [dict(row) for row in connection.execute(f"""SELECT id,author,recipient,created_at,task_id{body} FROM entries
+    return [dict(row) for row in connection.execute(f"""SELECT {columns} FROM entries
         WHERE kind='question'{addressed} AND id NOT IN (SELECT parent_id FROM entries WHERE parent_id IS NOT NULL)
         ORDER BY {order} LIMIT ?""", (*parameters, limit))]
 

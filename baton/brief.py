@@ -23,6 +23,16 @@ def _text(value: object, limit: int = 320, *, multiline: bool = False) -> str:
     return visible if len(data) <= limit else data[:limit - 3].decode(errors="ignore") + "…"
 
 
+def _preview(db: sqlite3.Connection, table: str, row: int, limit: int, column: str = "body") -> str:
+    # SQL substr still materializes an oversized TEXT value before slicing.
+    try:
+        with db.blobopen(table, column, row, readonly=True) as blob:
+            data = blob.read(limit)
+            return data.decode(errors="ignore") + ("…" if len(blob) > limit else "")
+    except sqlite3.Error:
+        return "[unavailable]"
+
+
 def _section(title: str, rows: list[str], limit: int = 8) -> list[str]:
     if not rows:
         return [f"\n{title} — none recorded"]
@@ -70,9 +80,9 @@ def _settlements(db: sqlite3.Connection, repo: str | None, *, open_only: bool) -
 
 
 def _tasks(db: sqlite3.Connection, repo: str | None) -> tuple[list[str], list[str]]:
-    urgent, ordinary = [], []
+    urgent, uncertain, ordinary = [], [], []
     holds = _settlements(db, repo, open_only=True)
-    rows = db.execute("""SELECT id,substr(title,1,321) || iif(instr(title,char(0)),'…','') AS title,state,assignee,repo,member,
+    rows = db.execute("""SELECT rowid,id,state,assignee IS NOT NULL AS assigned,repo,member,
             (SELECT min(p.state) FROM task_dependencies d JOIN tasks p ON p.id=d.prerequisite_id
              WHERE d.task_id=t.id AND p.state!='done') AS blocker
         FROM tasks t WHERE state IN ('open','in_progress') AND (? IS NULL OR repo IS NULL OR repo=?)
@@ -84,35 +94,41 @@ def _tasks(db: sqlite3.Connection, repo: str | None) -> tuple[list[str], list[st
             reason = None
         if task["blocker"]:
             reason = "blocked by " + task["blocker"] + " prerequisite"
-        group = urgent if reason else ordinary
+        group = urgent if reason else uncertain if unknown else ordinary
         if len(group) < 13:
             scope = _text(task["repo"] or "shared")
             if task["member"]:
                 scope += "/" + _text(task["member"])
             state, _, detail = (reason or task["state"]).partition(" · ")
             if unknown:
+                state = "hold unknown" if not reason else state
                 detail = "settlement unreadable"
-            group.append(f'{state} · {_text(task["title"])} · {_text(task["id"])} · '
-                         f'{scope} · {_text(task["assignee"] or "unassigned")}' + (f" · {detail}" if detail else ""))
+            title = _text(_preview(db, "tasks", task["rowid"], 320, "title"))
+            assignee = _text(_preview(db, "tasks", task["rowid"], 120, "assignee")) if task["assigned"] else "unassigned"
+            group.append(f'{state} · {title} · {_text(task["id"])} · {scope} · {assignee}'
+                         + (f" · {detail}" if detail else ""))
         if len(urgent) >= 13 and len(ordinary) >= 13:
             break
-    return urgent, ordinary
+    return urgent + uncertain, ordinary
 
 
 def _board(board: SQLiteBlackboard, repo: str | None, room: int) -> tuple[list[str], list[str]]:
     context, history = [], []
     with board.observation(time.monotonic() + 1, no_create=True) as db:
         try:
+            db.execute("PRAGMA temp_store=MEMORY")
             human, other = [], []
-            for q in unanswered_questions(db, 9, body_limit=9, repo=repo):
+            for q in unanswered_questions(db, 9, repo=repo, preview=True):
+                body = _text(_preview(db, "entries", q["rowid"], 512), 512)
                 if q["recipient"] == "human":
-                    human.append(f'Human question {_text(q["id"])} · {_text(q["body"], 512)} · from {_text(q["author"])}')
+                    author = _text(_preview(db, "entries", q["rowid"], 120, "author"))
+                    human.append(f'Human question {_text(q["id"])} · {body} · from {author}')
                 else:
-                    other.append(f'Question for {_text(q["recipient"])} · {_text(q["id"])} · {_text(q["body"], 512)}')
+                    other.append(f'Question for {_text(q["recipient"])} · {_text(q["id"])} · {body}')
             context.extend(_section("Pending human questions", human))
             urgent, ordinary = _tasks(db, repo)
             if urgent:
-                context.extend(_section("Held and blocked tasks", urgent, 12))
+                context.extend(_section("Holds and blockers", urgent, 12))
             if len("\n".join(context).encode()) > room:
                 # Share the budget before expanding a single long question or failure.
                 rows = [row for pair in zip_longest(human[:8], urgent[:12]) for row in pair if row]
@@ -120,13 +136,12 @@ def _board(board: SQLiteBlackboard, repo: str | None, room: int) -> tuple[list[s
                 context = [_text(row, width) for row in rows]
                 if len(human) > 8 or len(urgent) > 12:
                     context.append("… more questions or tasks omitted")
-            overview = db.execute("""SELECT substr(body,1,4097) || iif(instr(body,char(0)),'…','')
-                                     FROM overview WHERE id=1""").fetchone()
+            overview = _preview(db, "overview", 1, 4096)
             template = initial_overview(board.project).partition("\n")[2]
-            if not overview or not overview[0].strip() or overview[0].partition("\n")[2] == template:
+            if not overview.strip() or overview == "[unavailable]" or overview.partition("\n")[2] == template:
                 context.append("\nProject overview unavailable · see plan for objective and constraints")
             else:
-                lines = _text(overview[0], 4096, multiline=True).splitlines()
+                lines = _text(overview, 4096, multiline=True).splitlines()
                 context.extend(["\nProject overview", *["> " + line for line in lines if line]])
             if len(human) < 8:
                 context.extend(_section("Other questions", other, 8 - len(human)))
@@ -134,9 +149,8 @@ def _board(board: SQLiteBlackboard, repo: str | None, room: int) -> tuple[list[s
                 context.append("… more questions omitted")
             context.extend(_section("Other outstanding tasks" if urgent else "Outstanding tasks", ordinary, 12))
             scope = " AND " + ENTRY_SCOPE if repo is not None else ""
-            decisions = [f"Decision · {_text(row[0], 640)}" for row in db.execute(
-                f"SELECT substr(body,1,641) || iif(instr(body,char(0)),'…','')"
-                f" FROM entries WHERE kind='decision'{scope} ORDER BY rowid DESC LIMIT 9",
+            decisions = [f"Decision · {_text(_preview(db, 'entries', row[0], 640), 640)}" for row in db.execute(
+                f"SELECT rowid FROM entries WHERE kind='decision'{scope} ORDER BY rowid DESC LIMIT 9",
                 () if repo is None else (repo,))]
             history.extend(_section("Recent decisions", decisions))
             outcomes = _settlements(db, repo, open_only=False)

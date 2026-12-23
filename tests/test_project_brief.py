@@ -196,7 +196,7 @@ class ProjectBriefTest(unittest.TestCase):
         self.board.post("owner", "Stay offline", kind="decision")
         self.board.post("qa", "Long question " + "🐍" * 512, to="human", kind="question")
         result = self.brief()
-        for text in ("held · Deploy", "Red checks", "open · Package", "settlement unreadable", "Stay offline"):
+        for text in ("held · Deploy", "Red checks", "hold unknown · Package", "settlement unreadable", "Stay offline"):
             self.assertIn(text, result)
         small = self.brief("--max-bytes", "512")
         self.assertLessEqual(len(small.encode()), 512)
@@ -223,4 +223,23 @@ class ProjectBriefTest(unittest.TestCase):
         self.assertIn("overview unavailable", full)
         self.assertNotIn("One or two sentences", full)
         self.assertIn("more questions omitted", full)
-        self.assertIn("Choice…", full)
+        self.assertIn("Choice\\x00more", full)
+
+    def test_large_board_text_does_not_hide_other_sections(self) -> None:
+        large = "🐍" * 550000
+        self.board.edit("owner", self.board.read(tail=0)["revision"], "Plan offline " + large)
+        self.board.post("worker", "Where? " + large, kind="question", to="human")
+        self.board.post("worker", "Which team?", kind="question", to="human")
+        self.board.post("owner", "Local only " + large, kind="decision")
+        tasks = Tasks(self.board, self.project)
+        for i in range(14):
+            tasks.create("owner", {"title": f"Ordinary {i}"})
+        task = tasks.create("owner", {"title": "Check deployment"})
+        tasks.mutate("qa", task["id"], 1, "claim")
+        tasks.mutate("qa", task["id"], 2, "settle", {"outcome": "failed", "summary": large})
+        result = self.brief()
+        for value in ("Where? 🐍", "Which team?", "hold unknown · Check deployment",
+                      "Plan offline", "Decision · Local only", "settlement unreadable"):
+            self.assertIn(value, result)
+        self.assertNotIn("Board incomplete", result)
+        self.assertLessEqual(len(result.encode()), 32000)
