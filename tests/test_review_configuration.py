@@ -34,6 +34,14 @@ class ReviewConfigurationTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0 if ok else 1, result.stdout + result.stderr)
         return result
 
+    def test_codex_no_daemon_setting(self) -> None:
+        self.assertFalse(json.loads(self.cli("show").stdout)["codex_no_daemon"])
+        for flag, enabled in (("--codex-no-daemon", True), ("--codex-daemon", False)):
+            self.cli("set", flag)
+            self.assertIs(json.loads(self.cli("show").stdout)["codex_no_daemon"], enabled)
+        self.save({"codex_no_daemon": "false"})
+        self.assertIn("codex_no_daemon must be true or false", self.cli("show", ok=False).stderr)
+
     def save(self, data: dict) -> None:
         self.config.parent.mkdir(parents=True, exist_ok=True)
         self.config.write_text(json.dumps(data))

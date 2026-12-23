@@ -1,5 +1,6 @@
 """Immutable project ownership and native owner-session launchers."""
 
+from dataclasses import replace
 from datetime import datetime, timezone
 import contextlib
 import json
@@ -15,7 +16,7 @@ from .core import ManagerCore
 from .errors import ProjectError
 from .gitutil import branch, common_dir, git, require_agent_write_path, write_json
 from .manifest import project_entries, coordination_context, render_coordination_context, artifacts_branch_name
-from .providers import PROVIDERS, Provider, UnsupportedProviderOperation, get_provider, scrubbed_environment
+from .providers import PROVIDERS, CodexProvider, Provider, UnsupportedProviderOperation, get_provider, scrubbed_environment
 
 
 # Live databases, their sidecars and locks stay out of unattended evidence copies; the Markdown export
@@ -223,6 +224,12 @@ class SessionsMixin(ManagerCore):
             f"Read and follow the complete skill supplied here ({skill}):\n\n{instructions}"
         )
 
+    def interactive_provider(self, name: str) -> Provider:
+        provider = get_provider(name)
+        if self.codex_no_daemon and isinstance(provider, CodexProvider):
+            return replace(provider, no_daemon=True)
+        return provider
+
     def retro(self, selector: str, *, non_interactive: bool = False, timeout: int = 1800) -> int:
         if non_interactive:
             result = self.retro_noninteractive(selector, timeout=timeout)
@@ -231,7 +238,7 @@ class SessionsMixin(ManagerCore):
         project = self.artifact_project(selector)
         self.validate_retro_directory(project)
         owner = self.retro_owner(project)
-        provider = PROVIDERS[owner["provider"]]
+        provider = self.interactive_provider(owner["provider"])
         archived = project.get("state") == "archived"
         forked = provider.supports_archived_fork if archived else provider.supports_fork
         prompt = self.retro_prompt(project, forked=forked)
@@ -411,7 +418,7 @@ class SessionsMixin(ManagerCore):
         if project.get("owner") is not None:
             raise ProjectError(f"Project {project['name']} already has an owner; use baton session resume.")
         coordinator = self.check_coordinator(project)
-        provider = get_provider(provider_name)
+        provider = self.interactive_provider(provider_name)
         prompt = (
             f"You are starting as the owner of Baton project {project['name']} (UUID {project['uuid']}). "
             "Read the complete installed baton-workflow SKILL.md and its required owner references. "
@@ -426,7 +433,7 @@ class SessionsMixin(ManagerCore):
         if project.get("state") == "archived":
             owner = self.retro_owner(project, context="exploratory session")
             source = self.archived_fork_source(project)
-            provider = get_provider(owner["provider"])
+            provider = self.interactive_provider(owner["provider"])
             prompt = prompt or self.archived_fork_prompt(project, forked=provider.supports_archived_fork)
             command = (provider.fork(owner["session_id"], source, prompt) if provider.supports_archived_fork
                        else provider.start(source, prompt))
@@ -439,7 +446,7 @@ class SessionsMixin(ManagerCore):
             raise ProjectError(f"Project {project['name']} has no owner; the first agent must run baton session claim.")
         coordinator = self.check_coordinator(project)
         owner = self.retro_owner(project, context="owner session")
-        provider, session_id = get_provider(owner["provider"]), owner["session_id"]
+        provider, session_id = self.interactive_provider(owner["provider"]), owner["session_id"]
         if action == "resume":
             if provider.name == "agy" and project.get("previous_owner_coordinator"):
                 raise ProjectError(

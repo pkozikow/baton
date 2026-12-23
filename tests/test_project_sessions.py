@@ -322,6 +322,23 @@ sys.exit(int(os.environ.get("AGENT_EXIT_CODE", "0")))
                     self.assertIn("explicit", prompt.lower())
                 self.assertEqual(self.owner(), owner)
 
+    def test_codex_no_daemon_interactive_sessions(self) -> None:
+        checkout = self.start_project()
+        log = self.fake_agents()
+        self.cli("config", "set", "--codex-no-daemon")
+        for name in ("claude", "codex"):
+            self.cli("session", "start", "--provider", name, cwd=checkout)
+        self.claim()
+        for action in ("resume", "fork"):
+            self.cli("session", action, cwd=checkout)
+        self.cli("retro", "--selector", "example")
+        claude, start, resume, fork, retro = [json.loads(line)["args"] for line in log.read_text().splitlines()]
+        self.assertNotIn("--no-daemon", claude)
+        self.assertEqual(start[:2], ["--no-daemon", "--cd"])
+        self.assertEqual(resume[:3], ["--no-daemon", "resume", SESSION_ID])
+        self.assertEqual(fork[:3], ["--no-daemon", "fork", SESSION_ID])
+        self.assertEqual(retro[:3], fork[:3])
+
     def test_codex_resume_and_fork_arguments_context_and_unlocked_launch(self) -> None:
         self.check_native_launch("codex")
 
