@@ -256,8 +256,13 @@ def create_run_directory(output, roots):
         alias = next((p for p in ancestors if p.samefile(root)), None)
         if alias is None:
             continue
+        # Git can match ignore rules case-sensitively even on a case-folding volume.
+        for part in ancestors[:ancestors.index(alias)]:
+            if part.name not in os.listdir(part.parent):
+                raise ValueError(f"use the on-disk spelling of {part}")
         try:
-            git(root, "check-ignore", "-q", "--", str(parent.relative_to(alias)) + "/")
+            # A leading ./ keeps names such as :(top)experiments literal.
+            git(root, "check-ignore", "-q", "--", f"./{parent.relative_to(alias)}/")
         except subprocess.CalledProcessError:
             raise ValueError(f"choose an ignored directory or a path outside {root}") from None
     if output is None:

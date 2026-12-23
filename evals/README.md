@@ -43,7 +43,8 @@ to keep a disposable offline check inside the current worktree, run
 uv run --locked python -m evals.run --case display --output-dir experiments/evals
 ```
 
-Inside the runner, checkout or workflow Git tree, choose a Git-ignored parent.
+Inside the runner, checkout or workflow Git tree, choose a Git-ignored parent
+and match the capitalization on disk.
 The runner rejects other in-tree locations before sampling because new output
 would change the worktree status. Worktree cleanup can delete ignored runs.
 Copy any runs you want to keep from the old `experiments/evals/` location to
@@ -57,7 +58,8 @@ persistent storage before cleanup. The runner leaves existing runs in place.
   fail and error counts, sample count, driver, model, effort, harness revision,
   suite digest, checkout and workflow revisions. Distinguish scripted controls
   from model measurements. Only the original compatible `results.jsonl` can
-  serve as input to `--baseline`.
+  serve as input to `--baseline`. Run comparisons from a clean checkout of the
+  recorded harness revision. Even a scorecard-only commit changes that revision.
 - **Project findings.** Record significant changes, limitations and decisions in
   the project's validation report. Reference the relevant revisions and run ID
   (the directory name). Keep raw traces local.

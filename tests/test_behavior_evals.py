@@ -14,7 +14,7 @@ from evals.actions import Actions, requests_handoff
 from evals.cases import FAMILIES
 from evals.driver import ProviderError, model_action, scripted
 from evals.graders import grade
-from evals.run import (CASES, counts, create_run_directory, default_output_directory, environment, read_baseline,
+from evals.run import (CASES, counts, create_run_directory, default_output_directory, environment, git, read_baseline,
                        revisions, sample, samples, summarize)
 
 
@@ -35,11 +35,12 @@ class EvalOutputTest(unittest.TestCase):
     def test_in_tree_output_must_be_ignored(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            git(root, "init", "-q")
             (root / ".gitignore").write_text("experiments/\n")
-            with self.assertRaisesRegex(ValueError, "ignored directory"):
-                create_run_directory(root / "results", {root})
-            self.assertFalse((root / "results").exists())
+            for name in ("results", ":(top)experiments"):
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, "ignored directory"):
+                    create_run_directory(root / name, {root})
+                self.assertFalse((root / name).exists())
             parent = root / "experiments/evals"
             first = create_run_directory(parent, {root})
             second = create_run_directory(parent, {root})
@@ -49,13 +50,20 @@ class EvalOutputTest(unittest.TestCase):
     def test_mixed_case_worktree_alias_cannot_bypass_ignore_check(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve() / "Repo"
-            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            root.mkdir()
+            git(root, "init", "-q")
             alias = root.with_name("REPO")
             if not alias.exists() or not alias.samefile(root):
                 self.skipTest("requires a case-insensitive filesystem")
             with self.assertRaisesRegex(ValueError, "ignored directory"):
                 create_run_directory(alias / "results", {root})
             self.assertFalse((root / "results").exists())
+            git(root, "config", "core.ignorecase", "false")
+            (root / ".gitignore").write_text("reports/\n")
+            (root / "Reports").mkdir()
+            with self.assertRaisesRegex(ValueError, "on-disk spelling"):
+                create_run_directory(root / "reports", {root})
+            self.assertEqual(list((root / "Reports").iterdir()), [])
 
     def test_cli_writes_private_reports_and_checks_output_before_sampling(self):
         with tempfile.TemporaryDirectory() as tmp:
