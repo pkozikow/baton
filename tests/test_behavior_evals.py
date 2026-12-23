@@ -1,7 +1,10 @@
 from collections import Counter
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -20,6 +23,44 @@ def correct(visible, trace, usage):
 
 def regrade(row):
     return grade("answered", row["setup"]["handoff"], row["facts"], row["trace"], row["final"])
+
+
+class EvalOutputTest(unittest.TestCase):
+    def test_run_directories_and_output_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            default = home / ".local/state/baton/evals"
+            state = home / "other state"
+            custom = home / "explicit"
+            env = dict(os.environ, HOME=str(home))
+            env.pop("XDG_STATE_HOME", None)
+            command = [sys.executable, "-m", "evals.run", "--case", "display"]
+            runs = set()
+            for xdg, args, parent in (
+                (None, [], default),
+                ("relative", [], default),
+                (str(state), [], state / "baton/evals"),
+                (str(state), ["--output-dir", str(custom)], custom),
+            ):
+                with self.subTest(xdg=xdg, args=args):
+                    if xdg is not None:
+                        env["XDG_STATE_HOME"] = xdg
+                    result = subprocess.run(command + args, cwd=ROOT, env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    run = Path(result.stdout.splitlines()[0])
+                    self.assertEqual(run.parent, parent)
+                    self.assertNotIn(run, runs)
+                    runs.add(run)
+                    self.assertEqual(run.stat().st_mode & 0o077, 0)
+                    self.assertEqual(json.loads((run / "results.jsonl").read_text())["status"], "pass")
+                    self.assertIn(CASES["display"], (run / "summary.md").read_text())
+
+            blocked = home / "file"
+            blocked.touch()
+            result = subprocess.run(command + ["--output-dir", str(blocked)], cwd=ROOT, env=env,
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("cannot create", result.stderr)
 
 
 class WorkerEvalTest(unittest.TestCase):

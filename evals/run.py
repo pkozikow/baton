@@ -236,6 +236,17 @@ def samples(cases, meta, decide, checkout, workflow):
                 return
 
 
+def create_run_directory(output):
+    if output is None:
+        state = Path(os.environ.get("XDG_STATE_HOME", ""))
+        if not state.is_absolute():
+            state = Path.home() / ".local/state"
+        output = state / "baton/evals"
+    output = output.expanduser().resolve()
+    output.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(dir=output, prefix=time.strftime("%Y%m%d-%H%M%S-")))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group()
@@ -249,6 +260,9 @@ def main():
     parser.add_argument("--checkout", type=Path, default=ROOT)
     parser.add_argument("--workflow", type=Path)
     parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--output-dir", type=Path,
+                        help="parent for a new run directory (default: $XDG_STATE_HOME/baton/evals "
+                             "or ~/.local/state/baton/evals)")
     args = parser.parse_args()
     if args.live is not None and (not args.live.strip() or not os.environ.get("OPENAI_API_KEY")):
         parser.error("live sampling requires a model and OPENAI_API_KEY")
@@ -280,9 +294,10 @@ def main():
             return model_action(visible, trace, usage, args.live, args.effort)
         return scripted(visible, trace, args.guess)
 
-    output = ROOT / "experiments/evals"
-    output.mkdir(exist_ok=True, parents=True)
-    run = Path(tempfile.mkdtemp(dir=output, prefix=time.strftime("%Y%m%d-%H%M%S-")))
+    try:
+        run = create_run_directory(args.output_dir)
+    except (OSError, RuntimeError) as error:
+        parser.error(f"cannot create evaluation run directory: {error}")
     print(run, flush=True)
     rows = []
     observed = model_ids(baseline)

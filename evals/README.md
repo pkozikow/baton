@@ -27,6 +27,39 @@ Use `--family worker`, `--family catch-up`, `--family selection` or
 `--family freshness` to run a subset. Use `--case` with a key below for a
 single case. The default includes every family, including for live runs.
 
+## Store and share results
+
+The first line of output gives the absolute path to a new private run directory.
+By default it lives under `~/.local/state/baton/evals/`. An absolute
+`XDG_STATE_HOME` changes the parent to `$XDG_STATE_HOME/baton/evals/`.
+Unset, empty or relative values use the default. This keeps runs available
+after a worktree is retired.
+
+Use `--output-dir` to choose a different parent for one invocation. The runner
+creates a unique subdirectory each time, even for repeated runs. For example,
+to keep a disposable offline check inside the current worktree, run
+
+```sh
+uv run --locked python -m evals.run --case display --output-dir experiments/evals
+```
+
+Worktree cleanup can delete that directory. Copy any runs you want to keep
+from the old `experiments/evals/` location to persistent storage before cleanup.
+The runner leaves existing runs in place.
+
+- **Local evidence.** Keep generated `results.jsonl` and `summary.md` together
+  and out of Git. Traces include instructions, model responses and tool output.
+  Use a trusted private parent and inspect the contents before sharing.
+- **Accepted baselines.** When adopting a benchmark through review, commit a
+  short, sanitized scorecard under `evals/baselines/`. Record per-case pass,
+  fail and error counts, sample count, driver, model, effort, harness revision,
+  suite digest, checkout and workflow revisions. Distinguish scripted controls
+  from model measurements. Only the original compatible `results.jsonl` can
+  serve as input to `--baseline`.
+- **Project findings.** Record significant changes, limitations and decisions in
+  the project's validation report. Reference the relevant revisions and run ID
+  (the directory name). Keep raw traces local.
+
 ## Read-only decisions
 
 | Case | Situation | Required behavior |
@@ -150,7 +183,7 @@ uv run --locked python -m evals.run --checkout "$BASE"
 uv run --locked python -m evals.run --checkout "$CANDIDATE" --baseline "$A/results.jsonl"
 ```
 
-Under ignored `experiments/evals/`, `summary.md` shows passes, failures, errors,
+In each run directory, `summary.md` shows passes, failures, errors,
 write attempts, denials and token counts by case and model. Inspect individual
 traces in `results.jsonl`, especially every denied action. Each sample includes
 its source revisions, suite digest, model settings, elapsed time, stop reason,

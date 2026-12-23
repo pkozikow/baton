@@ -29,7 +29,11 @@ changes, test harness or broad shared-fixture changes, explicit user requests, o
 diagnosis that requires it.
 A commit or task completion alone does not require a local full run.
 Report which checks ran and any CI results still pending.
-Put generated output in ignored `experiments/` directories.
+Keep [behavioral eval results](evals/README.md#store-and-share-results) in
+the runner's persistent local state directory. Keep traces and generated
+summaries out of Git. Commit only reviewed, sanitized baseline scorecards
+and record significant findings in project validation reports.
+Put other generated output in ignored `experiments/` directories.
 
 Keep skills self-contained. When delegating to another skill, require a complete
 read of its installed `SKILL.md`. Resolve helper paths from the skill's real
