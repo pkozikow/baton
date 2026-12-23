@@ -424,26 +424,25 @@ def scan(manager: Any, projects: list[dict[str, Any]], deadline: float) -> dict[
     for record in temporary:
         if (uuid := record["uuid"]) in results:
             temporary_by_project[uuid].append(record)
-    checks = []
-    for project in projects:
-        uuid = project["uuid"]
-        result = results[uuid]
-        _board(manager, project, deadline, result)
-        saved, saved_partial = _run_records(manager.artifact_directory(project), saved=True,
-                                            deadline=min(deadline, time.monotonic() + _CHILD_TIMEOUT))
-        runs = {record["id"]: record for record in temporary_by_project[uuid]}
-        for record in saved:
-            if record["uuid"] in (None, uuid):
-                runs[record["id"]] = record
-            else:
-                saved_partial = True
-        partial = temp_partial or saved_partial
-        if partial:
-            result["unknown"].append(f"Review run scan incomplete · {result['observed_at']}")
-        for check in _review_checks(project, result, list(runs.values()), deadline, partial):
-            checks.append((result, check))
     with ThreadPoolExecutor(max_workers=4) as pool:
-        pending = [(result, pool.submit(check)) for result, check in checks]
+        pending = []
+        for project in projects:
+            uuid = project["uuid"]
+            result = results[uuid]
+            _board(manager, project, deadline, result)
+            saved, saved_partial = _run_records(manager.artifact_directory(project), saved=True,
+                                                deadline=min(deadline, time.monotonic() + _CHILD_TIMEOUT))
+            runs = {record["id"]: record for record in temporary_by_project[uuid]}
+            for record in saved:
+                if record["uuid"] in (None, uuid):
+                    runs[record["id"]] = record
+                else:
+                    saved_partial = True
+            partial = temp_partial or saved_partial
+            if partial:
+                result["unknown"].append(f"Review run scan incomplete · {result['observed_at']}")
+            for check in _review_checks(project, result, list(runs.values()), deadline, partial):
+                pending.append((result, pool.submit(check)))
         for result, future in pending:
             _record_review(result, future.result())
     return results

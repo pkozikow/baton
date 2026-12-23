@@ -163,6 +163,26 @@ class AttentionTest(unittest.TestCase):
             self.assertEqual(len(result["attention"]), 1)
         writer.close()
 
+    def test_branch_check_overlaps_next_project_board_read(self) -> None:
+        later = dict(self.project, uuid="later", repos=[])
+        rendezvous = threading.Barrier(2)
+        head = attention._head
+        board = attention._board
+
+        def read_head(repo: dict, entry: dict, deadline: float) -> str | None:
+            rendezvous.wait(timeout=3)
+            return head(repo, entry, deadline)
+
+        def read_board(manager: Manager, project: dict, deadline: float, result: dict) -> None:
+            if project is later:
+                rendezvous.wait(timeout=3)
+            else:
+                board(manager, project, deadline, result)
+
+        with patch.object(attention, "_head", read_head), patch.object(attention, "_board", read_board):
+            results = attention.scan(self.manager, [self.project, later], time.monotonic() + 5)
+        self.assertEqual(results[self.project["uuid"]]["reviews"][0]["status"], "no qualifying review")
+
     def test_parallel_branch_checks_preserve_order_and_deadline(self) -> None:
         self.repo["members"] = [dict(self.repo, branch=f"other-{i}") for i in range(3)]
         barrier = threading.Barrier(4)
