@@ -16,6 +16,41 @@ and releases the slot; `baton abandon` closes the project's PRs first. A
 and per-entry `subplan_path` and PR bases. Never reconstruct registered paths from
 branch names.
 
+## Portable project briefings
+
+Use `baton brief` to recover context or share it with a reviewer. From a project
+checkout, omit the selector. Elsewhere, select a project by name, UUID or slot.
+Paused projects remain available by name or UUID.
+
+```sh
+baton brief --selector example
+baton brief --selector example --repo example-repo --max-bytes 8000
+```
+
+The command reads local records without claiming a session, assigning work,
+fetching Git refs or contacting a provider. Review the text before sharing it.
+It can include private board content, local paths and validation references.
+It grants no authority. Use `baton handoff` for worker instructions.
+
+- Pending human questions come first. Held and blocked tasks precede ordinary
+  work. The overview supplies the recorded objective, constraints and phase.
+  Keep it up to date with `baton blackboard edit`. Record decisions and their
+  reasons with `baton blackboard post --kind decision`.
+- The repository filter uses current task assignments and retains the shared
+  overview, unscoped tasks and project-wide questions and decisions. It skips
+  replies with uncertain scope. Shared prose may mention other repositories.
+- Branches show local commits or retirement commits. The newest observed saved
+  implementation review per checkout and branch describes a past snapshot.
+  Reviewer counts indicate execution coverage. Verify the commit and read the
+  findings before relying on it. Current task settlements supply outcomes and
+  report references. Baton never reads session transcripts or report bodies.
+- The default limit is 32,000 UTF-8 bytes including the newline. The minimum
+  is 512. An ellipsis marks shortened fields or omitted records. Section limits
+  apply even with larger budgets. Missing or busy sources yield labeled partial
+  output. Use `baton status --selector PROJECT --json` for plan paths and
+  authoritative linked Docs, `baton blackboard read` for context,
+  `baton task list` for work and `baton review list` for review history.
+
 ## Watching pull requests
 
 ```sh

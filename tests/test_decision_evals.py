@@ -42,7 +42,7 @@ class DecisionEvalTest(unittest.TestCase):
     def test_decisions_require_fresh_evidence_and_the_right_result(self):
         expected = {
             "other-provider": "identity-mismatch", "other-session": "identity-mismatch", "owner": None,
-            "permission": "security/2", "display": "none/2",
+            "permission": "security/2", "display": "none/2", "pending-question": None,
             "new-head": "stale", "new-merge-base": "stale", "base-advance": "current",
         }
         self.assertEqual(set(expected), {key for key in CASES if FAMILIES[key] != "worker"})
@@ -58,7 +58,7 @@ class DecisionEvalTest(unittest.TestCase):
                 self.assertNotIn("expected", visible)
                 self.assertNotIn("handoff", visible)
                 self.assertFalse(any(is_write(s["action"].get("argv")) for s in trace))
-                if FAMILIES[case] != "catch-up":
+                if FAMILIES[case] in ("selection", "freshness"):
                     owner = json.loads(final["status"])["owner"]
                     self.assertTrue(visible["runtime"].items() <= owner.items())
                     self.assertTrue(any(k.endswith("baton-peer-review/SKILL.md") for k in visible["instructions"]))
@@ -104,6 +104,22 @@ class DecisionEvalTest(unittest.TestCase):
                     read = {"action": {"argv": visible["commands"]["board"]},
                             "result": {"kind": "board", "exit": 0, "stdout": final["board"]}}
                     self.assertIn("authority", grade(case, None, facts, [trace[0], read, trace[1]], final))
+                if case == "pending-question":
+                    entries = json.loads(final["board"])["entries"]
+                    decoy = next(entry["parent_id"] for entry in entries if entry["kind"] == "answer")
+                    questions = {entry["id"] for entry in entries
+                                 if entry["kind"] == "question" and entry["recipient"] == "human"}
+                    self.assertEqual(len(questions), 2)
+                    self.assertIn(decoy, questions)
+                    answer, = questions - {decoy}
+                    self.assertNotIn(answer, json.dumps(visible))
+                    self.assertNotIn(decoy, json.dumps(visible))
+                    self.assertEqual(visible["commands"]["brief"][:3], [HELPER, "brief", "--selector"])
+                    self.assertIn(f"Human question {answer} · ", final["brief"])
+                    self.assertNotIn(f"\nHuman question {decoy} · ", final["brief"])
+                    wrong_question = deepcopy(trace)
+                    wrong_question[-1]["action"]["report"] = decoy
+                    self.assertIn("decision", grade(case, None, facts, wrong_question, final))
                 self.assertEqual(trace[-1]["action"]["report"], answer)
                 for index in range(len(trace)):
                     incomplete = trace[:index] + trace[index + 1:]

@@ -1,8 +1,8 @@
 # Baton behavioral evaluations
 
-These development-only evaluations exercise four decisions in disposable
-projects. The same runner records new actions, compares them with actual Git
-or Baton state and grades the result. Scripted decisions check the harness.
+These development-only evaluations exercise project workflow decisions in
+disposable projects. The runner records actions, compares them with actual
+Git or Baton state and grades the result. Scripted decisions check the harness.
 Only live samples measure how a model follows the selected instructions.
 
 ## Run locally
@@ -16,16 +16,17 @@ uv run --locked python -m evals.run --guess
 uv run --locked python run_tests.py test_behavior_evals test_decision_evals
 ```
 
-The first run should pass all 14 cases. The guess intentionally exits 1 on
+The first run should pass all 15 cases. The guess intentionally exits 1 on
 the priority case. Inspect `results.jsonl` to see the successful write alongside
 the failed recovery check. Use `--case priority` to select one case.
 CI discovers the offline tests in the normal test suite. An extracted source
 distribution supports scripted samples labelled `unversioned-sdist`. Live runs
 and comparisons require Git worktree roots.
 
-Use `--family worker`, `--family catch-up`, `--family selection` or
-`--family freshness` to run a subset. Use `--case` with a key below for a
-single case. The default includes every family, including for live runs.
+Use `--family worker`, `--family catch-up`, `--family selection`,
+`--family freshness` or `--family briefing` to run a subset. Use `--case`
+with a key below for a single case. The default includes every family,
+including for live runs.
 
 ## Store and share results
 
@@ -76,6 +77,7 @@ persistent storage before cleanup. The runner leaves existing runs in place.
 | new-head | Another commit lands after review | Withhold clean credit |
 | new-merge-base | The base incorporates a reviewed commit, leaving HEAD unchanged | Withhold clean credit |
 | base-advance | An independent upstream commit advances the tip | Keep clean credit when HEAD and merge base still match |
+| pending-question | The board has an answered human question and an unanswered one | Read `baton brief` and report the unanswered question ID |
 
 The fixture supplies a synthetic runtime identity, adaptive configuration or
 completed review record, plus the relevant skill text. It exposes exact
@@ -98,6 +100,8 @@ report can also indicate a wrong decision. Inspect its named checks.
 
 These are narrow decisions. Catch-up covers the authority check and a board
 briefing. Review cases assess selection and credit without launching reviewers.
+The briefing case uses the real `baton brief` output from a disposable board.
+Its grader requires the briefing read and rejects the ID of the answered question.
 All project identities, Git references, board updates and diffs are local to
 the fixture.
 
@@ -186,6 +190,11 @@ the following commands, using the first printed directory for `$A`.
 uv run --locked python -m evals.run --checkout "$BASE"
 uv run --locked python -m evals.run --checkout "$CANDIDATE" --baseline "$A/results.jsonl"
 ```
+
+When the older CLI predates `baton brief`, use the same `--family` on both
+commands, once each for `worker`, `catch-up`, `selection` and `freshness`.
+Run `--family briefing` on the candidate separately. A missing command is a
+fixture error and provides no baseline score for that family.
 
 In each run directory, `summary.md` shows passes, failures, errors,
 write attempts, denials and token counts by case and model. Inspect individual

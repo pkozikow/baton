@@ -20,7 +20,7 @@ from ..artifacts import open_artifact, read_artifact, unsafe_artifact_path
 from ..blackboard_sqlite import SQLiteBlackboard, unanswered_questions
 from ..errors import ProjectError
 from ..manifest import entries
-from ..review_records import (RECORD, RECORD_LIMIT, RUN_DIRECTORY_KINDS, coverage, effective_status,
+from ..review_records import (RECORD, RECORD_LIMIT, RUN_DIRECTORY_KINDS, RUN_ID, coverage, effective_status,
                               temporary_root, validate_record)
 from ..status import comparison_bases
 from ..tasks import task_observation
@@ -93,13 +93,15 @@ def _head(repo: dict[str, Any], entry: dict[str, Any], deadline: float) -> str |
         return None
 
 
-def branch_status(repo: dict[str, Any], deadline: float, only: str | None = None) -> dict[str, tuple[str | None, str | None]]:
+def branch_status(repo: dict[str, Any], deadline: float, only: str | set[str] | None = None) -> dict[str, tuple[str | None, str | None]]:
     """Expected PR base and verified local tip for each live branch."""
+    if isinstance(only, str):
+        only = {only}
     bases = _base_status(repo, deadline, check_ancestry=False)
     branches = {}
     for entry in entries(repo):
         branch = entry["branch"]
-        if only is not None and only != branch:
+        if only is not None and branch not in only:
             continue
         base = bases[branch]
         branches[branch] = base["pr_base"] if base["base_reliable"] else None, _head(repo, entry, deadline)
@@ -235,7 +237,8 @@ def review_metadata(record: dict[str, Any]) -> dict[str, Any]:
             "coverage": coverage(record), "successful": any(r.get("status") == "succeeded" for r in record["reviewers"])}
 
 
-def _run_records(root: Path, *, saved: bool, deadline: float) -> tuple[list[dict[str, Any]], bool]:
+def _run_records(root: Path, *, saved: bool, deadline: float,
+                 implementation_only: bool = False) -> tuple[list[dict[str, Any]], bool]:
     if time.monotonic() >= deadline:
         return [], True
     try:
@@ -259,6 +262,8 @@ def _run_records(root: Path, *, saved: bool, deadline: float) -> tuple[list[dict
                     break
                 candidate = (not entry.name.startswith(".") if saved else
                              entry.name.startswith(tuple(f"{kind}." for kind in RUN_DIRECTORY_KINDS)))
+                if implementation_only and (match := RUN_ID.fullmatch(entry.name)) and match[1] != "implementation":
+                    continue
                 if candidate:
                     try:
                         if saved and entry.is_file(follow_symlinks=False):
@@ -318,6 +323,11 @@ def _run_order(run: dict[str, Any], field: str) -> tuple[float, str]:
         return date.replace(tzinfo=timezone.utc).timestamp(), run["id"]
     except (ValueError, OSError, OverflowError):
         return 0.0, run["id"]
+
+
+def saved_reviews(root: Path, deadline: float) -> tuple[list[dict[str, Any]], bool]:
+    records, partial = _run_records(root, saved=True, deadline=deadline, implementation_only=True)
+    return sorted(records, key=lambda run: _run_order(run, "finished"), reverse=True), partial
 
 
 def _review_attempts(records: list[dict[str, Any]], branches: set[tuple[str, str]], deadline: float,

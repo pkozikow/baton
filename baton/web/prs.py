@@ -60,7 +60,7 @@ def _run(args: list[str], cwd: Path, timeout: float) -> tuple[int, str]:
     try:
         try:
             output, _ = process.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
             _kill(process)
             process.communicate()
             raise

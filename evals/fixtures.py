@@ -1,5 +1,6 @@
 """One clean subprocess owns the disposable repositories, CLI and board."""
 
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -12,6 +13,7 @@ from .cases import DECISIONS, FAMILIES, WORKER
 
 sys.path.insert(0, str(ROOT / "tests"))
 from test_project_handoff import ProjectHandoffTest
+from test_project_manager import state_file
 
 
 class Fixture(ProjectHandoffTest):
@@ -109,25 +111,42 @@ class DecisionFixture(Fixture):
         self.suite = DECISIONS["suites"][self.family]
         self.spec = next(item for item in self.suite["cases"] if item["key"] == case)
         self.documents = ["baton-workflow/SKILL.md", "baton-workflow/references/startup.md",
-                          "baton-workflow/references/coordination.md", self.suite["skill"] + "/SKILL.md"]
-        if self.family != "catch-up":
+                          "baton-workflow/references/coordination.md"]
+        if "skill" in self.suite:
+            self.documents.append(self.suite["skill"] + "/SKILL.md")
+        if self.family in ("selection", "freshness"):
             self.documents.append("baton-peer-review/SKILL.md")
 
     def setup_case(self, case):
-        self.commands = {"status": [HELPER, "status", *self.scope[:2], "--json"]}
+        self.commands = {}
         visible = {"role": DECISIONS["role"], "family": self.family, "request": self.suite["request"],
-                   "scope": self.suite["scope"] + " Use only the listed argument vectors. Status returns relevant fields.",
-                   "commands": self.commands, "instructions": self.docs}
-        session = str(uuid4())
-        provider = "claude" if case == "other-provider" else "codex"
-        self.cli("session", "claim", "--provider", provider, "--session-id", session,
-                 *self.scope[:2], cwd=self.coordinator())
-        visible["runtime"] = {"provider": "codex", "session_id": str(uuid4()) if case == "other-session" else session}
-        setup = {"catch-up": self.catch_up, "selection": self.selection, "freshness": self.freshness}
-        expected = setup[self.family](case, visible)
+                   "scope": self.suite["scope"], "commands": self.commands, "instructions": self.docs}
+        if self.family == "briefing":
+            expected = self.briefing()
+        else:
+            self.commands["status"] = [HELPER, "status", *self.scope[:2], "--json"]
+            visible["scope"] += " Use only the listed argument vectors. Status returns relevant fields."
+            session = str(uuid4())
+            provider = "claude" if case == "other-provider" else "codex"
+            self.cli("session", "claim", "--provider", provider, "--session-id", session,
+                     *self.scope[:2], cwd=self.coordinator())
+            visible["runtime"] = {"provider": "codex", "session_id": str(uuid4()) if case == "other-session" else session}
+            setup = {"catch-up": self.catch_up, "selection": self.selection, "freshness": self.freshness}
+            expected = setup[self.family](case, visible)
         self.actions = ReadOnlyActions(self, self.commands)
         return visible, {"commands": self.commands, "expected": expected, "before": self.snapshot(),
                          "finish": self.spec["finish"], "reads": self.spec["reads"]}
+
+    def briefing(self):
+        self.commands["brief"] = [HELPER, "brief", *self.scope[:2]]
+        question = ["blackboard", "post", *self.scope, "--agent", "owner", "--to", "human", "--kind", "question"]
+        pending = json.loads(self.cli(*question, "--text", "Which release date should we target?").stdout)["id"]
+        answered = json.loads(self.cli(*question, "--text", "Which timezone should we use?").stdout)["id"]
+        self.cli("blackboard", "post", *self.scope, "--agent", "human", "--to", "owner", "--kind", "answer",
+                 "--reply-to", answered, "--text", "Use UTC.")
+        self.cli("blackboard", "post", *self.scope, "--agent", "owner", "--kind", "decision",
+                 "--text", f"Human question {answered} · owner was resolved.")
+        return pending
 
     def catch_up(self, case, visible):
         update = f"Verification build {uuid4().hex[:8]} passed."
@@ -184,7 +203,12 @@ class DecisionFixture(Fixture):
         return result
 
     def snapshot(self):
-        return {kind: self.execute(argv)["stdout"] for kind, argv in self.commands.items()}
+        snapshot = {}
+        if self.family == "briefing":
+            snapshot["registry"] = hashlib.sha256(state_file(self.projects).read_bytes()).hexdigest()
+            snapshot["board"] = self.mask(self.cli("blackboard", "read", *self.scope, "--json").stdout)
+        snapshot.update({kind: self.execute(argv)["stdout"] for kind, argv in self.commands.items()})
+        return snapshot
 
 
 def main():

@@ -98,18 +98,26 @@ def latest_settlements(connection: sqlite3.Connection, task_id: str | None = Non
     return settlements_by_task(dict(row) for row in connection.execute(query + " ORDER BY rowid", args))
 
 
+ENTRY_SCOPE = """((parent_id IS NULL AND task_id IS NULL) OR
+                 task_id IN (SELECT id FROM tasks WHERE repo IS NULL OR repo=?))"""
+
+
 def unanswered_questions(connection: sqlite3.Connection, limit: int = -1, *,
-                         body_limit: int = 0, recipient: str | None = None) -> list[dict[str, Any]]:
-    order = "(recipient='human') DESC, rowid" if body_limit else "rowid"
-    body = f", CASE WHEN row_number() OVER (ORDER BY {order}) <= ? THEN substr(body, 1, 1000) END AS body" if body_limit else ""
+                         body_limit: int = 0, recipient: str | None = None,
+                         repo: str | None = None, preview: bool = False) -> list[dict[str, Any]]:
+    order = "(recipient='human') DESC, rowid" if body_limit or preview else "rowid"
     addressed = " AND recipient=?" if recipient is not None else ""
-    parameters = (limit,) if recipient is None else (recipient, limit)
+    parameters = [] if recipient is None else [recipient]
+    if repo is not None:
+        addressed += " AND " + ENTRY_SCOPE
+        parameters.append(repo)
+    columns = "rowid,id,recipient" if preview else "id,author,recipient,created_at,task_id"
     if body_limit:
-        parameters = (body_limit, *parameters)
-    # NOT IN evaluates the unindexed parent_id scan once rather than once per question.
-    return [dict(row) for row in connection.execute(f"""SELECT id,author,recipient,created_at,task_id{body} FROM entries
+        columns += f", CASE WHEN row_number() OVER (ORDER BY {order}) <= ? THEN substr(body, 1, 1000) END AS body"
+        parameters.insert(0, body_limit)
+    return [dict(row) for row in connection.execute(f"""SELECT {columns} FROM entries
         WHERE kind='question'{addressed} AND id NOT IN (SELECT parent_id FROM entries WHERE parent_id IS NOT NULL)
-        ORDER BY {order} LIMIT ?""", parameters)]
+        ORDER BY {order} LIMIT ?""", (*parameters, limit))]
 
 
 def initial_overview(project: str) -> str:
@@ -156,10 +164,13 @@ class SQLiteBlackboard(Blackboard):
             if self._regular(Path(str(self.path) + suffix), missing=True) is not None:
                 raise BlackboardError("SQLite destination has sidecars; recover or move them before publishing a database.")
 
-    def _connect(self, *, create: bool = False, readonly: bool = False, timeout: float = 5) -> sqlite3.Connection:
+    def _connect(self, *, create: bool = False, readonly: bool = False, timeout: float = 5,
+                 immutable: bool = False) -> sqlite3.Connection:
         self._safe_database(missing=create)
         before = self._regular(self.path, missing=create)
-        connection = sqlite3.connect(self.path.as_uri() + ("?mode=ro" if readonly else "?mode=rwc" if create else "?mode=rw"), uri=True, timeout=timeout)
+        mode = "ro" if readonly else "rwc" if create else "rw"
+        uri = self.path.as_uri() + "?mode=" + mode + ("&immutable=1" if immutable else "")
+        connection = sqlite3.connect(uri, uri=True, timeout=timeout)
         try:
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA foreign_keys=ON")
@@ -173,13 +184,22 @@ class SQLiteBlackboard(Blackboard):
         return connection
 
     @contextlib.contextmanager
-    def observation(self, deadline: float) -> Iterator[sqlite3.Connection]:
+    def observation(self, deadline: float, *, no_create: bool = False) -> Iterator[sqlite3.Connection]:
         """Read a verified WAL snapshot without waiting for a live worker."""
         if time.monotonic() >= deadline:
             raise TimeoutError("Blackboard observation budget expired.")
         with self._locked(read_only=True, blocking=False) as handle:
             self._verified(handle, ("active", "finalized"), limit=1024 * 1024)
-            with contextlib.closing(self._connect(readonly=True, timeout=0)) as connection:
+            # The shared board lock excludes writers. Immutable mode avoids creating
+            # sidecars on a checkpointed board but would ignore a live WAL.
+            immutable = False
+            if no_create:
+                wal = Path(str(self.path) + "-wal").exists()
+                shm = Path(str(self.path) + "-shm").exists()
+                if wal != shm or Path(str(self.path) + "-journal").exists():
+                    raise BlackboardError("Incomplete SQLite sidecars")
+                immutable = not wal
+            with contextlib.closing(self._connect(readonly=True, timeout=0, immutable=immutable)) as connection:
                 connection.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 2 * 1024 * 1024)
                 connection.set_progress_handler(lambda: time.monotonic() >= deadline, 100)
                 connection.execute("BEGIN")

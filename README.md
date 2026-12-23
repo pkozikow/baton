@@ -80,9 +80,13 @@ and CLI-only installs.
 cd <slots_root>/p1                      # default ~/dev/baton-wt
 baton create example --repos example-repo /absolute/path/to/other-repo
 baton status --json                     # authoritative paths for this project
+baton brief                             # portable context for a fresh reader
 baton handoff --agent worker --repo example-repo   # worker paths and rules
 baton session start --provider claude   # start the owner in the stable coordinator
 ```
+
+[Portable project briefings](docs/projects.md#portable-project-briefings) can include
+private board text and local paths. Check the output before sharing it.
 
 `baton init` creates ten coordinator slots, `p1` through `p10`. New projects have
 a stable coordinator worktree that stays in place when their slot changes. Each
