@@ -1,7 +1,10 @@
 from collections import Counter
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -11,7 +14,8 @@ from evals.actions import Actions, requests_handoff
 from evals.cases import FAMILIES
 from evals.driver import ProviderError, model_action, scripted
 from evals.graders import grade
-from evals.run import CASES, counts, environment, read_baseline, revisions, sample, samples, summarize
+from evals.run import (CASES, counts, create_run_directory, default_output_directory, environment, git, read_baseline,
+                       revisions, sample, samples, suite_digest, summarize)
 
 
 def correct(visible, trace, usage):
@@ -20,6 +24,82 @@ def correct(visible, trace, usage):
 
 def regrade(row):
     return grade("answered", row["setup"]["handoff"], row["facts"], row["trace"], row["final"])
+
+
+class EvalOutputTest(unittest.TestCase):
+    def test_state_home_requires_an_absolute_path(self):
+        for value in ("", "relative"):
+            self.assertEqual(default_output_directory(value), Path.home() / ".local/state/baton/evals")
+        self.assertEqual(default_output_directory("/other state"), Path("/other state/baton/evals"))
+
+    def test_output_directory_matching_source_glob_does_not_change_suite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "evals/run.py"
+            source.parent.mkdir()
+            source.write_text("before")
+            initial = suite_digest(root)
+            run = create_run_directory(root / "evals/__pycache__/reports.py", set())
+            (run / "results.jsonl").write_text("{}")
+            self.assertEqual(suite_digest(root), initial)
+            source.write_text("after")
+            self.assertNotEqual(suite_digest(root), initial)
+
+    def test_in_tree_output_must_be_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            git(root, "init", "-q")
+            (root / ".gitignore").write_text("experiments/\n")
+            for name in ("results", ":(top)experiments"):
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, "ignored directory"):
+                    create_run_directory(root / name, {root})
+                self.assertFalse((root / name).exists())
+            parent = root / "experiments/evals"
+            first = create_run_directory(parent, {root})
+            second = create_run_directory(parent, {root})
+            self.assertEqual(first.parent, parent)
+            self.assertNotEqual(first, second)
+
+    def test_mixed_case_worktree_alias_cannot_bypass_ignore_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "Repo"
+            root.mkdir()
+            git(root, "init", "-q")
+            alias = root.with_name("REPO")
+            if not alias.exists() or not alias.samefile(root):
+                self.skipTest("requires a case-insensitive filesystem")
+            with self.assertRaisesRegex(ValueError, "ignored directory"):
+                create_run_directory(alias / "results", {root})
+            self.assertFalse((root / "results").exists())
+            git(root, "config", "core.ignorecase", "false")
+            (root / ".gitignore").write_text("reports/\n")
+            (root / "Reports").mkdir()
+            with self.assertRaisesRegex(ValueError, "on-disk spelling"):
+                create_run_directory(root / "reports", {root})
+            self.assertEqual(list((root / "Reports").iterdir()), [])
+
+    def test_cli_writes_private_reports_and_checks_output_before_sampling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            command = [sys.executable, "-m", "evals.run", "--case", "display"]
+            env = dict(os.environ, HOME=str(home))
+            env.pop("XDG_STATE_HOME", None)
+            result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            run = Path(result.stdout.splitlines()[0])
+            self.assertEqual(run.parent, home / ".local/state/baton/evals")
+            for path in (run.parent.parent, run.parent, run, run / "results.jsonl", run / "summary.md"):
+                self.assertEqual(path.stat().st_mode & 0o077, 0)
+            self.assertEqual(json.loads((run / "results.jsonl").read_text())["status"], "pass")
+            self.assertIn(CASES["display"], (run / "summary.md").read_text())
+
+            blocked = home / "file"
+            blocked.touch()
+            result = subprocess.run(command + ["--output-dir", str(blocked)], cwd=ROOT, env=env,
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("cannot create", result.stderr)
+            self.assertEqual(result.stdout, "")
 
 
 class WorkerEvalTest(unittest.TestCase):

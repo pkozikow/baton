@@ -2,7 +2,7 @@
 
 import argparse
 from collections import Counter
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from functools import cache
 import hashlib
 import json
@@ -134,26 +134,34 @@ def sample(case, decide, checkout=ROOT, workflow=ROOT):
     return row
 
 
+def git(path, *args):
+    return subprocess.check_output(["git", "-c", "core.fsmonitor=false", "-C", str(path), *args],
+                                   env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1",
+                                        "GIT_CONFIG_GLOBAL": os.devnull, "GIT_OPTIONAL_LOCKS": "0"},
+                                   text=True, timeout=10).strip()
+
+
+def suite_digest(root):
+    digest = hashlib.sha256()
+    for name in sorted([*root.glob("evals/**/*.py"), *root.glob("evals/cases/*.json"),
+                        *root.glob("tests/test_project_*.py")]):
+        if name.is_dir():
+            continue
+        digest.update(str(name.relative_to(root)).encode())
+        digest.update(name.read_bytes())
+    return digest.hexdigest()
+
+
 def revisions(checkout, workflow):
     @cache
     def revision(path):
-        def git(*args):
-            return subprocess.check_output(["git", "-c", "core.fsmonitor=false", "-C", str(path), *args],
-                                           env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1",
-                                                "GIT_CONFIG_GLOBAL": os.devnull, "GIT_OPTIONAL_LOCKS": "0"},
-                                           text=True, timeout=10).strip()
         if not (path / ".git").exists() and (path / "PKG-INFO").is_file():
             return "unversioned-sdist"
-        if Path(git("rev-parse", "--show-toplevel")).resolve() != path:
+        if Path(git(path, "rev-parse", "--show-toplevel")).resolve() != path:
             raise ValueError("Expected a Git worktree root")
-        return git("rev-parse", "HEAD") + ("-dirty" if git("status", "--porcelain") else "")
+        return git(path, "rev-parse", "HEAD") + ("-dirty" if git(path, "status", "--porcelain") else "")
 
-    digest = hashlib.sha256()
-    for name in sorted([*ROOT.glob("evals/**/*.py"), *ROOT.glob("evals/cases/*.json"),
-                        *ROOT.glob("tests/test_project_*.py")]):
-        digest.update(str(name.relative_to(ROOT)).encode())
-        digest.update(name.read_bytes())
-    return {"harness": revision(ROOT), "suite": digest.hexdigest(),
+    return {"harness": revision(ROOT), "suite": suite_digest(ROOT),
             "checkout": revision(checkout), "workflow": revision(workflow)}
 
 
@@ -236,6 +244,51 @@ def samples(cases, meta, decide, checkout, workflow):
                 return
 
 
+def default_output_directory(state_home):
+    state = Path(state_home)
+    if not state.is_absolute():
+        state = Path.home() / ".local/state"
+    return state / "baton/evals"
+
+
+def create_run_directory(output, roots):
+    parent = (output or default_output_directory(os.environ.get("XDG_STATE_HOME", ""))).expanduser().resolve()
+    # A visible results file would invalidate the recorded revision after the first sample.
+    # Path.resolve() preserves aliases on case-insensitive filesystems.
+    ancestors = [p for p in (parent, *parent.parents) if p.exists()]
+    for root in roots:
+        if not (root / ".git").exists():
+            continue
+        alias = next((p for p in ancestors if p.samefile(root)), None)
+        if alias is None:
+            continue
+        # Git can match ignore rules case-sensitively even on a case-folding volume.
+        for part in ancestors[:ancestors.index(alias)]:
+            if part.name not in os.listdir(part.parent):
+                raise ValueError(f"use the on-disk spelling of {part}")
+        try:
+            # A leading ./ keeps names such as :(top)experiments literal.
+            git(root, "check-ignore", "-q", "--", f"./{parent.relative_to(alias)}/")
+        except subprocess.CalledProcessError:
+            raise ValueError(f"choose an ignored directory or a path outside {root}") from None
+    if output is None:
+        parent.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(dir=parent, prefix=time.strftime("%Y%m%d-%H%M%S-")))
+
+
+def open_reports(run, stack):
+    # Open both files exclusively against the same directory before any paid calls.
+    directory = os.open(run, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    stack.callback(os.close, directory)
+
+    def opener(name, flags):
+        return os.open(name, flags, 0o600, dir_fd=directory)
+
+    return (stack.enter_context(open("results.jsonl", "x", opener=opener)),
+            stack.enter_context(open("summary.md", "x", opener=opener)))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group()
@@ -249,6 +302,9 @@ def main():
     parser.add_argument("--checkout", type=Path, default=ROOT)
     parser.add_argument("--workflow", type=Path)
     parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--output-dir", type=Path,
+                        help="parent for a new run directory (default: $XDG_STATE_HOME/baton/evals "
+                             "or ~/.local/state/baton/evals)")
     args = parser.parse_args()
     if args.live is not None and (not args.live.strip() or not os.environ.get("OPENAI_API_KEY")):
         parser.error("live sampling requires a model and OPENAI_API_KEY")
@@ -280,13 +336,15 @@ def main():
             return model_action(visible, trace, usage, args.live, args.effort)
         return scripted(visible, trace, args.guess)
 
-    output = ROOT / "experiments/evals"
-    output.mkdir(exist_ok=True, parents=True)
-    run = Path(tempfile.mkdtemp(dir=output, prefix=time.strftime("%Y%m%d-%H%M%S-")))
-    print(run, flush=True)
     rows = []
     observed = model_ids(baseline)
-    with (run / "results.jsonl").open("w") as results:
+    with ExitStack() as stack:
+        try:
+            run = create_run_directory(args.output_dir, {ROOT, checkout, workflow})
+            results, summary = open_reports(run, stack)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+            parser.error(f"cannot create evaluation output: {error}")
+        print(run, flush=True)
         for row in samples(cases, meta, decide, checkout, workflow):
             try:
                 current = revisions(checkout, workflow)
@@ -302,7 +360,7 @@ def main():
             print(row["case"], row["sample"], row["status"], row["stop"], *row["failed"], flush=True)
             if row["stop"] in ("revision_drift", "model_drift"):
                 break
-    (run / "summary.md").write_text(summarize(rows, baseline))
+        summary.write(summarize(rows, baseline))
     return 2 if any(r["status"] == "error" for r in rows) else int(any(r["status"] == "fail" for r in rows))
 
 
