@@ -37,6 +37,7 @@ _CHILD_TIMEOUT = 0.5
 LOCAL_GIT = ("env", "GIT_ALLOW_PROTOCOL=", "GIT_ATTR_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1",
              "GIT_GRAFT_FILE=", "GIT_NO_REPLACE_OBJECTS=1", "git")
 _OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+_REF_SYNTAX = re.compile(r"[\x00-\x20\x7f~^:?*\[\\]|\.\.|@\{")
 
 
 def _now() -> str:
@@ -78,23 +79,29 @@ def _base_status(repo: dict[str, Any], deadline: float, *, check_ancestry: bool 
                             ancestor=ancestor if check_ancestry else None)[0]
 
 
-def _head(repo: dict[str, Any], entry: dict[str, Any], deadline: float, git: Callable = _git) -> str | None:
+def _checkout(repo: dict[str, Any], entry: dict[str, Any], deadline: float, git: Callable,
+              *checks: str) -> tuple[str, list[str]] | None:
     path = Path(entry["path"])
 
     try:
         if not path.is_absolute() or unsafe_artifact_path(path):
             return None
         code, output = git(path, deadline, "rev-parse", "--path-format=absolute", "--git-common-dir",
-                            "--show-toplevel", "HEAD", "--symbolic-full-name", "HEAD")
+                            "--show-toplevel", "HEAD", *checks, "--symbolic-full-name", "HEAD")
         if code:
             return None
-        common, root, sha, ref = output.splitlines()
+        common, root, sha, *evidence, ref = output.splitlines()
         if (Path(common).resolve() != Path(repo["common_dir"]) or Path(root).resolve() != path.resolve()
                 or ref != f"refs/heads/{entry['branch']}"):
             return None
-        return sha if _OID.fullmatch(sha) else None
+        return (sha, evidence) if _OID.fullmatch(sha) else None
     except (OSError, ValueError):
         return None
+
+
+def _head(repo: dict[str, Any], entry: dict[str, Any], deadline: float, git: Callable = _git) -> str | None:
+    checkout = _checkout(repo, entry, deadline, git)
+    return checkout[0] if checkout and not checkout[1] else None
 
 
 def branch_status(repo: dict[str, Any], deadline: float, only: str | set[str] | None = None) -> dict[str, tuple[str | None, str | None]]:
@@ -399,9 +406,30 @@ def recorded_branch(run: dict[str, Any]) -> str | None:
     return base
 
 
+def _review_checkout(repo: dict[str, Any], entry: dict[str, Any], ref: str, run: dict[str, Any],
+                     deadline: float) -> tuple[str | None, str | None]:
+    prior, recorded_tip = run.get("head_sha"), run["base_sha"]
+    if (not _OID.fullmatch(prior or "") or not _OID.fullmatch(recorded_tip)
+            or not ref.startswith(("refs/heads/", "refs/remotes/")) or _REF_SYNTAX.search(ref)):
+        return _head(repo, entry, deadline), None
+    checkout = _checkout(repo, entry, deadline, _git, "--is-shallow-repository", "HEAD^{commit}",
+                         ref, ref + "^{commit}", recorded_tip + "^{commit}", prior + "^{commit}",
+                         "--glob=refs/replace/*")
+    if checkout is None:
+        return None, None
+    head, evidence = checkout
+    if len(evidence) != 6:
+        return head, None
+    shallow, head_commit, tip, base_commit, reviewed_base, reviewed_head = evidence
+    if (shallow != "false" or head != head_commit or not _OID.fullmatch(tip) or tip != base_commit
+            or (reviewed_base, reviewed_head) != (recorded_tip, prior)):
+        return head, None
+    return head, tip
+
+
 def review_snapshot(repo: dict[str, Any], entry: dict[str, Any], base: dict[str, Any],
                     run: dict[str, Any] | None, head: str | None, deadline: float, partial: bool,
-                    *, tip: str | None = None, git: Callable = _git) -> dict[str, Any]:
+                    *, tip: str | None = None, dashboard: bool = False, git: Callable = _git) -> dict[str, Any]:
     current = dict(repo=repo["id"], branch=entry["branch"], status="unknown", run_id=None,
                    head=head, reviewed=None, coverage=None, time=None, merge_base=None)
     if run is not None:
@@ -410,7 +438,8 @@ def review_snapshot(repo: dict[str, Any], entry: dict[str, Any], base: dict[str,
         current.update(run_id=run["id"], coverage=run["coverage"],
                        reviewed=recorded_head if isinstance(recorded_head, str) and _OID.fullmatch(recorded_head) else None,
                        time=recorded_start if isinstance(recorded_start, str) else None)
-    if partial or not head or not base["base_reliable"] or base["needs_rebase"] or time.monotonic() >= deadline:
+    if (partial or not head or not base["base_reliable"] or base["needs_rebase"]
+            or (dashboard and tip is None) or time.monotonic() >= deadline):
         return current
     path = Path(entry["path"])
     if not base["base_ref"].startswith(("refs/heads/", "refs/remotes/")):
@@ -436,14 +465,18 @@ def review_snapshot(repo: dict[str, Any], entry: dict[str, Any], base: dict[str,
             return current
         if not _OID.fullmatch(recorded_tip) or len(recorded_tip) != len(head):
             return current
-        for oid in {recorded_tip, prior, tip or base["base_ref"]}:
-            if git(path, deadline, "cat-file", "-t", oid) != (0, "commit"):
+        if not dashboard:
+            for oid in {recorded_tip, prior, tip or base["base_ref"]}:
+                if git(path, deadline, "cat-file", "-t", oid) != (0, "commit"):
+                    return current
+        # A moved HEAD already needs follow-up. The detail view verifies the historical pair before showing a delta.
+        advanced_for_follow_up = dashboard and prior != head and old_base == base["base_ref"] and old_merge == merge_base
+        if (prior, recorded_tip) == (head, tip):
+            if merge_base != old_merge:
                 return current
-        historical = merge_base
-        if (prior, recorded_tip) != (head, tip):
-            code, historical = git(path, deadline, "merge-base", "--all", recorded_tip, prior)
-        if code or historical != old_merge:
-            return current
+        elif not advanced_for_follow_up:
+            if git(path, deadline, "merge-base", "--all", recorded_tip, prior) != (0, old_merge):
+                return current
     if old_base != base["base_ref"] and recorded_tip is None:
         if git(path, deadline, "check-ref-format", "refs/" + old_base)[0]:
             return current
@@ -466,15 +499,17 @@ def review_snapshot(repo: dict[str, Any], entry: dict[str, Any], base: dict[str,
 
 def _freshness(repo: dict[str, Any], entry: dict[str, Any], base: dict[str, Any],
                run: dict[str, Any] | None, deadline: float, partial: bool, live: bool) -> dict[str, Any]:
-    row = review_snapshot(repo, entry, base, run, _head(repo, entry, deadline), deadline, partial)
-    row.pop("merge_base")
-    if run and run.get("base_sha") and row["status"] != "unknown":
-        if not history_available(Path(entry["path"]), deadline):
-            row["status"] = "unknown"
-        elif live:
+    if (run is not None and run.get("base_sha") is not None and base["base_reliable"]
+            and not base["needs_rebase"] and not partial):
+        head, tip = _review_checkout(repo, entry, base["base_ref"], run, deadline)
+        row = review_snapshot(repo, entry, base, run, head, deadline, partial, tip=tip, dashboard=True)
+        if live and row["status"] != "unknown":
             row["delta_available"] = True
             if run.get("object_policy") != "original":
                 row["legacy_objects"] = True
+    else:
+        row = review_snapshot(repo, entry, base, run, _head(repo, entry, deadline), deadline, partial)
+    row.pop("merge_base")
     for key in ("head", "reviewed"):
         if row[key]:
             row[key] = row[key][:12]
