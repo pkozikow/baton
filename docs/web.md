@@ -48,6 +48,14 @@ completed general implementation review covering the whole branch with at least
 one successful reviewer. For older runs without a recorded diff root, only runs
 launched at the checkout root qualify. Check coverage separately.
 No fetch occurs. A matching snapshot says nothing about uncommitted files or approval.
+Select **Changes since review** in a dashboard snapshot or on the Reviews page
+to compare that run with the current committed branch. The comparison runs
+when opened and shows the reviewed and current commit, base and merge base
+alongside the review's focus and coverage. When the snapshots can be compared
+incrementally, it shows commit and line totals and the changed files, including
+renames and binary files. The run must include its base commit. If the base or
+history changed, or evidence is unavailable, the page explains why it cannot
+report incremental changes.
 
 Run `baton web --open --notify` to get desktop summaries without running a second
 command. Only dashboard refreshes request new rounds. The server finishes any
@@ -72,8 +80,10 @@ round in progress when the last tab closes. For unattended waits, see
   `coordination/overview.md` and `coordination/history.md`.
 - **Reviews** (`/project/UUID/reviews`): review runs with kind and focus, start
   time, reviewer coverage and status. Saved runs link to each reviewer's saved
-  output. Unsaved runs (still in the temporary directory) are listed with their
-  path but not linked.
+  output. Completed implementation runs can link to **Changes since review**,
+  which shows the committed delta summary and file list for a qualifying run.
+  Unsaved runs list the temporary directory. Review deltas are computed locally
+  and exclude uncommitted changes and patch text.
 - **Files** (`/project/UUID/files/...`): the artifact directory. Markdown is
   rendered, other UTF-8 text is shown as is, and anything else gets a size notice.
   File URLs mirror the directory layout, so relative links between artifacts work.

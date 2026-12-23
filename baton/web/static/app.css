@@ -148,6 +148,11 @@ body:has(.diagram-viewer[open]) { overflow: hidden; }
 }
 ul.results > li { margin-bottom: 12px; }
 
+.review-delta { overflow-wrap: anywhere; }
+.review-delta code { white-space: pre-wrap; }
+.review-delta .notice p { margin: 4px 0 0; }
+.delta-counts { display: flex; flex-wrap: wrap; gap: 4px 20px; font-variant-numeric: tabular-nums; }
+
 #dashboard-status:empty { display: none; }
 #dashboard-status { color: var(--error); }
 .dashboard-warnings { margin: 0 0 12px; padding-inline-start: 34px; }
