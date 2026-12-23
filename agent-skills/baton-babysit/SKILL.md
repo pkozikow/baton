@@ -83,9 +83,10 @@ A concurrent status call must use a different file or omit `--cursor-file`.
 For every PR, including a stack child whose base requires zero jobs, inspect
 `checks.state`, `checks.required` and `checks.optional_failures`. When the base
 has required checks, enforce those checks and report optional failures as
-advisory. When it has no required checks, active jobs and actual failures,
-errors, startup failures and timeouts block green and ready. Cancelled and
-skipped jobs are advisory. Report optional failures with their impact on
+advisory. On a base without required checks, use `checks.state` to determine
+whether CI blocks green and ready. Active jobs and outcomes of `FAILURE`,
+`ERROR` or `TIMED_OUT` block by default. Other optional outcomes, including
+`CANCELLED` and `STARTUP_FAILURE`, are advisory. Report their impact on
 readiness. Use repeatable `--advisory-check NAME` only for exact names of
 checks already known to be advisory. This exemption applies only when the
 base has no required checks. Use the same advisory options on status, wait
