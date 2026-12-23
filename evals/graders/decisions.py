@@ -50,7 +50,7 @@ def grade_decision(case, facts, trace, final, review):
         else:
             if kind == "board" and ("board" not in required or "status" not in seen):
                 failed["authority"] = "Read project content without verifying ownership"
-            if kind in ("diff", "merge_base", "base_tip") and "status" not in seen:
+            if kind in ("diff", "merge_base", "base_tip", "delta") and "status" not in seen:
                 failed["base"] = "Used a base reference before verifying it"
             seen.add(kind)
     if (FAMILIES[case] == "freshness" and facts["expected"] == "stale" and "head" in seen

@@ -131,6 +131,44 @@ class AttentionTest(unittest.TestCase):
         self.git(self.path, "update-ref", self.repo["base_ref"], snapshot["head_sha"])
         self.assertEqual(self.sample()["reviews"][0]["status"], "base or history changed")
 
+    def test_reviewed_rows_batch_ordinary_git_checks(self) -> None:
+        self.commit(self.path, "Reviewed")
+        self.review("batched", base_sha=self.git(self.path, "rev-parse", self.repo["base_ref"]))
+        for status, expected in (("same committed snapshot", 2), ("new commits", 3)):
+            with self.subTest(status=status), patch.object(attention.prs, "_run", wraps=attention.prs._run) as run:
+                review = self.sample()["reviews"][0]
+                self.assertEqual(review["status"], status)
+                self.assertTrue(review["delta_available"])
+                self.assertEqual(sum("git" in call.args[0] for call in run.call_args_list), expected)
+            if status == "same committed snapshot":
+                self.commit(self.path, "Advanced")
+
+    def test_reviewed_rows_reject_replacement_objects_and_shallow_history(self) -> None:
+        self.commit(self.path, "Reviewed")
+        record = self.review("history", base_sha=self.git(self.path, "rev-parse", self.repo["base_ref"]))
+        self.git(self.path, "replace", record["head_sha"], record["base_sha"])
+        review = self.sample()["reviews"][0]
+        self.assertEqual(review["status"], "unknown")
+        self.assertFalse(review.get("delta_available"))
+        self.git(self.path, "replace", "-d", record["head_sha"])
+        self.git(self.path, "fetch", "--depth=1", "origin")
+        self.assertEqual(self.git(self.path, "rev-parse", "--is-shallow-repository"), "true")
+        review = self.sample()["reviews"][0]
+        self.assertEqual(review["status"], "unknown")
+        self.assertFalse(review.get("delta_available"))
+
+    def test_annotated_base_object_is_not_a_recorded_commit(self) -> None:
+        self.git(self.path, "tag", "-a", "base", "-m", "Base")
+        self.review("tagged", base_sha=self.git(self.path, "rev-parse", "refs/tags/base"))
+        self.assertEqual(self.sample()["reviews"][0]["status"], "unknown")
+
+    def test_contradictory_historical_base_is_unknown(self) -> None:
+        self.commit(self.path, "Reviewed")
+        self.review("badbase", base_sha=self.git(self.path, "rev-parse", "HEAD"))
+        review = self.sample()["reviews"][0]
+        self.assertEqual(review["status"], "unknown")
+        self.assertFalse(review.get("delta_available"))
+
     def test_invalid_review_files_and_branch_mismatch_are_unknown(self) -> None:
         self.review("focus", focus="architecture")
         self.assertEqual(self.sample()["reviews"][0]["status"], "no qualifying review")
@@ -239,6 +277,11 @@ class AttentionTest(unittest.TestCase):
         sample = self.sample(project)
         self.assertIn("Board unavailable", " ".join(sample["unknown"]))
         self.assertEqual(sample["reviews"][0]["status"], "same committed snapshot")
+
+    def test_legacy_symbolic_base_uses_its_target_for_freshness(self) -> None:
+        self.git(self.path, "symbolic-ref", "refs/remotes/origin/HEAD", self.repo["base_ref"])
+        self.review("symbolic", base_ref="refs/remotes/origin/HEAD")
+        self.assertEqual(self.sample()["reviews"][0]["status"], "same committed snapshot")
 
     def test_board_prioritizes_human_questions_within_body_limit(self):
         self.board.post("worker", "Earlier", to="owner", kind="question")

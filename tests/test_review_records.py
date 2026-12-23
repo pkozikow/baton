@@ -296,8 +296,11 @@ class SaveTest(unittest.TestCase):
         run_dir = self.run_dir(self.baton("review", "run", "--kind=implementation"))
         record = json.loads((run_dir / "run.json").read_text())
         self.assertEqual((record["base_ref"], record["project"]["name"]), ("refs/remotes/origin/main", "example"))
+        result = json.loads(self.baton("review", "delta", record["id"], "--json").stdout)
+        self.assertEqual(result["status"], "unchanged")
         self.baton("review", "save", str(run_dir))
         self.assertTrue((self.directory / "reviews" / record["id"] / "run.json").is_file())
+        self.assertEqual(json.loads(self.baton("review", "delta", record["id"], "--json").stdout), result)
 
 
 

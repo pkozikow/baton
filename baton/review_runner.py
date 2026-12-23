@@ -259,7 +259,8 @@ def project_identity() -> dict[str, Any] | None:
 
 
 def _git(*args: str, check: bool = True) -> str:
-    result = subprocess.run(["git", *args], capture_output=True, text=True)
+    result = subprocess.run(["git", *args], capture_output=True, text=True,
+                            env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": ""})
     if check and result.returncode:
         raise ReviewError(result.stderr.strip() or f"git {' '.join(args)} failed")
     return result.stdout.strip() if result.returncode == 0 else ""
@@ -430,9 +431,10 @@ def directory_summary(diffs: list["FileDiff"], limit: int = 60) -> list[str]:
 
 def file_diffs(repository: Path, revision_range: str) -> list[FileDiff]:
     """Diff the whole branch between the recorded merge base and head in Git's order."""
-    names = subprocess.run(["git", "diff", *DIFF_OPTIONS, "-z", "--name-status", revision_range, "--", "."],
+    command = ["git", "--no-replace-objects", "diff", *DIFF_OPTIONS]
+    names = subprocess.run([*command, "-z", "--name-status", revision_range, "--", "."],
                            cwd=repository, capture_output=True)
-    patch = subprocess.run(["git", "diff", *DIFF_OPTIONS, revision_range, "--", "."], cwd=repository, capture_output=True)
+    patch = subprocess.run([*command, revision_range, "--", "."], cwd=repository, capture_output=True)
     for result in (names, patch):
         if result.returncode:
             raise ReviewError(result.stderr.decode(errors="replace").strip() or "git diff failed")
@@ -524,8 +526,9 @@ def implementation_input(target: str | None, extra: str, focus: tuple[str, str] 
         else:
             base_ref = _git("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD", check=False) or "origin/main"
             print(f"Base ref: {base_ref} (default branch)", file=sys.stderr, flush=True)
-    branch = _git("rev-parse", "--abbrev-ref", "HEAD")
-    if branch in ("HEAD", ""):
+    ref = _git("symbolic-ref", "-q", "HEAD", check=False)
+    branch = ref.removeprefix("refs/heads/")
+    if not ref.startswith("refs/heads/") or not branch:
         raise ReviewError("detached HEAD is not supported. Checkout a branch first.")
     settings = KINDS["implementation"]
     max_bytes = max_input_bytes(settings)
@@ -551,12 +554,18 @@ def implementation_input(target: str | None, extra: str, focus: tuple[str, str] 
                 warning = f"git fetch {remote} failed, so the review uses the local {base_ref}: {problem}"
                 record.setdefault("warnings", []).append(warning)
                 print(f"Warning: {warning}", file=sys.stderr, flush=True)
-        record["head_sha"] = _git("rev-parse", "HEAD")
+        record["head_sha"] = _git("show-ref", "--verify", "--hash", ref)
+        resolved = _git("rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", base_ref, check=False)
         try:
-            record["base_sha"] = _git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{base_ref}^{{commit}}")
+            if resolved.startswith(("refs/heads/", "refs/remotes/")):
+                record["resolved_base_ref"] = resolved
+                record["base_sha"] = _git("show-ref", "--verify", "--hash", resolved)
+            else:
+                record["base_sha"] = _git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{base_ref}^{{commit}}")
         except ReviewError:
             raise ReviewError(f"base ref {base_ref!r} does not name a commit in this repository.") from None
         record["merge_base"] = _git("merge-base", record["base_sha"], record["head_sha"])
+        record["object_policy"] = "original"
         diffs = file_diffs(top, f"{record['merge_base']}..{record['head_sha']}")
         full = run_dir / f"{branch_slug}.diff"
         full.write_bytes(b"".join(diff.patch for diff in diffs))
@@ -942,6 +951,12 @@ Environment (PREFIX is PLAN_REVIEW or PEER_REVIEW):
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="baton review", description=(__doc__ or "").split("\n\n")[0])
     commands = parser.add_subparsers(dest="action", required=True)
+    delta = commands.add_parser("delta", help="Compare a completed implementation review with the current branch tip")
+    delta.add_argument("run", metavar="RUN_ID")
+    delta.add_argument("--selector", metavar="PROJECT")
+    output = delta.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true", help="Print comparison and file statistics as JSON")
+    output.add_argument("--patch", action="store_true", help="Print only the committed incremental patch when safe")
     focus = commands.add_parser("focus", help="Resolve named focused review guidance and models")
     focus.add_argument("name")
     focus.add_argument("--selector", metavar="PROJECT")
@@ -983,6 +998,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.action == "run" and "" in (args.extra_prompt, args.focus_area, args.selector):
         parser.error("--extra-prompt, --focus-area and --selector require non-empty values")
     try:
+        if args.action == "delta":
+            from .review_delta import show
+            return show(args.selector, args.run, args.json, args.patch)
         if args.action == "focus":
             print(json.dumps(focused_context(args.name, args.selector), indent=2))
             return 0

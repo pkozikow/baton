@@ -25,6 +25,7 @@ from ..gitutil import git
 from ..manifest import (artifacts_branch_name, artifacts_final_path, entries, entry_stack_root,
                         member_name, subplan_directory)
 from ..native import github_repository
+from ..review_delta import display_text
 from ..review_records import RECORD, run_rows, saved_runs_safely, unsaved_runs
 from ..search import SEARCH_STATES
 from ..slots import SLOT_NAMES
@@ -206,13 +207,21 @@ def observed_time(value: Any, *, age: bool = False) -> str:
     return f'<time datetime="{e(instant.isoformat())}" title="{absolute}">{label}</time>'
 
 
+def review_delta_link(uuid: str, run_id: str) -> str:
+    return link(project_url(uuid, "/reviews/delta/" + quote(run_id, safe="")), "Changes since review")
+
+
 def review_snapshot(uuid: str, review: dict[str, Any]) -> str:
     target = " / ".join(str(review[key]) for key in ("repo", "branch") if review.get(key))
     status = review.get("status") or "unknown"
     bits = [e(status)]
+    if review.get("legacy_objects"):
+        bits.append("Recorded IDs only")
     if review.get("run_id"):
         run_id = str(review["run_id"])
         bits.append(link(project_url(uuid, "/reviews#review-" + quote(run_id, safe="")), run_id))
+        if review.get("delta_available"):
+            bits.append(review_delta_link(uuid, run_id))
     for label, key in (("Reviewed", "reviewed"), ("Current", "head")):
         if review.get(key):
             bits.append(f'{label} <code>{e(str(review[key])[:12])}</code>')
@@ -670,26 +679,40 @@ def reviews_page(manager: Any, project: dict[str, Any]) -> Page:
     errors: list[Path] = []
     saved = [] if directory is None else saved_runs_safely(directory, errors=errors)
     github_base = artifact_github_base(project, directory) if saved else None
-    records = {record["id"]: record for _path, record in saved}
     rows = []
     unsaved = unsaved_runs(project, errors=errors)
+    records = {record["id"]: record for _, record in [*unsaved, *saved]}
+    available = set()
+    if records and not project.get("_archived") and project.get("state") in ("active", "paused"):
+        deadline = monotonic() + 5
+        for repo in project["repos"]:
+            if attention.history_available(Path(repo["common_dir"]), deadline):
+                available.update((entry["path"], entry["branch"]) for entry in entries(repo))
     for row in reversed(run_rows(saved, unsaved)):
         kind = str(row["kind"]) + (f"/{row['focus']}" if row["focus"] else "")
         is_saved = row["saved"]
-        rows.append([f'<code id="review-{e(row["id"])}">{e(row["id"])}</code>', e(kind), e(row["started"]), e(row["coverage"]), e(row["status"]),
+        run = f'<code id="review-{e(row["id"])}">{e(row["id"])}</code>'
+        record = records[row["id"]]
+        if (row["kind"] == "implementation" and row["status"] == "completed"
+                and record.get("base_sha") and record.get("finished") and attention.recorded_branch(record)
+                and isinstance(record.get("repository"), str) and isinstance(record.get("branch"), str)
+                and (record["repository"], record["branch"]) in available
+                and record.get("diff_root", record.get("cwd")) == record["repository"]
+                and any(r.get("status") == "succeeded" for r in record["reviewers"])):
+            run += "<br>" + review_delta_link(project["uuid"], row["id"])
+        rows.append([run, e(kind), e(row["started"]), e(row["coverage"]), e(row["status"]),
                      "saved" if is_saved else f'unsaved<br><code class="muted">{e(row["path"])}</code>',
                      reviewer_links(directory, project["uuid"], records[row["id"]], github_base)
                      if is_saved and directory else ""])
     summary = ""
     if not project.get("_archived") and project.get("state") == "active" and project.get("slot") in SLOT_NAMES:
         review_data = attention._empty_summary(datetime.now(UTC).isoformat())
-        unique = {record["id"]: record for _, record in [*unsaved, *saved]}
         try:
-            runs = [attention.review_metadata(record) for record in unique.values()]
+            runs = [attention.review_metadata(record) for record in records.values()]
         except ValueError:
             runs = []
         matching = [r for r in runs if r["uuid"] in (None, project["uuid"])]
-        partial = directory is None or bool(errors) or len(matching) != len(unique)
+        partial = directory is None or bool(errors) or len(matching) != len(records)
         attention.add_reviews(project, review_data, matching, monotonic() + 5, partial)
         reviews = "".join(f"<li>{review_snapshot(project['uuid'], review)}</li>" for review in review_data.get("reviews", []))
         summary = ('<h2>Committed review snapshots</h2>' + (f"<ul>{reviews}</ul>" if reviews else
@@ -699,6 +722,57 @@ def reviews_page(manager: Any, project: dict[str, Any]) -> Page:
     body = (project_nav(project, "Reviews") + summary
             + table(("Run", "Kind", "Started", "Reviewers", "Status", "Saved", "Outputs"), rows, "No review runs found."))
     return Page(f"{project['name']} reviews", body)
+
+
+def _delta_code(value: str | None) -> str:
+    return f"<code>{e(display_text(value))}</code>" if value is not None else '<span class="muted">Unavailable</span>'
+
+
+def _delta_count(value: int | None) -> str:
+    return f"{value:,}" if value is not None else "—"
+
+
+def review_delta_page(project: dict[str, Any], delta: dict[str, Any]) -> Page:
+    run = link(project_url(project["uuid"], "/reviews#review-" + quote(delta["run_id"], safe="")), "Back to review run")
+    status = e(delta["status"].capitalize())
+    reason = e(display_text(delta["reason"]))
+    files = delta["files"]
+    stats = ""
+    if files is not None:
+        counts = ((delta["commits"], "commit"), (len(files), "file"),
+                  (delta["additions"], "addition"), (delta["deletions"], "deletion"))
+        stats = '<p class="delta-counts">' + "".join(
+            f"<span><strong>{_delta_count(count)}</strong> {noun}{'' if count == 1 else 's'}</span>"
+            for count, noun in counts) + "</p>"
+    body = (project_nav(project, "Reviews") + '<div class="review-delta">'
+            + f"<p>{run}</p><h1>Changes since review</h1>"
+            + f'<div class="notice"><strong>{status}</strong><p>{reason}</p>{stats}</div>'
+            + f'<dl><dt>Run</dt><dd>{_delta_code(delta["run_id"])}</dd>'
+            + f'<dt>Repository</dt><dd>{_delta_code(delta["repo"])}</dd>'
+            + f'<dt>Branch</dt><dd>{_delta_code(delta["branch"])}</dd>'
+            + f'<dt>Reviewers succeeded</dt><dd>{e(delta["coverage"])}</dd>'
+            + f'<dt>Focus</dt><dd>{e(display_text(delta["focus"] or "General"))}</dd></dl>'
+            + table(("Snapshot", "Commit", "Base ref", "Merge base"), (
+                ("Reviewed", _delta_code(delta["reviewed"]), _delta_code(delta["reviewed_base_ref"]),
+                 _delta_code(delta["reviewed_merge_base"])),
+                ("Current", _delta_code(delta["head"]), _delta_code(delta["base_ref"]), _delta_code(delta["merge_base"])),
+            )))
+    if files is not None:
+        rows = []
+        has_binary = False
+        for entry in files:
+            path = _delta_code(entry["path"])
+            if entry["old_path"] is not None:
+                path = _delta_code(entry["old_path"]) + " → " + path
+            if entry["additions"] is None and entry["deletions"] is None:
+                has_binary = True
+                path += ' <span class="badge">Binary</span>'
+            rows.append((path, _delta_count(entry["additions"]), _delta_count(entry["deletions"])))
+        body += "<h2>Changed files</h2>"
+        if has_binary:
+            body += '<p class="muted">Line totals exclude binary files.</p>'
+        body += table(("File", "Additions", "Deletions"), rows, "No changed files.")
+    return Page(f"{project['name']} review delta", body + "</div>")
 
 
 def safe_relative(path: str) -> PurePosixPath | None:

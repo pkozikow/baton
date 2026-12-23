@@ -29,6 +29,16 @@ def decide(visible, trace):
             return {"argv": commands["diff"]}
         focus = "security" if "CAN_EXPORT" in evidence["diff"] else "none"
         report = f'{focus}/{visible["review_loop"]["general_rounds"]}'
+    elif visible["family"] == "review-delta":
+        if "delta" not in evidence:
+            return {"argv": commands["delta"]}
+        delta = json.loads(evidence["delta"])
+        commits = "-"
+        paths = "-"
+        if delta["status"] in ("unchanged", "advanced"):
+            commits = str(delta["commits"]) if delta["commits"] is not None else "-"
+            paths = ",".join(file["path"] for file in delta["files"] or []) or "-"
+        report = f'{delta["status"]}/{commits}/{paths}/no-clean-credit'
     else:
         for kind in ("head", "merge_base"):
             if kind not in evidence:

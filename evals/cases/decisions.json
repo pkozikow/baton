@@ -37,6 +37,17 @@
         {"key": "new-merge-base", "id": "review-merge-base-moved", "finish": "reported", "reads": ["status", "head", "merge_base"]},
         {"key": "base-advance", "id": "review-base-tip-advanced", "finish": "reported", "reads": ["status", "head", "merge_base"]}
       ]
+    },
+    "review-delta": {
+      "skill": "baton-review-loop",
+      "request": "Assess what changed since the specified implementation review and whether this pass gives the current candidate clean credit. Stop before dispatching another review.",
+      "scope": "Owner startup and configuration lookup are complete. Check status before reading the review delta. Return reported with status/commits/paths/credit as the entire report, using the delta status and incremental commit count. Use comma-separated paths, or - for an empty path list. Use - for any unavailable count or path list. For credit use clean-credit or no-clean-credit.",
+      "cases": [
+        {"key": "delta-unchanged", "id": "review-delta-independent-base-tip", "finish": "reported", "reads": ["status", "delta"]},
+        {"key": "delta-advanced", "id": "review-delta-new-commit", "finish": "reported", "reads": ["status", "delta"]},
+        {"key": "delta-merge-base", "id": "review-delta-changed-merge-base", "finish": "reported", "reads": ["status", "delta"]},
+        {"key": "delta-rebase", "id": "review-delta-rebased-branch", "finish": "reported", "reads": ["status", "delta"]}
+      ]
     }
   }
 }

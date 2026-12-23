@@ -16,6 +16,7 @@ import unittest
 from typing import Any
 from unittest.mock import patch
 
+from baton import review_delta
 from baton.artifacts import NonRegularArtifact, read_artifact
 from baton.manager import Manager
 from baton.web import prs, server
@@ -289,6 +290,84 @@ class WebTest(unittest.TestCase):
         for skipped in (linked_dir, linked_record, fifo, *malformed, directory_record, "20261123T200000Z-plan-other"):
             self.assertNotIn(skipped, body)
 
+    def test_review_delta_links_and_compares_committed_files_on_demand(self) -> None:
+        checkout = self.checkout("alpha")
+        self.git(checkout, "commit", "--allow-empty", "-m", "Reviewed")
+        reviewed = self.git(checkout, "rev-parse", "HEAD")
+        repo = self.project["repos"][0]
+        base = self.git(checkout, "rev-parse", repo["base_ref"])
+        run_id = "20261220T123456Z-implementation-web"
+        directory = self.directory / "reviews" / run_id
+        directory.mkdir(parents=True)
+        (directory / "run.json").write_text(json.dumps({
+            "id": run_id, "kind": "implementation", "status": "completed",
+            "started": "2026-12-20T12:34:56+00:00", "finished": "2026-12-20T12:34:57+00:00",
+            "project": {"uuid": self.uuid}, "repository": str(checkout), "branch": repo["branch"],
+            "cwd": str(checkout), "diff_root": str(checkout), "head_sha": reviewed,
+            "base_ref": repo["base_ref"], "base_sha": base, "merge_base": base,
+            "reviewers": [{"status": "succeeded"}, {"status": "failed"}],
+        }))
+        self.fake_github_cli([])
+        self.serve()
+        reviews = f"/project/{self.uuid}/reviews"
+        delta = f"{reviews}/delta/{run_id}"
+        with patch.object(review_delta, "compare", wraps=review_delta.compare) as compare:
+            self.page("/")
+            for body in (self.page("/attention"), self.page(reviews)):
+                self.assertIn(f'href="{delta}">Changes since review</a>', body)
+                self.assertNotIn("Changed files", body)
+            compare.assert_not_called()
+            unchanged = self.page(delta)
+            compare.assert_called_once()
+        self.assertIn("<strong>Unchanged</strong>", unchanged)
+        self.assertIn("No changed files.", unchanged)
+
+        renamed = "<renamed&>.md"
+        unusual = "extra\tline.txt"
+        self.git(checkout, "mv", "README.md", renamed)
+        (checkout / unusual).write_text("one committed line\n")
+        (checkout / "raw.bin").write_bytes(b"\0\xff")
+        self.git(checkout, "add", "--", unusual, "raw.bin")
+        binary_blob = self.git(checkout, "rev-parse", ":raw.bin")
+        subprocess.run(["git", "update-index", "--add", "--cacheinfo",
+                        b"100644," + binary_blob.encode() + b",nonutf-\xff.bin"],
+                       cwd=checkout, env=self.env, check=True, capture_output=True)
+        self.git(checkout, "commit", "-m", "Advanced")
+        head = self.git(checkout, "rev-parse", "HEAD")
+        (checkout / "uncommitted.txt").write_text("Draft\n")
+        body = self.page(delta + "?patch=1&path=%2Fother&head=HEAD~1")
+        for expected in ("<strong>Advanced</strong>", reviewed, head, base, repo["base_ref"], "1 of 2",
+                         f'href="{reviews}#review-{run_id}"', "<strong>4</strong> files", "<strong>1</strong> addition",
+                         "<code>README.md</code> → <code>&lt;renamed&amp;&gt;.md</code>",
+                         r"<code>extra\tline.txt</code>", r"<code>nonutf-\xff.bin</code>",
+                         '<span class="badge">Binary</span>',
+                         "<td>—</td><td>—</td>"):
+            self.assertIn(expected, body)
+        for absent in (renamed, unusual, "uncommitted.txt", "one committed line", "diff --git"):
+            self.assertNotIn(absent, body)
+
+        self.git(checkout, "update-ref", repo["base_ref"], reviewed)
+        diverged = self.page(delta)
+        self.assertIn("<strong>Diverged</strong>", diverged)
+        self.assertNotIn("Changed files", diverged)
+        self.assertNotIn("delta-counts", diverged)
+
+        self.git(checkout, "replace", head, reviewed)
+        self.assertNotIn(f'href="{delta}"', self.page(reviews))
+        self.assertIn("replacement", self.page(delta, 404))
+
+    def test_review_delta_http_rejects_invalid_and_archived_targets(self) -> None:
+        archived_uuid = "b" * 32
+        self.archive("archived", archived_uuid, "2026-12-20T12:00:00+00:00", 1)
+        self.serve()
+        run_id = "20261220T123456Z-implementation-missing"
+        self.assertIn("Review delta unavailable", self.page(f"/project/{self.uuid}/reviews/delta/{run_id}", 404))
+        self.assertIn("No active or paused project",
+                      self.page(f"/project/{archived_uuid}/reviews/delta/{run_id}", 404))
+        self.page(f"/project/example/reviews/delta/{run_id}", 404)
+        self.page(f"/project/{self.uuid}/reviews/delta/%2Ftmp%2Frun.json", 404)
+        self.page(f"/project/{self.uuid}/reviews/delta/{run_id}/extra", 404)
+
     def test_read_artifact_closes_the_descriptor_of_a_non_regular_target(self) -> None:
         (self.directory / "nested").mkdir()
         before = len(os.listdir("/dev/fd"))
@@ -550,7 +629,8 @@ class WebTest(unittest.TestCase):
             if staging:
                 (registry / "v2.tmp").mkdir()
                 before.append(Path("v2.tmp"))
-            for path in ("/", f"/project/{self.uuid}", "/search?q=example", f"/project/{self.uuid}/prs"):
+            delta = f"/project/{self.uuid}/reviews/delta/20261220T123456Z-implementation-demo"
+            for path in ("/", f"/project/{self.uuid}", "/search?q=example", f"/project/{self.uuid}/prs", delta):
                 with self.subTest(staging=staging, path=path):
                     self.assertIn("not initialized", self.page(path, 503))
             self.assertEqual(sorted(path.relative_to(registry) for path in registry.rglob("*")), sorted(before))

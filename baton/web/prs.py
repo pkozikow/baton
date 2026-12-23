@@ -55,7 +55,7 @@ class ResponseTooLarge(ValueError):
     pass
 
 
-def _limited_output(process: subprocess.Popen[str], timeout: float, limit: int) -> str:
+def _limited_output(process: subprocess.Popen[str], timeout: float, limit: int, errors: str) -> str:
     assert process.stdout is not None
     deadline = time.monotonic() + timeout
     data = bytearray()
@@ -72,10 +72,11 @@ def _limited_output(process: subprocess.Popen[str], timeout: float, limit: int) 
             if len(data) > limit:
                 raise ResponseTooLarge("Command output exceeded the byte limit")
     process.wait(timeout=max(0.0, deadline - time.monotonic()))
-    return data.decode("utf-8")
+    return data.decode("utf-8", errors=errors)
 
 
-def _run(args: list[str], cwd: Path, timeout: float, *, output_limit: int | None = None) -> tuple[int, str]:
+def _run(args: list[str], cwd: Path, timeout: float, *, output_limit: int | None = None,
+         errors: str = "strict") -> tuple[int, str]:
     with _lock:
         if _closing:
             raise OSError("The web server is stopping.")
@@ -87,8 +88,8 @@ def _run(args: list[str], cwd: Path, timeout: float, *, output_limit: int | None
             if output_limit is None:
                 output, _ = process.communicate(timeout=timeout)
             else:
-                output = _limited_output(process, timeout, output_limit)
-        except (subprocess.TimeoutExpired, KeyboardInterrupt, ResponseTooLarge):
+                output = _limited_output(process, timeout, output_limit, errors)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt, OSError, ResponseTooLarge):
             _kill(process)
             if output_limit is None:
                 process.communicate()

@@ -17,9 +17,10 @@ from typing import Any, Callable, Iterator
 from urllib.parse import parse_qs, unquote
 import webbrowser
 
-from .. import watch
+from .. import review_delta, watch
 from ..artifacts import read_artifact
 from ..errors import ProjectError
+from ..review_records import RUN_ID
 from ..slots import SLOT_NAMES
 from . import attention, prs, views
 
@@ -189,6 +190,28 @@ class Dashboard:
             self.refresh.join()
 
 
+def review_delta_route(uuid: str, subpath: str) -> views.Page:
+    prefix, _, run_id = subpath.partition("/")
+    if prefix != "delta" or not views.UUID.fullmatch(uuid) or not RUN_ID.fullmatch(run_id):
+        return views.not_found()
+    manager = RequestManager(monotonic() + 5)
+    if not views.registry_ready(manager):
+        return views.not_initialized()
+    try:
+        watch.load_projects(manager)
+    except ProjectError:
+        return views.error_page(503, "Project registry unavailable", "Retry the review comparison.")
+    projects = [project for project in manager.state["projects"].values() if project["uuid"] == uuid]
+    if len(projects) != 1 or projects[0]["state"] not in ("active", "paused"):
+        return views.not_found("No active or paused project has this UUID.")
+    project = projects[0]
+    try:
+        comparison = review_delta.compare(project, run_id)
+    except ProjectError as error:
+        return views.error_page(404, "Review delta unavailable", review_delta.display_text(str(error)))
+    return views.review_delta_page(project, comparison)
+
+
 def route(path: str, query: dict[str, list[str]]) -> views.Page:
     """Render a decoded request path that is not a static file."""
     if path == "/":
@@ -207,6 +230,9 @@ def route(path: str, query: dict[str, list[str]]) -> views.Page:
         except ValueError:
             archive_page = 1
         return views.overview(manager, warnings, archive_page)
+    parts = path.split("/", 4)
+    if len(parts) == 5 and parts[1] == "project" and parts[3] == "reviews":
+        return review_delta_route(parts[2], parts[4])
     manager = RequestManager()
     if not views.registry_ready(manager):
         return views.not_initialized()
@@ -214,7 +240,6 @@ def route(path: str, query: dict[str, list[str]]) -> views.Page:
         # search_projects loads the registry itself.
         return views.search_page(manager, (query.get("q") or [""])[0], (query.get("state") or ["all"])[0])
     manager.load()
-    parts = path.split("/", 4)
     if len(parts) < 3 or parts[1] != "project":
         return views.not_found()
     project = views.find_project(manager, parts[2])

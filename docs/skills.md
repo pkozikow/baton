@@ -241,6 +241,49 @@ the temporary run directory. `baton review list [--selector PROJECT] [--json]` l
 the project's saved runs and its unsaved runs still in `$TMPDIR` (outside a project,
 every unsaved run) with kind, start time, coverage and status.
 
+## Changes since a review
+
+Choose an implementation run ID from `baton review list`. In the project checkout,
+run `baton review delta RUN_ID` for the reviewed commit, current HEAD, base refs,
+merge bases, reviewer coverage and a per-file summary. Pass `--selector PROJECT`
+to select a project explicitly, or open the comparison from the dashboard or
+Reviews page. Use `--json` for structured data or `--patch` for the Git diff alone.
+Redirect the patch to preserve its exact bytes. Terminal output escapes control
+characters. In JSON a non-UTF-8 path is null and its bytes are available in
+`path_hex` or `old_path_hex`.
+
+Baton compares committed snapshots locally. Staged and unstaged edits are excluded.
+File comparisons require Git support for `--attr-source` and use attributes from
+the compared HEAD. Local `info/attributes` overrides, replacement objects and
+shallow history prevent a reliable comparison.
+
+Baton prefers a saved record and can also use a recent temporary run attributed to
+the project. The run must cover the entire repository, have a successful reviewer
+and record the head, base commit and merge base. Older records with only a
+short base name cannot establish branch identity. Check the reported focus and
+coverage separately before counting a review.
+
+An older review can identify the recorded commits without establishing whether
+Git replacements affected the review input. Baton labels this case in the
+summary and JSON and warns on stderr for patches. A matching ID alone cannot
+certify what the reviewer saw. New review runs disable replacements and grafts
+and record that policy.
+
+| Status | Interpretation |
+| --- | --- |
+| `unchanged` | Same committed snapshot. The base tip may have advanced independently. |
+| `advanced` | HEAD descends from the reviewed commit with the same base ref and merge base. Inspect the intervening commits and net file changes. |
+| `diverged` | The base, merge base or history changed. Reassess the full branch. |
+| `unknown` | Baton could not verify the comparison. Check the local history and recorded evidence. |
+
+The first three statuses exit successfully in summary and JSON modes. Only
+`unchanged` and `advanced` include incremental data or allow a patch. An unchanged
+snapshot emits an empty patch. Binary files count toward the file total and
+have no line counts. Unknown status, unavailable records, unsafe patch requests
+and exceeded limits exit nonzero. Comparisons use a five-second budget, a 4 MiB
+output limit per diff and a 5,000-file limit for summaries. An error never
+produces a partial patch.
+
 ## Review boundaries
 
 Reviewers read untrusted input: a diff or plan can quote skill files or other

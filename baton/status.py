@@ -75,7 +75,10 @@ def comparison_bases(repo: dict[str, Any], *, allow_missing: bool = False, resum
         ref = entry["base_ref"] if base == default else f"refs/heads/{base}"
         entry_error = error or (stack_error if root else None)
         needs_rebase = None if entry_error else False
-        if ancestor is not None and entry_error is None and root and (base != default or name in retired_predecessors):
+        requires_ancestry = root and (base != default or name in retired_predecessors)
+        if requires_ancestry and ancestor is None:
+            needs_rebase = None
+        elif requires_ancestry and entry_error is None:
             # A retired squash-merged predecessor also requires rebasing onto the default tip.
             contained = ancestor(Path(entry["source"]), ref, f"refs/heads/{name}")
             needs_rebase = {0: False, 1: True}.get(contained)

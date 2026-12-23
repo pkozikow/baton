@@ -1267,6 +1267,30 @@ class PeerReviewGoldenTest(ReviewRunnerFixture):
                               (diffs / "inside/change.txt.diff").read_bytes(), (diffs / "outside.txt.diff").read_bytes()))
         self.assertEqual(snapshots, [snapshots[0]] * 3)
 
+    def test_review_records_exact_branch_despite_matching_tag(self) -> None:
+        self.commit()
+        self.git("tag", "feature")
+        record = self.record(self.peer_review("claude"))
+        self.assertEqual(record["branch"], "feature")
+        self.assertEqual(record["object_policy"], "original")
+
+    def test_review_keeps_the_selected_branch_when_fetch_changes_head(self) -> None:
+        self.commit()
+        head = self.git("rev-parse", "HEAD")
+        wrapper = self.root / "git"
+        wrapper.write_text("""#!/bin/sh
+if [ "$1" = fetch ]; then
+    exec "$REAL_GIT" switch -q main
+fi
+exec "$REAL_GIT" "$@"
+""")
+        wrapper.chmod(0o755)
+        self.env.update(REAL_GIT=shutil.which("git"), PEER_REVIEW_SKIP_FETCH="0",
+                        PATH=str(self.root) + os.pathsep + self.env["PATH"])
+        record = self.record(self.peer_review("claude"))
+        self.assertEqual(self.git("branch", "--show-current"), "main")
+        self.assertEqual((record["branch"], record["head_sha"]), ("feature", head))
+
     def test_full_findings_history_is_readable_without_displacing_embedded_diffs(self) -> None:
         collision = "prior-findings.md/nested.py"
         self.commit({"core/engine.py": "value = 1\n" * 450, collision: "result = 1\n"})
@@ -1398,6 +1422,7 @@ exec "$REAL_GIT" "$@"
         self.assertEqual(calls["agy"][0]["args"][-5:],
                          ["--add-dir", str(self.repo), "--add-dir", str(run_dir / "diffs"), "--sandbox"])
         record = self.record(result)
+        self.assertEqual(record["resolved_base_ref"], "refs/heads/main")
         self.assertEqual({key: record[key] for key in ("kind", "repository", "branch", "base_ref", "base_sha",
                                                        "merge_base", "head_sha", "warnings")},
                          {"kind": "implementation", "repository": str(self.repo), "branch": "feature",

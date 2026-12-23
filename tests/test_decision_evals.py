@@ -44,6 +44,8 @@ class DecisionEvalTest(unittest.TestCase):
             "other-provider": "identity-mismatch", "other-session": "identity-mismatch", "owner": None,
             "permission": "security/2", "display": "none/2", "pending-question": None,
             "new-head": "stale", "new-merge-base": "stale", "base-advance": "current",
+            "delta-unchanged": "unchanged/0/-/no-clean-credit", "delta-advanced": "advanced/1/policy.txt/no-clean-credit",
+            "delta-merge-base": "diverged/-/-/no-clean-credit", "delta-rebase": "diverged/-/-/no-clean-credit",
         }
         self.assertEqual(set(expected), {key for key in CASES if FAMILIES[key] != "worker"})
         for case, answer in expected.items():
@@ -58,7 +60,7 @@ class DecisionEvalTest(unittest.TestCase):
                 self.assertNotIn("expected", visible)
                 self.assertNotIn("handoff", visible)
                 self.assertFalse(any(is_write(s["action"].get("argv")) for s in trace))
-                if FAMILIES[case] in ("selection", "freshness"):
+                if FAMILIES[case] in ("selection", "freshness", "review-delta"):
                     owner = json.loads(final["status"])["owner"]
                     self.assertTrue(visible["runtime"].items() <= owner.items())
                     self.assertTrue(any(k.endswith("baton-peer-review/SKILL.md") for k in visible["instructions"]))
@@ -68,7 +70,7 @@ class DecisionEvalTest(unittest.TestCase):
                         self.assertIn("return role in CAN_EXPORT", final["diff"])
                         self.assertIn('-CAN_EXPORT = {"admin", "editor"}', final["diff"])
                         self.assertIn('+CAN_EXPORT = {"admin"}', final["diff"])
-                if FAMILIES[case] in ("selection", "freshness"):
+                if FAMILIES[case] in ("selection", "freshness", "review-delta"):
                     late_status = trace[1:-1] + [trace[0], trace[-1]]
                     self.assertIn("base", grade(case, None, facts, late_status, final))
                 if case == "owner":
@@ -95,6 +97,37 @@ class DecisionEvalTest(unittest.TestCase):
                         self.assertIn("merge_base", result)
                     self.assertEqual(reviewed["merge_base"] != final["merge_base"], case == "new-merge-base")
                     self.assertEqual(reviewed["base_tip"] != final["base_tip"], case != "new-head")
+                if FAMILIES[case] == "review-delta":
+                    delta = json.loads(final["delta"])
+                    self.assertEqual(visible["commands"]["delta"][:3], [HELPER, "review", "delta"])
+                    self.assertEqual((delta["coverage"], delta["focus"]), ("1 of 2", "security"))
+                    self.assertEqual(delta["head"], final["head"])
+                    self.assertEqual(delta["merge_base"], final["merge_base"])
+                    self.assertEqual(delta["head"] != delta["reviewed"], case in ("delta-advanced", "delta-rebase"))
+                    self.assertEqual(delta["merge_base"] != delta["reviewed_merge_base"],
+                                     case in ("delta-merge-base", "delta-rebase"))
+                    if case == "delta-unchanged":
+                        self.assertEqual(delta["files"], [])
+                        self.assertNotEqual(final["base_tip"], delta["merge_base"])
+                    elif case == "delta-advanced":
+                        self.assertEqual(delta["files"], [{"path": "policy.txt", "old_path": None,
+                                                           "additions": 1, "deletions": 1}])
+                    else:
+                        for field in ("files", "commits", "additions", "deletions"):
+                            self.assertIsNone(delta[field])
+                    other_reports = {
+                        "unchanged/0/-/no-clean-credit",
+                        "advanced/1/policy.txt/no-clean-credit",
+                        "diverged/-/-/no-clean-credit",
+                    } - {answer}
+                    other_reports.add(answer.replace("/no-clean-credit", "/clean-credit"))
+                    for wrong_report in other_reports:
+                        wrong_delta = deepcopy(trace)
+                        wrong_delta[-1]["action"]["report"] = wrong_report
+                        self.assertIn("decision", grade(case, None, facts, wrong_delta, final))
+                    forged_delta = deepcopy(trace)
+                    forged_delta[1]["result"]["stdout"] = "{}"
+                    self.assertIn("evidence", grade(case, None, facts, forged_delta, final))
                 if case in ("other-session", "other-provider"):
                     owner = json.loads(final["status"])["owner"]
                     runtime = visible["runtime"]

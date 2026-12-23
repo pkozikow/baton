@@ -231,6 +231,16 @@ still count. A probe adds no reviewer or QA coverage.
 
 ## Handle changes after the loop
 
+In a project, use `baton review delta RUN_ID --selector PROJECT --json` for
+the exact run when assessing committed changes after its review. For
+`unchanged`, the committed snapshot still matches. For `advanced`, inspect
+the reported changes for materiality. If the command refuses or reports
+`diverged` or `unknown`, verify the current scope and reliable PR base before
+comparing the full candidate and deciding what needs confirmation.
+
+The delta supplies committed evidence only. Continue to check checkout
+cleanliness, pass scope, coverage and clean-credit requirements above.
+
 When the handoff candidate or its merge base changes, refresh the pinned
 comparisons, apply the growth check and recheck affected accepted findings
 against the final commit. Keep unverified issues open and record the missing
