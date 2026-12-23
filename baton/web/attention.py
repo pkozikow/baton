@@ -53,7 +53,7 @@ def _call(args: list[str], directory: Path, deadline: float) -> tuple[int, str]:
 
 
 def _git(path: Path, deadline: float, *args: str) -> tuple[int, str]:
-    return _call(["env", "GIT_NO_LAZY_FETCH=1", "git", *args], path, deadline)
+    return _call(["env", "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1", "git", *args], path, deadline)
 
 
 def _base_status(repo: dict[str, Any], deadline: float, *, check_ancestry: bool = True,
@@ -228,7 +228,7 @@ def _read_run(directory: int, name: str, owner: int) -> dict[str, Any]:
 def review_metadata(record: dict[str, Any]) -> dict[str, Any]:
     details = {key: record.get(key)
                for key in ("id", "repository", "branch", "kind", "focus", "status", "started", "finished",
-                           "base_ref", "head_sha", "merge_base", "pid_start", "plan")}
+                           "base_ref", "base_sha", "head_sha", "merge_base", "pid_start", "plan")}
     # Older runners limited the diff to the launch directory.
     details["diff_root"] = record.get("diff_root", record.get("cwd"))
     if any(value is not None and (not isinstance(value, str) or len(value) > 4096) for value in details.values()):
@@ -378,23 +378,25 @@ def _project_uuid(run: dict[str, Any]) -> str | None:
     return uuid if isinstance(uuid, str) else None
 
 
-def _freshness(repo: dict[str, Any], entry: dict[str, Any], base: dict[str, Any],
-               run: dict[str, Any] | None, deadline: float, partial: bool) -> dict[str, Any]:
-    head = _head(repo, entry, deadline)
+def review_snapshot(repo: dict[str, Any], entry: dict[str, Any], base: dict[str, Any],
+                    run: dict[str, Any] | None, head: str | None, deadline: float, partial: bool) -> dict[str, Any]:
     current = dict(repo=repo["id"], branch=entry["branch"], status="unknown", run_id=None,
-                   head=head[:12] if head else None, reviewed=None, coverage=None, time=None)
+                   head=head, reviewed=None, coverage=None, time=None, merge_base=None)
     if run is not None:
         recorded_head = run.get("head_sha")
         recorded_start = run.get("finished")
         current.update(run_id=run["id"], coverage=run["coverage"],
-                       reviewed=recorded_head[:12] if isinstance(recorded_head, str) and _OID.fullmatch(recorded_head) else None,
+                       reviewed=recorded_head if isinstance(recorded_head, str) and _OID.fullmatch(recorded_head) else None,
                        time=recorded_start if isinstance(recorded_start, str) else None)
     if partial or not head or not base["base_reliable"] or base["needs_rebase"] or time.monotonic() >= deadline:
         return current
     path = Path(entry["path"])
-    code, merge_base = _git(path, deadline, "merge-base", base["base_ref"], head)
+    if not base["base_ref"].startswith(("refs/heads/", "refs/remotes/")):
+        return current
+    code, merge_base = _git(path, deadline, "merge-base", "--all", base.get("base_sha", base["base_ref"]), head)
     if code or not _OID.fullmatch(merge_base):
         return current
+    current["merge_base"] = merge_base
     if run is None:
         if not partial:
             current["status"] = "no qualifying review"
@@ -405,7 +407,9 @@ def _freshness(repo: dict[str, Any], entry: dict[str, Any], base: dict[str, Any]
     if (not current["reviewed"] or not current["time"] or not isinstance(old_base, str) or not old_base
             or not isinstance(old_merge, str) or not _OID.fullmatch(old_merge)):
         return current
-    if old_base != base["base_ref"]:
+    expected = base["base_ref"]
+    aliases = (expected.removeprefix("refs/remotes/"), expected.removeprefix("refs/heads/"))
+    if old_base != expected and old_base in aliases:
         code, resolved = _git(path, deadline, "rev-parse", "--symbolic-full-name", "--verify",
                               "--end-of-options", old_base)
         if not code and resolved:
@@ -421,6 +425,16 @@ def _freshness(repo: dict[str, Any], entry: dict[str, Any], base: dict[str, Any]
         code, _ = _git(path, deadline, "merge-base", "--is-ancestor", prior, head)
         current["status"] = {0: "new commits", 1: "base or history changed"}.get(code, "unknown")
     return current
+
+
+def _freshness(repo: dict[str, Any], entry: dict[str, Any], base: dict[str, Any],
+               run: dict[str, Any] | None, deadline: float, partial: bool) -> dict[str, Any]:
+    row = review_snapshot(repo, entry, base, run, _head(repo, entry, deadline), deadline, partial)
+    row.pop("merge_base")
+    for key in ("head", "reviewed"):
+        if row[key]:
+            row[key] = row[key][:12]
+    return row
 
 
 def scan(manager: Any, projects: list[dict[str, Any]], deadline: float) -> dict[str, dict[str, Any]]:

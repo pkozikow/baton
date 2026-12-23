@@ -918,6 +918,12 @@ Environment (PREFIX is PLAN_REVIEW or PEER_REVIEW):
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="baton review", description=(__doc__ or "").split("\n\n")[0])
     commands = parser.add_subparsers(dest="action", required=True)
+    delta = commands.add_parser("delta", help="Compare a completed implementation review with the current branch tip")
+    delta.add_argument("run", metavar="RUN_ID")
+    delta.add_argument("--selector", metavar="PROJECT")
+    output = delta.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true", help="Print comparison and file statistics as JSON")
+    output.add_argument("--patch", action="store_true", help="Print only the committed incremental patch when safe")
     focus = commands.add_parser("focus", help="Resolve named focused review guidance and models")
     focus.add_argument("name")
     focus.add_argument("--selector", metavar="PROJECT")
@@ -957,6 +963,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.action == "run" and "" in (args.extra_prompt, args.focus_area, args.selector):
         parser.error("--extra-prompt, --focus-area and --selector require non-empty values")
     try:
+        if args.action == "delta":
+            from .review_delta import show
+            return show(args.selector, args.run, args.json, args.patch)
         if args.action == "focus":
             print(json.dumps(focused_context(args.name, args.selector), indent=2))
             return 0

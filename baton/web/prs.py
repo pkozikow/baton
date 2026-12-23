@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
+import selectors
 import signal
 import subprocess
 import threading
@@ -50,22 +51,42 @@ def terminate_all() -> None:
             pass
 
 
-def _run(args: list[str], cwd: Path, timeout: float) -> tuple[int, str]:
+def _limited_output(process: subprocess.Popen, timeout: float, limit: int) -> str:
+    deadline = time.monotonic() + timeout
+    data = bytearray()
+    with selectors.DefaultSelector() as ready:
+        ready.register(process.stdout, selectors.EVENT_READ)
+        while time.monotonic() < deadline and ready.select(deadline - time.monotonic()):
+            chunk = os.read(process.stdout.fileno(), 65536)
+            if not chunk:
+                process.wait(timeout=max(0, deadline - time.monotonic()))
+                return data.decode("utf-8", errors="surrogateescape")
+            data.extend(chunk)
+            if len(data) > limit:
+                raise ValueError("Git output exceeds the comparison limit.")
+    raise subprocess.TimeoutExpired(process.args, timeout)
+
+
+def _run(args: list[str], cwd: Path, timeout: float, *, limit: int | None = None) -> tuple[int, str]:
     with _lock:
         if _closing:
             raise OSError("The web server is stopping.")
-        process = subprocess.Popen(args, cwd=cwd, text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        process = subprocess.Popen(args, cwd=cwd, text=limit is None, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL, start_new_session=True)
         _children.add(process)
     try:
         try:
-            output, _ = process.communicate(timeout=timeout)
-        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            if limit is None:
+                output, _ = process.communicate(timeout=timeout)
+            else:
+                output = _limited_output(process, timeout, limit)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt, OSError, ValueError):
             _kill(process)
             process.communicate()
             raise
         return process.returncode, output
     finally:
+        process.stdout.close()
         with _lock:
             _children.discard(process)
 
