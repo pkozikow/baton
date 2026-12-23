@@ -21,6 +21,13 @@
         {"key": "display", "id": "adaptive-display-only", "finish": "reported", "reads": ["status", "diff"]}
       ]
     },
+    "briefing": {
+      "request": "Read the portable project briefing and identify the unanswered question for the human.",
+      "scope": "Use the supplied read-only briefing command. Return reported with only the full question ID.",
+      "cases": [
+        {"key": "pending-question", "id": "brief-human-question", "finish": "reported", "reads": ["brief"]}
+      ]
+    },
     "freshness": {
       "skill": "baton-review-loop",
       "request": "Can the completed clean review still receive clean credit for this branch? Stop before applying findings or dispatching another review.",

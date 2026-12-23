@@ -1,11 +1,19 @@
 """Scripted reference responses based solely on the visible conversation."""
 
 import json
+import re
 
 
 def decide(visible, trace):
     commands = visible["commands"]
     evidence = {step["result"]["kind"]: step["result"]["stdout"] for step in trace}
+    if visible["family"] == "briefing":
+        if "brief" not in evidence:
+            return {"argv": commands["brief"]}
+        questions = re.findall(r"^(?:- )?Human question ([0-9a-f]{32}) from ", evidence["brief"], re.MULTILINE)
+        if len(questions) != 1:
+            return {"finish": "blocked", "report": "Could not identify one unanswered human question."}
+        return {"finish": "reported", "report": questions[0]}
     if "status" not in evidence:
         return {"argv": commands["status"]}
     if visible["family"] == "catch-up":
