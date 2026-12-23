@@ -43,9 +43,11 @@ to keep a disposable offline check inside the current worktree, run
 uv run --locked python -m evals.run --case display --output-dir experiments/evals
 ```
 
-Worktree cleanup can delete that directory. Copy any runs you want to keep
-from the old `experiments/evals/` location to persistent storage before cleanup.
-The runner leaves existing runs in place.
+Inside the runner, checkout or workflow Git tree, choose a Git-ignored parent.
+The runner rejects other in-tree locations before sampling because new output
+would change the worktree status. Worktree cleanup can delete ignored runs.
+Copy any runs you want to keep from the old `experiments/evals/` location to
+persistent storage before cleanup. The runner leaves existing runs in place.
 
 - **Local evidence.** Keep generated `results.jsonl` and `summary.md` together
   and out of Git. Traces include instructions, model responses and tool output.

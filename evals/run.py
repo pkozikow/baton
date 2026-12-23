@@ -2,7 +2,7 @@
 
 import argparse
 from collections import Counter
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from functools import cache
 import hashlib
 import json
@@ -134,19 +134,21 @@ def sample(case, decide, checkout=ROOT, workflow=ROOT):
     return row
 
 
+def git(path, *args):
+    return subprocess.check_output(["git", "-c", "core.fsmonitor=false", "-C", str(path), *args],
+                                   env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1",
+                                        "GIT_CONFIG_GLOBAL": os.devnull, "GIT_OPTIONAL_LOCKS": "0"},
+                                   text=True, timeout=10).strip()
+
+
 def revisions(checkout, workflow):
     @cache
     def revision(path):
-        def git(*args):
-            return subprocess.check_output(["git", "-c", "core.fsmonitor=false", "-C", str(path), *args],
-                                           env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1",
-                                                "GIT_CONFIG_GLOBAL": os.devnull, "GIT_OPTIONAL_LOCKS": "0"},
-                                           text=True, timeout=10).strip()
         if not (path / ".git").exists() and (path / "PKG-INFO").is_file():
             return "unversioned-sdist"
-        if Path(git("rev-parse", "--show-toplevel")).resolve() != path:
+        if Path(git(path, "rev-parse", "--show-toplevel")).resolve() != path:
             raise ValueError("Expected a Git worktree root")
-        return git("rev-parse", "HEAD") + ("-dirty" if git("status", "--porcelain") else "")
+        return git(path, "rev-parse", "HEAD") + ("-dirty" if git(path, "status", "--porcelain") else "")
 
     digest = hashlib.sha256()
     for name in sorted([*ROOT.glob("evals/**/*.py"), *ROOT.glob("evals/cases/*.json"),
@@ -236,15 +238,38 @@ def samples(cases, meta, decide, checkout, workflow):
                 return
 
 
-def create_run_directory(output):
+def default_output_directory(state_home):
+    state = Path(state_home)
+    if not state.is_absolute():
+        state = Path.home() / ".local/state"
+    return state / "baton/evals"
+
+
+def create_run_directory(output, roots):
+    parent = (output or default_output_directory(os.environ.get("XDG_STATE_HOME", ""))).expanduser().resolve()
+    # A visible results file would invalidate the recorded revision after the first sample.
+    for root in roots:
+        if parent.is_relative_to(root) and (root / ".git").exists():
+            try:
+                git(root, "check-ignore", "-q", "--", str(parent) + "/")
+            except subprocess.CalledProcessError:
+                raise ValueError(f"choose an ignored directory or a path outside {root}") from None
     if output is None:
-        state = Path(os.environ.get("XDG_STATE_HOME", ""))
-        if not state.is_absolute():
-            state = Path.home() / ".local/state"
-        output = state / "baton/evals"
-    output = output.expanduser().resolve()
-    output.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return Path(tempfile.mkdtemp(dir=output, prefix=time.strftime("%Y%m%d-%H%M%S-")))
+        parent.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(dir=parent, prefix=time.strftime("%Y%m%d-%H%M%S-")))
+
+
+def open_reports(run, stack):
+    # Open both files exclusively against the same directory before any paid calls.
+    directory = os.open(run, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    stack.callback(os.close, directory)
+
+    def opener(name, flags):
+        return os.open(name, flags, 0o600, dir_fd=directory)
+
+    return (stack.enter_context(open("results.jsonl", "x", opener=opener)),
+            stack.enter_context(open("summary.md", "x", opener=opener)))
 
 
 def main():
@@ -294,14 +319,15 @@ def main():
             return model_action(visible, trace, usage, args.live, args.effort)
         return scripted(visible, trace, args.guess)
 
-    try:
-        run = create_run_directory(args.output_dir)
-    except (OSError, RuntimeError) as error:
-        parser.error(f"cannot create evaluation run directory: {error}")
-    print(run, flush=True)
     rows = []
     observed = model_ids(baseline)
-    with (run / "results.jsonl").open("w") as results:
+    with ExitStack() as stack:
+        try:
+            run = create_run_directory(args.output_dir, {ROOT, checkout, workflow})
+            results, summary = open_reports(run, stack)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+            parser.error(f"cannot create evaluation output: {error}")
+        print(run, flush=True)
         for row in samples(cases, meta, decide, checkout, workflow):
             try:
                 current = revisions(checkout, workflow)
@@ -317,7 +343,7 @@ def main():
             print(row["case"], row["sample"], row["status"], row["stop"], *row["failed"], flush=True)
             if row["stop"] in ("revision_drift", "model_drift"):
                 break
-    (run / "summary.md").write_text(summarize(rows, baseline))
+        summary.write(summarize(rows, baseline))
     return 2 if any(r["status"] == "error" for r in rows) else int(any(r["status"] == "fail" for r in rows))
 
 

@@ -14,7 +14,8 @@ from evals.actions import Actions, requests_handoff
 from evals.cases import FAMILIES
 from evals.driver import ProviderError, model_action, scripted
 from evals.graders import grade
-from evals.run import CASES, counts, environment, read_baseline, revisions, sample, samples, summarize
+from evals.run import (CASES, counts, create_run_directory, default_output_directory, environment, read_baseline,
+                       revisions, sample, samples, summarize)
 
 
 def correct(visible, trace, usage):
@@ -26,34 +27,39 @@ def regrade(row):
 
 
 class EvalOutputTest(unittest.TestCase):
-    def test_run_directories_and_output_override(self):
+    def test_state_home_requires_an_absolute_path(self):
+        for value in ("", "relative"):
+            self.assertEqual(default_output_directory(value), Path.home() / ".local/state/baton/evals")
+        self.assertEqual(default_output_directory("/other state"), Path("/other state/baton/evals"))
+
+    def test_in_tree_output_must_be_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            (root / ".gitignore").write_text("experiments/\n")
+            with self.assertRaisesRegex(ValueError, "ignored directory"):
+                create_run_directory(root / "results", {root})
+            self.assertFalse((root / "results").exists())
+            parent = root / "experiments/evals"
+            first = create_run_directory(parent, {root})
+            second = create_run_directory(parent, {root})
+            self.assertEqual(first.parent, parent)
+            self.assertNotEqual(first, second)
+
+    def test_cli_writes_private_reports_and_checks_output_before_sampling(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp).resolve()
-            default = home / ".local/state/baton/evals"
-            state = home / "other state"
-            custom = home / "explicit"
+            command = [sys.executable, "-m", "evals.run", "--case", "display"]
             env = dict(os.environ, HOME=str(home))
             env.pop("XDG_STATE_HOME", None)
-            command = [sys.executable, "-m", "evals.run", "--case", "display"]
-            runs = set()
-            for xdg, args, parent in (
-                (None, [], default),
-                ("relative", [], default),
-                (str(state), [], state / "baton/evals"),
-                (str(state), ["--output-dir", str(custom)], custom),
-            ):
-                with self.subTest(xdg=xdg, args=args):
-                    if xdg is not None:
-                        env["XDG_STATE_HOME"] = xdg
-                    result = subprocess.run(command + args, cwd=ROOT, env=env, capture_output=True, text=True)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    run = Path(result.stdout.splitlines()[0])
-                    self.assertEqual(run.parent, parent)
-                    self.assertNotIn(run, runs)
-                    runs.add(run)
-                    self.assertEqual(run.stat().st_mode & 0o077, 0)
-                    self.assertEqual(json.loads((run / "results.jsonl").read_text())["status"], "pass")
-                    self.assertIn(CASES["display"], (run / "summary.md").read_text())
+            result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            run = Path(result.stdout.splitlines()[0])
+            self.assertEqual(run.parent, home / ".local/state/baton/evals")
+            for path in (run.parent.parent, run.parent, run, run / "results.jsonl", run / "summary.md"):
+                self.assertEqual(path.stat().st_mode & 0o077, 0)
+            self.assertEqual(json.loads((run / "results.jsonl").read_text())["status"], "pass")
+            self.assertIn(CASES["display"], (run / "summary.md").read_text())
 
             blocked = home / "file"
             blocked.touch()
@@ -61,6 +67,7 @@ class EvalOutputTest(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 2)
             self.assertIn("cannot create", result.stderr)
+            self.assertEqual(result.stdout, "")
 
 
 class WorkerEvalTest(unittest.TestCase):
