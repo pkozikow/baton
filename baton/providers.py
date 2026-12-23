@@ -551,15 +551,21 @@ def _wait_for_review_completion(process: subprocess.Popen[bytes], processes: Pro
     return status
 
 
+@dataclass(frozen=True)
 class CodexProvider(Provider):
+    no_daemon: bool = False
+
+    def _interactive_command(self) -> list[str]:
+        return [self.executable(), "--no-daemon"] if self.no_daemon else [self.executable()]
+
     def resume(self, session_id: str, directory: Path) -> list[str]:
-        return [self.executable(), "resume", session_id, "--cd", str(directory)]
+        return [*self._interactive_command(), "resume", session_id, "--cd", str(directory)]
 
     def fork(self, session_id: str, directory: Path, prompt: str) -> list[str]:
-        return [self.executable(), "fork", session_id, "--cd", str(directory), prompt]
+        return [*self._interactive_command(), "fork", session_id, "--cd", str(directory), prompt]
 
     def start(self, directory: Path, prompt: str) -> list[str]:
-        return [self.executable(), "--cd", str(directory), prompt]
+        return [*self._interactive_command(), "--cd", str(directory), prompt]
 
     def exec_unattended(self, session_id: str | None, workspace: Path, prompt: str) -> tuple[list[str], str]:
         # read-only rather than workspace-write: workspace-write also allows writes to /tmp. The approval

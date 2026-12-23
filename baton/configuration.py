@@ -47,9 +47,13 @@ def configured_branch_prefix(config: dict[str, Any]) -> str:
 
 
 def configured_dedicated_artifacts_branch(config: dict[str, Any]) -> bool:
-    value = config.get("dedicated_artifacts_branch", False)
+    return configured_bool(config, "dedicated_artifacts_branch")
+
+
+def configured_bool(config: dict[str, Any], key: str) -> bool:
+    value = config.get(key, False)
     if not isinstance(value, bool):
-        raise ValueError("dedicated_artifacts_branch must be true or false")
+        raise ValueError(f"{key} must be true or false")
     return value
 
 
@@ -107,6 +111,7 @@ def read_config(*, validate_model_references: bool = True) -> dict[str, Any]:
         raise ValueError(f"{error} in {config_path()}") from error
     configured_branch_prefix(config)
     configured_dedicated_artifacts_branch(config)
+    configured_bool(config, "codex_no_daemon")
     configured_artifacts_merge_method(config)
     validate_repo_aliases(config.get("repo_aliases", {}))
     validate_model_tiers(config.get("model_tiers", {}))
@@ -194,6 +199,11 @@ def main(argv: list[str] | None = None) -> int:
     setter.add_argument("--remove-model-tier-effort", action="append", default=[], metavar="PROVIDER[.TIER]",
                         help="Remove one tier's effort, or all of a provider's tier efforts (repeatable)")
     setter.add_argument("--branch-prefix", help="Namespace for new projects (default: baton)")
+    daemon = setter.add_mutually_exclusive_group()
+    daemon.add_argument("--codex-no-daemon", action="store_const", const=True,
+                        help="Run interactive Codex sessions with --no-daemon")
+    daemon.add_argument("--codex-daemon", dest="codex_no_daemon", action="store_const", const=False,
+                        help="Use Codex's default daemon behavior (default)")
     dedicated = setter.add_mutually_exclusive_group()
     dedicated.add_argument("--dedicated-artifacts-branch", dest="dedicated_artifacts_branch", action="store_const",
                            const=True, help="Keep each new project's artifacts on its own branch and pull request")
@@ -274,7 +284,7 @@ def main(argv: list[str] | None = None) -> int:
                     or args.repo_alias or args.remove_repo_alias or args.model_tier
                     or args.remove_model_tier or args.model_tier_effort or args.remove_model_tier_effort
                     or args.branch_prefix is not None or args.dedicated_artifacts_branch is not None
-                    or args.artifacts_merge_method is not None
+                    or args.codex_no_daemon is not None or args.artifacts_merge_method is not None
                     or any(getattr(args, key) is not None for key in PATH_OPTIONS)
                     or any(getattr(args, key) or getattr(args, "remove_" + key) for key in MODEL_OPTIONS)):
                 raise ValueError("Project --selector accepts only review-loop flags")
@@ -338,8 +348,9 @@ def main(argv: list[str] | None = None) -> int:
                     and not args.repo_alias and not args.remove_repo_alias and not model_changes
                     and not model_removals and not tier_changes and not tier_removals and not effort_changes
                     and not effort_removals and args.branch_prefix is None and args.dedicated_artifacts_branch is None
-                    and args.artifacts_merge_method is None and not loop_mutation and not args.inherit_review_loop):
-                parser.error("specify at least one path, branch prefix, artifacts setting, alias, model, tier, "
+                    and args.codex_no_daemon is None and args.artifacts_merge_method is None
+                    and not loop_mutation and not args.inherit_review_loop):
+                parser.error("specify at least one path, branch prefix, artifacts setting, Codex setting, alias, model, tier, "
                              "or review-loop change")
             aliases = dict(config.get("repo_aliases", {}))
             additions = {}
@@ -357,6 +368,8 @@ def main(argv: list[str] | None = None) -> int:
             aliases.update(additions)
             if args.branch_prefix is not None:
                 config["branch_prefix"] = configured_branch_prefix({"branch_prefix": args.branch_prefix})
+            if args.codex_no_daemon is not None:
+                config["codex_no_daemon"] = args.codex_no_daemon
             if args.dedicated_artifacts_branch is not None:
                 config["dedicated_artifacts_branch"] = args.dedicated_artifacts_branch
             if args.artifacts_merge_method is not None:
@@ -457,6 +470,7 @@ def main(argv: list[str] | None = None) -> int:
             "worktrees_root": str(manager.worktrees), "repos_root": str(manager.sources),
             "artifacts_root": str(manager.artifacts)}, "repo_aliases": dict(manager.repo_aliases),
             "branch_prefix": manager.branch_prefix,
+            "codex_no_daemon": manager.codex_no_daemon,
             "dedicated_artifacts_branch": manager.dedicated_artifacts_branch,
             "artifacts_merge_method": manager.artifacts_merge_method,
             "providers": provider_settings(), "reviewers": config.get("reviewers", {}),

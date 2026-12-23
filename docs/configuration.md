@@ -526,6 +526,16 @@ skills. `<NAME>_BIN` (for example `CODEX_BIN` or `CURSOR_BIN`, whose default
 executable is `agent`) overrides an executable for every launch, including
 interactive ones.
 
+If terminal hooks report Codex activity in the wrong tab, run
+`baton config set --codex-no-daemon`. This sets `codex_no_daemon` to `true`
+and adds `--no-daemon` to interactive Codex starts, resumes, forks and
+retrospectives. Reviews and unattended retrospectives are unchanged.
+
+Each interactive session then runs its own server, which can use more memory
+across multiple tabs. Closing the session stops an in-progress turn. Saved
+sessions can still be resumed. Run `baton config set --codex-daemon` to restore
+the default of omitting the flag.
+
 A session claim without `--session-id` reads only the selected provider's session
 variable: `CODEX_THREAD_ID`, `CLAUDE_CODE_SESSION_ID`,
 `ANTIGRAVITY_CONVERSATION_ID`, `CURSOR_CONVERSATION_ID` or
