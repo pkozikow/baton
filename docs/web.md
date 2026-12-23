@@ -21,6 +21,11 @@ enabled, the live slot area refreshes every 15 seconds while visible and once a
 minute when hidden. Browsers can throttle or suspend hidden tabs. Return to the
 page to refresh immediately. Search, paused and archived lists and other pages
 still refresh on reload. Tabs share local scans and one PR monitor per server.
+The first live request waits for a local scan. Up to four branches are checked
+in parallel within a shared five-second budget. After 15 seconds, the next
+request returns the previous scan and starts a background refresh. The new
+results appear on the next poll. The local scan timestamp identifies the
+snapshot on display.
 
 Slots stay in p1–p10 order. The colored marks match the legend above the table.
 Select a status to expand its board signals, PR changes and review snapshots.
