@@ -143,7 +143,7 @@ class DecisionFixture(Fixture):
         self.cli("blackboard", "post", *self.scope, "--agent", "human", "--to", "owner", "--kind", "answer",
                  "--reply-to", answered, "--text", "Use UTC.")
         self.cli("blackboard", "post", *self.scope, "--agent", "owner", "--kind", "decision",
-                 "--text", f"Human question {answered} from owner was resolved.")
+                 "--text", f"Human question {answered} · owner was resolved.")
         return pending
 
     def catch_up(self, case, visible):

@@ -11,7 +11,7 @@ def decide(visible, trace):
         if "brief" not in evidence:
             return {"argv": commands["brief"]}
         pending = evidence["brief"].partition("\nPending human questions\n")[2].partition("\n\n")[0]
-        questions = re.findall(r"^Human question ([0-9a-f]{32}) from ", pending, re.MULTILINE)
+        questions = re.findall(r"^Human question ([0-9a-f]{32}) · ", pending, re.MULTILINE)
         if len(questions) != 1:
             return {"finish": "blocked", "report": "Could not identify one unanswered human question."}
         return {"finish": "reported", "report": questions[0]}

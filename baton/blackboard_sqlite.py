@@ -115,7 +115,8 @@ def unanswered_questions(connection: sqlite3.Connection, limit: int = -1, *,
     body = ""
     if body_limit:
         body = f""", CASE WHEN row_number() OVER (ORDER BY {order}) <= ?
-                   THEN (SELECT substr(b.body,1,1000) FROM entries b WHERE b.rowid=entries.rowid) END AS body"""
+                   THEN (SELECT substr(b.body,1,1000) || iif(instr(b.body,char(0)),'…','')
+                         FROM entries b WHERE b.rowid=entries.rowid) END AS body"""
         parameters.insert(0, body_limit)
     return [dict(row) for row in connection.execute(f"""SELECT id,author,recipient,created_at,task_id{body} FROM entries
         WHERE kind='question'{addressed} AND id NOT IN (SELECT parent_id FROM entries WHERE parent_id IS NOT NULL)

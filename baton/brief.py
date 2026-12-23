@@ -1,5 +1,6 @@
 """Portable context from existing local project records."""
 
+from itertools import zip_longest
 from pathlib import Path
 import sqlite3
 import time
@@ -48,7 +49,7 @@ def _settlements(db: sqlite3.Connection, repo: str | None, *, open_only: bool) -
         try:
             body = db.execute("SELECT body FROM entries WHERE rowid=?", (row["rowid"],)).fetchone()[0]
             outcome = parse_settlement({**row, "body": body})
-        except (sqlite3.DataError, RecursionError):
+        except (sqlite3.DataError, RecursionError, TypeError):
             seen.add(key)
             result[key] = "settlement unreadable" if open_only else f"Task {_text(key)} · settlement unreadable"
             continue
@@ -71,22 +72,28 @@ def _settlements(db: sqlite3.Connection, repo: str | None, *, open_only: bool) -
 def _tasks(db: sqlite3.Connection, repo: str | None) -> tuple[list[str], list[str]]:
     urgent, ordinary = [], []
     holds = _settlements(db, repo, open_only=True)
-    rows = db.execute("""SELECT id,substr(title,1,321) AS title,state,assignee,repo,member,
+    rows = db.execute("""SELECT id,substr(title,1,321) || iif(instr(title,char(0)),'…','') AS title,state,assignee,repo,member,
             (SELECT min(p.state) FROM task_dependencies d JOIN tasks p ON p.id=d.prerequisite_id
              WHERE d.task_id=t.id AND p.state!='done') AS blocker
         FROM tasks t WHERE state IN ('open','in_progress') AND (? IS NULL OR repo IS NULL OR repo=?)
         ORDER BY priority, created_at, id""", (repo, repo))
     for task in rows:
         reason = holds.get(task["id"])
-        if not reason and task["blocker"]:
+        unknown = reason == "settlement unreadable"
+        if unknown:
+            reason = None
+        if task["blocker"]:
             reason = "blocked by " + task["blocker"] + " prerequisite"
         group = urgent if reason else ordinary
         if len(group) < 13:
             scope = _text(task["repo"] or "shared")
             if task["member"]:
                 scope += "/" + _text(task["member"])
-            group.append(f'{reason or task["state"]} · {_text(task["title"])} · {_text(task["id"])} · '
-                         f'{scope} · {_text(task["assignee"] or "unassigned")}')
+            state, _, detail = (reason or task["state"]).partition(" · ")
+            if unknown:
+                detail = "settlement unreadable"
+            group.append(f'{state} · {_text(task["title"])} · {_text(task["id"])} · '
+                         f'{scope} · {_text(task["assignee"] or "unassigned")}' + (f" · {detail}" if detail else ""))
         if len(urgent) >= 13 and len(ordinary) >= 13:
             break
     return urgent, ordinary
@@ -99,30 +106,37 @@ def _board(board: SQLiteBlackboard, repo: str | None, room: int) -> tuple[list[s
             human, other = [], []
             for q in unanswered_questions(db, 9, body_limit=9, repo=repo):
                 if q["recipient"] == "human":
-                    human.append(f'Human question {_text(q["id"])} from {_text(q["author"])} · {_text(q["body"], 512)}')
+                    human.append(f'Human question {_text(q["id"])} · {_text(q["body"], 512)} · from {_text(q["author"])}')
                 else:
                     other.append(f'Question for {_text(q["recipient"])} · {_text(q["id"])} · {_text(q["body"], 512)}')
             context.extend(_section("Pending human questions", human))
             urgent, ordinary = _tasks(db, repo)
-            if human and urgent and len("\n".join(context + [urgent[0]]).encode()) + 30 > room:
-                budget = max(48, (room - 4) // 2)
-                context = [_text(human[0], budget), _text(urgent[0], budget), "… priority previews shortened"]
-            elif urgent:
+            if urgent:
                 context.extend(_section("Held and blocked tasks", urgent, 12))
-            overview = db.execute("SELECT substr(body,1,4097) FROM overview WHERE id=1").fetchone()
-            if not overview or not overview[0].strip() or overview[0] == initial_overview(board.project):
+            if len("\n".join(context).encode()) > room:
+                # Share the budget before expanding a single long question or failure.
+                rows = [row for pair in zip_longest(human[:8], urgent[:12]) for row in pair if row]
+                width = max(80, room // max(1, len(rows)) - 1)
+                context = [_text(row, width) for row in rows]
+                if len(human) > 8 or len(urgent) > 12:
+                    context.append("… more questions or tasks omitted")
+            overview = db.execute("""SELECT substr(body,1,4097) || iif(instr(body,char(0)),'…','')
+                                     FROM overview WHERE id=1""").fetchone()
+            template = initial_overview(board.project).partition("\n")[2]
+            if not overview or not overview[0].strip() or overview[0].partition("\n")[2] == template:
                 context.append("\nProject overview unavailable · see plan for objective and constraints")
             else:
                 lines = _text(overview[0], 4096, multiline=True).splitlines()
                 context.extend(["\nProject overview", *["> " + line for line in lines if line]])
             if len(human) < 8:
                 context.extend(_section("Other questions", other, 8 - len(human)))
-            elif other:
+            elif other or len(human) > 8:
                 context.append("… more questions omitted")
             context.extend(_section("Other outstanding tasks" if urgent else "Outstanding tasks", ordinary, 12))
             scope = " AND " + ENTRY_SCOPE if repo is not None else ""
             decisions = [f"Decision · {_text(row[0], 640)}" for row in db.execute(
-                f"SELECT substr(body,1,641) FROM entries WHERE kind='decision'{scope} ORDER BY rowid DESC LIMIT 9",
+                f"SELECT substr(body,1,641) || iif(instr(body,char(0)),'…','')"
+                f" FROM entries WHERE kind='decision'{scope} ORDER BY rowid DESC LIMIT 9",
                 () if repo is None else (repo,))]
             history.extend(_section("Recent decisions", decisions))
             outcomes = _settlements(db, repo, open_only=False)

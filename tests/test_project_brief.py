@@ -4,6 +4,7 @@ from pathlib import Path
 import sqlite3
 import unittest
 
+from baton.blackboard_sqlite import initial_overview
 from baton.tasks import Tasks
 import test_attention as fixtures
 from test_project_manager import read_state, state_file
@@ -195,10 +196,31 @@ class ProjectBriefTest(unittest.TestCase):
         self.board.post("owner", "Stay offline", kind="decision")
         self.board.post("qa", "Long question " + "🐍" * 512, to="human", kind="question")
         result = self.brief()
-        for text in ("held · Red checks · Deploy", "settlement unreadable · Package", "Stay offline"):
+        for text in ("held · Deploy", "Red checks", "open · Package", "settlement unreadable", "Stay offline"):
             self.assertIn(text, result)
         small = self.brief("--max-bytes", "512")
         self.assertLessEqual(len(small.encode()), 512)
         self.assertIn("Human question", small)
-        self.assertRegex(small, r"held · Red checks|settlement unreadable · Package")
+        self.assertIn("held · Deploy", small)
+        self.assertIn("Long question", small)
         self.assertIn("omitted", small)
+
+    def test_many_priority_previews_and_renamed_template(self) -> None:
+        self.board.edit("owner", self.board.read(tail=0)["revision"], initial_overview("previous-name"))
+        for i in range(9):
+            self.board.post("worker", f"Request {i} " + ("🐍" * 200), kind="question", to="human")
+        self.board.post("worker", "Team question", kind="question", to="owner")
+        self.board.post("owner", "Choice\x00more", kind="decision")
+        tasks = Tasks(self.board, self.project)
+        for title in ("Deploy", "Publish"):
+            task = tasks.create("owner", {"title": title})
+            tasks.mutate("qa", task["id"], 1, "claim")
+            tasks.mutate("qa", task["id"], 2, "settle", {"outcome": "failed", "summary": "x" * 800})
+        small = self.brief("--max-bytes", "1200")
+        for value in ("Request 0", "Request 1", "held · Deploy", "held · Publish", "omitted"):
+            self.assertIn(value, small)
+        full = self.brief()
+        self.assertIn("overview unavailable", full)
+        self.assertNotIn("One or two sentences", full)
+        self.assertIn("more questions omitted", full)
+        self.assertIn("Choice…", full)
