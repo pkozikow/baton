@@ -160,6 +160,11 @@ def build_parser() -> argparse.ArgumentParser:
     inputs.add_argument("--from", dest="from_uuid", metavar="FULL_UUID")
     commands.add_parser("doctor", help="Check installation freshness, paths, and configured review models")
     commands.add_parser("gdoc", help="Link Markdown artifacts to Google Docs; pull Docs into Git and push diagrams")
+    brief = commands.add_parser("brief", help="Print portable read-only project context")
+    brief.add_argument("--selector", help=selector_help)
+    brief.add_argument("--repo", help="Limit work and evidence to one repository plus shared context")
+    brief.add_argument("--max-bytes", type=int, default=32000, help="UTF-8 output limit (default 32000, minimum 512)")
+
     handoff = commands.add_parser("handoff", help="Render registered or plan-only worker metadata and handoff rules")
     handoff.add_argument("--agent", required=True)
     handoff.add_argument("--repo", required=True)
@@ -320,6 +325,10 @@ def main() -> int:
     try:
         if args.command == "retro" and args.retro_action in ("pending", "summarize"):
             raise ProjectError(f"Use baton retro {args.retro_action} [options]; place {args.retro_action} before its options.")
+        if args.command == "brief":
+            from .brief import briefing
+            sys.stdout.buffer.write(briefing(args.selector, args.repo, args.max_bytes))
+            return 0
         read_only = (args.command in ("list", "search", "status", "handoff", "path")
                      or (args.command in ("cleanup", "branch") and getattr(args, "dry_run", False))
                      or (args.command == "session" and args.session_action == "show")

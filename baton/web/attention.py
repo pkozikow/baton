@@ -320,6 +320,11 @@ def _run_order(run: dict[str, Any], field: str) -> tuple[float, str]:
         return 0.0, run["id"]
 
 
+def saved_reviews(root: Path, deadline: float) -> tuple[list[dict[str, Any]], bool]:
+    records, partial = _run_records(root, saved=True, deadline=deadline)
+    return sorted(records, key=lambda run: _run_order(run, "finished"), reverse=True), partial
+
+
 def _review_attempts(records: list[dict[str, Any]], branches: set[tuple[str, str]], deadline: float,
                      result: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
     snapshots = {}
