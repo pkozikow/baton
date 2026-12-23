@@ -551,7 +551,7 @@ def implementation_input(target: str | None, extra: str, focus: tuple[str, str] 
                 warning = f"git fetch {remote} failed, so the review uses the local {base_ref}: {problem}"
                 record.setdefault("warnings", []).append(warning)
                 print(f"Warning: {warning}", file=sys.stderr, flush=True)
-        record["head_sha"] = _git("rev-parse", "HEAD")
+        record["head_sha"] = _git("show-ref", "--verify", "--hash", ref)
         resolved = _git("rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", base_ref, check=False)
         try:
             if resolved.startswith(("refs/heads/", "refs/remotes/")):

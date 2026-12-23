@@ -151,6 +151,7 @@ class ReviewDeltaTest(unittest.TestCase):
         self.git(self.path, "add", "file", ".gitattributes")
         self.git(self.path, "commit", "-m", "Driver")
         self.assertIn("+text", self.delta(run, "--patch").stdout)
+        self.git(self.path, "config", "core.bigFileThreshold", "1")
         self.git(self.path, "config", "diff.example.binary", "true")
         self.assertIn("+text", self.delta(run, "--patch").stdout)
         self.assertEqual(json.loads(self.delta(run, "--json").stdout)["additions"], 2)
@@ -159,6 +160,18 @@ class ReviewDeltaTest(unittest.TestCase):
         self.git(self.path, "config", "diff.example.binary", "false")
         files = json.loads(self.delta(run, "--json").stdout)["files"]
         self.assertIsNone(next(f for f in files if f["path"] == "file")["additions"])
+
+        self.git(self.path, "config", "diff.x=y.binary", "true")
+        self.assertIn("local diff drivers", self.delta(run, "--patch", ok=False).stderr)
+
+    def test_tag_object_as_current_base_fails_closed(self) -> None:
+        self.commit(self.path, "Reviewed")
+        run = self.review("tip")
+        self.git(self.path, "tag", "-a", "tagged", "-m", "Tag", run["base_sha"])
+        self.git(self.path, "update-ref", self.repo["base_ref"], "refs/tags/tagged")
+        result = self.delta(run, "--json", ok=False)
+        self.assertEqual(json.loads(result.stdout)["status"], "unknown")
+        self.assertEqual(self.delta(run, "--patch", ok=False).stdout, "")
 
     def test_attributes_come_from_the_compared_commit(self) -> None:
         self.commit(self.path, "Reviewed")

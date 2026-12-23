@@ -175,12 +175,12 @@ def compare(project: dict[str, Any], run_id: str, *, patch: bool = False) -> dic
     if os.path.lexists(Path(repo["common_dir"]) / "info" / "attributes"):
         raise ProjectError("Local info/attributes may override committed Git attributes.")
     code, names = _run(path, deadline, "config", "--null", "--name-only", "--get-regexp", r"^diff\..*\.binary$")
-    if code not in (0, 1):
+    if code not in (0, 1) or "=" in names:
         raise ProjectError("Cannot check local diff drivers.")
     # Keep committed driver assignments but use Git's content detection in every checkout.
     drivers = [arg for name in names.split("\0") if name for arg in ("-c", name + "=auto")]
-    options = (f"--attr-source={head}", "-c", "core.attributesFile=/dev/null", *drivers,
-               "diff", *DIFF_OPTIONS, "--no-relative", "--ignore-submodules=none")
+    options = (f"--attr-source={head}", "-c", "core.attributesFile=/dev/null", "-c", "core.bigFileThreshold=512m",
+               *drivers, "diff", *DIFF_OPTIONS, "--no-relative", "--ignore-submodules=none")
     if patch:
         result["patch"] = _git(path, deadline, *options, revisions, "--")
         return result

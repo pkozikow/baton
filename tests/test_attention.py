@@ -252,6 +252,11 @@ class AttentionTest(unittest.TestCase):
         self.assertIn("Board unavailable", " ".join(sample["unknown"]))
         self.assertEqual(sample["reviews"][0]["status"], "same committed snapshot")
 
+    def test_legacy_symbolic_base_uses_its_target_for_freshness(self) -> None:
+        self.git(self.path, "symbolic-ref", "refs/remotes/origin/HEAD", self.repo["base_ref"])
+        self.review("symbolic", base_ref="refs/remotes/origin/HEAD")
+        self.assertEqual(self.sample()["reviews"][0]["status"], "same committed snapshot")
+
     def test_board_prioritizes_human_questions_within_body_limit(self):
         self.board.post("worker", "Earlier", to="owner", kind="question")
         self.board.post("worker", "Decision", to="human", kind="question")

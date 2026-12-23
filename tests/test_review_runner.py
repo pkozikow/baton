@@ -1269,6 +1269,23 @@ class PeerReviewGoldenTest(ReviewRunnerFixture):
         self.assertEqual(record["branch"], "feature")
         self.assertEqual(record["object_policy"], "original")
 
+    def test_review_keeps_the_selected_branch_when_fetch_changes_head(self) -> None:
+        self.commit()
+        head = self.git("rev-parse", "HEAD")
+        wrapper = self.root / "git"
+        wrapper.write_text("""#!/bin/sh
+if [ "$1" = fetch ]; then
+    exec "$REAL_GIT" switch -q main
+fi
+exec "$REAL_GIT" "$@"
+""")
+        wrapper.chmod(0o755)
+        self.env.update(REAL_GIT=shutil.which("git"), PEER_REVIEW_SKIP_FETCH="0",
+                        PATH=str(self.root) + os.pathsep + self.env["PATH"])
+        record = self.record(self.peer_review("claude"))
+        self.assertEqual(self.git("branch", "--show-current"), "main")
+        self.assertEqual((record["branch"], record["head_sha"]), ("feature", head))
+
     def test_review_diff_stays_on_recorded_commits_when_base_moves(self) -> None:
         base = self.git("rev-parse", "main")
         self.commit()

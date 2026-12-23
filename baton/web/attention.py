@@ -434,7 +434,7 @@ def review_snapshot(repo: dict[str, Any], entry: dict[str, Any], base: dict[str,
             return current
         if not _OID.fullmatch(recorded_tip) or len(recorded_tip) != len(head):
             return current
-        for oid in (recorded_tip, prior):
+        for oid in {recorded_tip, prior, tip or base["base_ref"]}:
             if git(path, deadline, "cat-file", "-t", oid) != (0, "commit"):
                 return current
         historical = merge_base
@@ -442,7 +442,7 @@ def review_snapshot(repo: dict[str, Any], entry: dict[str, Any], base: dict[str,
             code, historical = git(path, deadline, "merge-base", "--all", recorded_tip, prior)
         if code or historical != old_merge:
             return current
-    if old_base != base["base_ref"] and not old_base.startswith("refs/"):
+    if old_base != base["base_ref"] and recorded_tip is None:
         if git(path, deadline, "check-ref-format", "refs/" + old_base)[0]:
             return current
         code, resolved = git(path, deadline, "rev-parse", "--symbolic-full-name", "--verify",
