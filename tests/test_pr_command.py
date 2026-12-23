@@ -741,18 +741,43 @@ raise SystemExit(code)
         dependency = result["rows"][0]["dependencies"][0]
         self.assertEqual(dependency["branch"], root_branch)
         self.assertFalse(dependency["stale"])
-        invocation = [sys.executable, "-c",
-            "import sys; from baton import pr_command; pr_command.INTERVAL=.06; pr_command.prs.CALL_TIMEOUT=.7; "
-            "raise SystemExit(pr_command.main(sys.argv[1:]))",
-            "wait", "--selector", "p3", "--repo", "alpha", "--member", "child",
-            "--until", "ready", "--json", "--timeout"]
-        result = self.run_command([*invocation, "1.8"], projects.SCRIPT.parents[1], ok=False)
+        # Let both sweeps run with full call budgets so a shortened final poll cannot replace the recheck result.
+        wait_two_sweeps = """
+import sys
+import time
+from types import SimpleNamespace
+from baton import pr_command
+
+completed = 0
+close_sweep = pr_command.Observation.close_sweep
+
+def count_completed_sweep(observation, deadline):
+    global completed
+    result = close_sweep(observation, deadline)
+    if result is not None:
+        row, = observation.rows.values()
+        assert row["checks"]["state"] == "passed", row
+        completed += 1
+    return result
+
+pr_command.Observation.close_sweep = count_completed_sweep
+pr_command.INTERVAL = 0
+pr_command.time = SimpleNamespace(
+    time=time.time, monotonic=lambda: time.monotonic() + (60 if completed >= 2 else 0)
+)
+code = pr_command.main(sys.argv[1:])
+assert completed == 2, completed
+raise SystemExit(code)
+"""
+        invocation = [sys.executable, "-c", wait_two_sweeps, "wait", "--selector", "p3",
+            "--repo", "alpha", "--member", "child", "--until", "ready", "--json", "--timeout", "60"]
+        result = self.run_command(invocation, projects.SCRIPT.parents[1], ok=False)
         output = json.loads(result.stdout)
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
         self.assertIn("dependency_stale", output["rows"][0]["blockers"])
         self.assertFalse(output["rows"][0]["checks"]["stable"])
         self._fixture(check="SUCCESS")
-        result = self.run_command([*invocation, "4"], projects.SCRIPT.parents[1])
+        result = self.run_command(invocation, projects.SCRIPT.parents[1])
         self.assertEqual(json.loads(result.stdout)["reason"], "matched")
 
         main = self.git(source, "rev-parse", entry["base_ref"])
@@ -822,12 +847,12 @@ raise SystemExit(code)
             ]}]},
         }
         fixture.write_text(json.dumps(data))
-        result = self.run_command([*invocation, "3"], projects.SCRIPT.parents[1], ok=False)
+        result = self.run_command(invocation, projects.SCRIPT.parents[1], ok=False)
         row = json.loads(result.stdout)["rows"][0]
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
         self.assertEqual(row["expected_base"], root_branch)
-        self.assertTrue({"dependency_order_changed", "dependency_stale"} & set(row["blockers"]))
-        self.assertGreaterEqual(int((self.root / "late-reorder").read_text()), 2)
+        self.assertTrue({"dependency_order_changed", "dependency_stale"} & set(row["blockers"]), row)
+        self.assertEqual(int((self.root / "late-reorder").read_text()), 2)
 
         self.git(child, "merge", "--no-edit", middle_branch)
         ordered = [{"branch": root_branch, "pullRequest": {"merged": True}}, {"branch": middle_branch},
@@ -850,7 +875,7 @@ raise SystemExit(code)
                          {root_branch: True, middle_branch: False})
         green = invocation.copy()
         green[green.index("ready")] = "green"
-        result = self.run_command([*green, "4"], projects.SCRIPT.parents[1])
+        result = self.run_command(green, projects.SCRIPT.parents[1])
         self.assertEqual(json.loads(result.stdout)["reason"], "matched")
 
     def test_resuming_does_not_repeat_stable_completion(self):
