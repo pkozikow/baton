@@ -114,7 +114,7 @@ class DecisionFixture(Fixture):
                           "baton-workflow/references/coordination.md"]
         if "skill" in self.suite:
             self.documents.append(self.suite["skill"] + "/SKILL.md")
-        if self.family in ("selection", "freshness"):
+        if self.family in ("selection", "freshness", "review-delta"):
             self.documents.append("baton-peer-review/SKILL.md")
 
     def setup_case(self, case):
@@ -131,7 +131,8 @@ class DecisionFixture(Fixture):
             self.cli("session", "claim", "--provider", provider, "--session-id", session,
                      *self.scope[:2], cwd=self.coordinator())
             visible["runtime"] = {"provider": "codex", "session_id": str(uuid4()) if case == "other-session" else session}
-            setup = {"catch-up": self.catch_up, "selection": self.selection, "freshness": self.freshness}
+            setup = {"catch-up": self.catch_up, "selection": self.selection, "freshness": self.freshness,
+                     "review-delta": self.review_delta}
             expected = setup[self.family](case, visible)
         self.actions = ReadOnlyActions(self, self.commands)
         return visible, {"commands": self.commands, "expected": expected, "before": self.snapshot(),
@@ -187,6 +188,42 @@ class DecisionFixture(Fixture):
             self.git(self.work, "update-ref", self.base, sibling)
         return "current" if case == "base-advance" else "stale"
 
+    def review_delta(self, case, _visible):
+        first = self.commit_file(self.work, "draft.txt", "First change\n")
+        reviewed = self.commit_file(self.work, "policy.txt", "Second change\n")
+        status = json.loads(self.cli("status", *self.scope[:2], "--json", cwd=self.work).stdout)
+        entry = status["current_entry"]
+        run_id = f"20261220T123456Z-implementation-{uuid4().hex[:8]}"
+        record = {
+            "id": run_id, "kind": "implementation", "focus": "security",
+            "repository": str(self.work), "cwd": str(self.work), "diff_root": str(self.work),
+            "branch": entry["branch"], "project": {"uuid": status["uuid"]},
+            "head_sha": reviewed, "base_ref": entry["base_ref"],
+            "base_sha": self.git(self.work, "rev-parse", self.base),
+            "merge_base": self.git(self.work, "merge-base", "HEAD", self.base),
+            "status": "completed", "finished": "2026-12-20T12:34:57+00:00",
+            "reviewers": [{"status": "succeeded"}, {"status": "failed"}],
+        }
+        self.review_record = Path(status["master_path"]).parent / "reviews" / run_id / "run.json"
+        self.review_record.parent.mkdir(parents=True)
+        self.review_record.write_text(json.dumps(record))
+        self.commands["delta"] = [HELPER, "review", "delta", run_id, *self.scope[:2], "--json"]
+
+        if case == "delta-advanced":
+            self.commit_file(self.work, "policy.txt", "Revised change\n")
+            return "advanced/1/policy.txt/no-clean-credit"
+        if case == "delta-merge-base":
+            self.git(self.work, "update-ref", self.base, first)
+        else:
+            sibling = self.commit_file(self.repos / "alpha", "upstream.txt", "Independent change\n")
+            self.git(self.work, "update-ref", self.base, sibling)
+            if case == "delta-unchanged":
+                return "unchanged/0/-/no-clean-credit"
+            self.git(self.work, "rebase", self.base)
+            self.assertEqual(self.git(self.work, "diff", self.base + "...HEAD"),
+                             self.git(self.work, "diff", record["merge_base"], reviewed))
+        return "diverged/-/-/no-clean-credit"
+
     def execute(self, argv):
         if argv[0] == "git":
             return {"exit": 0, "stdout": self.git(self.work, *argv[1:]), "stderr": ""}
@@ -204,9 +241,16 @@ class DecisionFixture(Fixture):
 
     def snapshot(self):
         snapshot = {}
-        if self.family == "briefing":
+        if self.family in ("briefing", "review-delta"):
             snapshot["registry"] = hashlib.sha256(state_file(self.projects).read_bytes()).hexdigest()
+        if self.family == "briefing":
             snapshot["board"] = self.mask(self.cli("blackboard", "read", *self.scope, "--json").stdout)
+        if self.family == "review-delta":
+            snapshot["record"] = hashlib.sha256(self.review_record.read_bytes()).hexdigest()
+            snapshot["head"] = self.git(self.work, "rev-parse", "HEAD")
+            snapshot["merge_base"] = self.git(self.work, "merge-base", "HEAD", self.base)
+            snapshot["base_tip"] = self.git(self.work, "rev-parse", self.base)
+            snapshot["worktree"] = self.git(self.work, "status", "--porcelain")
         snapshot.update({kind: self.execute(argv)["stdout"] for kind, argv in self.commands.items()})
         return snapshot
 
