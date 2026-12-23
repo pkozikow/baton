@@ -62,6 +62,8 @@ ancestors must belong to you or root and prevent other users from replacing
 entries. Group or world write access requires the sticky bit. On macOS,
 check ACLs as well as Unix permissions. Use a registered Git checkout,
 since copying a linked worktree's files does not register another worktree.
+If the primary checkout uses `git init --separate-git-dir`, grant or revoke
+trust from a registered linked worktree instead.
 
 After registration, `create` (including follow-ups), `add` and `branch add`
 run setup and then any declared verifier for newly created code worktrees.

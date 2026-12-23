@@ -1,6 +1,7 @@
 """Opt-in setup of registered code worktrees."""
 
 import argparse
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
@@ -15,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-from typing import Any
+from typing import Any, Callable, Iterator
 
 from .artifacts import open_artifact, unsafe_artifact_path
 from .errors import ProjectError
@@ -133,6 +134,10 @@ def _digest(value: Any) -> str:
 
 
 def _approval(record: Path, common: Path) -> str | None:
+    try:
+        record.lstat()
+    except FileNotFoundError:
+        return None
     approval = _read_record(record) if _private_directory(record.parent) else None
     if approval is None:
         return None
@@ -160,7 +165,10 @@ def _clone_id(common: Path) -> str:
 
 
 def _require_checkout(root: Path, common: Path, branch: str | None = None) -> None:
-    inventory = git(root, "worktree", "list", "--porcelain", "-z")
+    result = subprocess.run(["git", "-C", str(root), "worktree", "list", "--porcelain", "-z"], capture_output=True)
+    if result.returncode:
+        raise ProjectError(os.fsdecode(result.stderr).strip())
+    inventory = os.fsdecode(result.stdout)
     if not any(row.startswith(f"worktree {root}\0") and
                (branch is None or f"branch refs/heads/{branch}" in row.split("\0"))
                for row in inventory.split("\0\0")):
@@ -198,6 +206,17 @@ def change_trust(manager: Any, directory: Path, *, revoke: bool) -> None:
         print(f"  {step} {path}")
 
 
+@contextmanager
+def _setup_signals(handler: Callable[[int, object], None]) -> Iterator[None]:
+    signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+    previous = {sig: signal.signal(sig, handler) for sig in signals if signal.getsignal(sig) != signal.SIG_IGN}
+    try:
+        yield
+    finally:
+        for sig, old in previous.items():
+            signal.signal(sig, old if old is not None else signal.SIG_DFL)
+
+
 def _launch(path: PurePosixPath, data: bytes, root: Path, env: dict[str, str], staging: Path) -> None:
     # The checkout can change after approval. Run only the bytes that were checked.
     with tempfile.TemporaryDirectory(prefix="run-", dir=staging) as tmp:
@@ -213,9 +232,7 @@ def _launch(path: PurePosixPath, data: bytes, root: Path, env: dict[str, str], s
             if process is not None:
                 _kill_group(process.pid, signal.SIGKILL)
 
-        signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
-        previous = {sig: signal.signal(sig, stop) for sig in signals if signal.getsignal(sig) != signal.SIG_IGN}
-        try:
+        with _setup_signals(stop):
             if interrupted is not None:
                 raise SystemExit(128 + interrupted)
             process = subprocess.Popen([str(script)], cwd=root, env=env, stdin=subprocess.DEVNULL,
@@ -228,9 +245,6 @@ def _launch(path: PurePosixPath, data: bytes, root: Path, env: dict[str, str], s
                 _kill_group(process.pid, signal.SIGKILL)
                 child, process = process, None
                 status = child.wait()
-        finally:
-            for sig, handler in previous.items():
-                signal.signal(sig, handler if handler is not None else signal.SIG_DFL)
         if interrupted is not None:
             raise SystemExit(128 + interrupted)
         if timed_out:
@@ -242,8 +256,6 @@ def _launch(path: PurePosixPath, data: bytes, root: Path, env: dict[str, str], s
 def _execute(manager: Any, project: dict[str, Any], entry: dict[str, Any], *, automatic: bool = False,
              verify_only: bool = False) -> None:
     root = Path(entry["path"])
-    if automatic and not os.path.lexists(root / DECLARATION):
-        return
     _check_git_environment()
     common = Path(entry["common_dir"])
     record = _record(manager.state_dir, common)
@@ -288,10 +300,16 @@ def _retry(project: dict[str, Any], entry: dict[str, Any]) -> str:
 
 
 def after_creation(manager: Any, project: dict[str, Any], entries: list[dict[str, Any]]) -> None:
+    def interrupt(signum: int, frame: object) -> None:
+        raise SystemExit(128 + signum)
+
     failed = False
     for index, entry in enumerate(entries):
+        if not os.path.lexists(Path(entry["path"]) / DECLARATION):
+            continue
         try:
-            _execute(manager, project, entry, automatic=True)
+            with _setup_signals(interrupt):
+                _execute(manager, project, entry, automatic=True)
         except (SystemExit, KeyboardInterrupt):
             print("Registration completed. Worktree setup interrupted.", file=sys.stderr)
             for pending in entries[index:]:

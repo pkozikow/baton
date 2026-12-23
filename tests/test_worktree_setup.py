@@ -327,3 +327,35 @@ test -z "${{CODEX_THREAD_ID:-}}"
         self.run_command(["/bin/chmod", "+a", "everyone allow delete_child", str(registry)], self.root)
         self.cli("setup", "trust", str(root), ok=False)
         self.assertFalse((registry / "setup-trust").exists())
+
+    def test_missing_record_skips_even_when_existing_store_is_unsafe(self) -> None:
+        self.configured_repo()
+        directory = fixtures.registry_directory(self.projects / ".git") / "setup-trust"
+        directory.mkdir(mode=0o700)
+        directory.parent.chmod(0o775)
+        self.create("alpha")
+        self.assertFalse(self.calls())
+
+    def test_other_worktree_names_need_not_match_locale(self) -> None:
+        root = self.configured_repo()
+        self.git(root, "worktree", "add", "--detach", str(self.root / "é"))
+        self.env.update(LC_ALL="C", PYTHONCOERCECLOCALE="0")
+        self.run_command([sys.executable, "-X", "utf8=0", "-c", "from baton.cli import main; raise SystemExit(main())",
+                          "setup", "trust", str(root)],
+                         fixtures.SCRIPT.parent.parent)
+
+    def test_interrupt_during_validation_reports_retry(self) -> None:
+        root = self.configured_repo()
+        program = """
+import os, signal, sys
+from baton import worktree_setup
+class Manager:
+    @property
+    def state_dir(self):
+        os.kill(os.getpid(), signal.SIGTERM)
+entry = dict(path=sys.argv[1], common_dir=sys.argv[1], id="alpha")
+worktree_setup.after_creation(Manager(), dict(uuid="project"), [entry])
+"""
+        result = self.run_command([sys.executable, "-c", program, str(root)], fixtures.SCRIPT.parent.parent, ok=False)
+        self.assertEqual(result.returncode, 143, result.stderr)
+        self.assertIn("baton setup run alpha --canonical", result.stderr)
