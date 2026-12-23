@@ -13,6 +13,7 @@ from .gitutil import git, common_dir, branch, inside
 from .manifest import MEMBER_NAME_PATTERN, entries, default_entry, member_name, stack_records, entry_stack_root, ensure_stack_records, stack_scope, stack_worktree, entry_claims, project_claims, claim_conflict, managed_links, link_name, subplan_directory, project_code_branch
 from .native import require_active_top, require_top_changes, native, native_catalog, native_stack, registered_stacks
 from .core import ManagerCore
+from .worktree_setup import after_creation
 
 
 class MembersMixin(ManagerCore):
@@ -337,3 +338,5 @@ class MembersMixin(ManagerCore):
             project["state"] = "active"
             self.save()
         print(f"Member operation complete: {repo['id']} {pending['name'] or 'root'}")
+        if pending["action"] == "add":
+            after_creation(self, project, [self.member_for(repo, pending["entry"]["branch"])])
