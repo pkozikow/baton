@@ -87,11 +87,14 @@ class ProjectHandoffTest(unittest.TestCase):
         commands = {line.split(": ", 1)[0]: line.split(": ", 1)[1] for line in output.splitlines()
                     if line.startswith(("Claim first", "Ask blocking", "Resume after", "Post task progress", "Settle once"))}
         self.assertIn("parent: pm", output)
+        self.assertIn("Use the version returned by Claim first for CLAIMED_VERSION.", output)
+        self.assertNotIn("Recover task history", output)
         self.assertIn("Never re-claim", output)
         claimed = json.loads(self.run_command(shlex.split(commands["Claim first"]), self.root).stdout)
         self.assertEqual((claimed["state"], claimed["assignee"]), ("in_progress", "worker"))
         ask = [value if value != "QUESTION" else "Which API?" for value in shlex.split(commands["Ask blocking questions"])]
         asked = json.loads(self.run_command([*ask, "--timeout", "0"], self.root).stdout)
+        self.assertTrue(asked["timed_out"])
         self.assertEqual(asked["entries"], [])
         self.cli("blackboard", "post", *board, "--agent", "pm", "--to", "worker", "--kind", "answer",
                  "--reply-to", asked["question"]["id"], "--text", "REST")
@@ -260,9 +263,18 @@ class ProjectHandoffTest(unittest.TestCase):
         refreshed = self.run_command(self.refresh_command(output), self.root).stdout
         for handoff in (output, refreshed):
             for rule in ("full worker/task protocol, never review-only", "Ask the parent for any missing role or scope",
-                         "Ask through the board", "never re-ask", "Settle once.", "Refresh on a stale version",
+                         "Ask through the board", "Settle once.", "Refresh on a stale version",
+                         'If an ask or reply wait reports "timed_out": true, '
+                         "resume with the same question ID and never re-ask.",
+                         "Wait for blocking replies before settling.",
+                         "If refresh is refused, do not settle.",
+                         "Never use a version from Read tasks or Read one task to settle.",
                          "post the outcome as an ordinary board entry"):
                 self.assertIn(rule, handoff)
+        self.assertIn("Before settling, run Recover task history.", refreshed)
+        self.assertIn("Use Resume after an ask timeout with each relevant question ID from history "
+                      "to retrieve replies.", refreshed)
+        self.assertIn("Then use the settlement command from this handoff.", refreshed)
         self.assertNotIn("Claim first", refreshed)
         self.assertNotIn("CLAIMED_VERSION", refreshed)
         self.assertIn(f"version: {updated['version']} | parent: pm\nAlready claimed by this agent: do not claim again.", refreshed)
@@ -271,10 +283,13 @@ class ProjectHandoffTest(unittest.TestCase):
         self.assertEqual([(entry["kind"], entry["body"]) for entry in history["entries"]],
                          [("note", "Parser done"), ("question", "Which API?")])
         self.assertEqual(history["entries"][1]["id"], question["id"])
-        self.cli("blackboard", "post", *board, "--agent", "pm", "--to", "worker", "--kind", "answer",
-                 "--reply-to", question["id"], "--text", "REST")
         resume = [question["id"] if value == "QUESTION_ID" else value
                   for value in shlex.split(self.line(refreshed, "Resume after an ask timeout"))]
+        resumed = json.loads(self.run_command([*resume, "--timeout", "0"], self.root).stdout)
+        self.assertTrue(resumed["timed_out"])
+        self.assertEqual(resumed["entries"], [])
+        self.cli("blackboard", "post", *board, "--agent", "pm", "--to", "worker", "--kind", "answer",
+                 "--reply-to", question["id"], "--text", "REST")
         self.assertEqual(json.loads(self.run_command([*resume, "--timeout", "0"], self.root).stdout)["entries"][0]["body"], "REST")
         replacements = {"succeeded|failed": "succeeded", "SUMMARY": "Built"}
         settle = self.line(refreshed, "Settle once before returning").removesuffix(" [--files PATH ...] [--report PATH]")
