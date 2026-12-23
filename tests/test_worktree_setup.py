@@ -1,4 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import shutil
 import subprocess
 import time
 import unittest
@@ -219,6 +221,9 @@ test -z "${{CODEX_THREAD_ID:-}}"
         self.cli("setup", "trust", str(root))
         root.rename(self.root / "old")
         self.git(self.root, "clone", str(self.root / "alpha.git"), str(root))
+        marker = root / ".git" / worktree_setup.CLONE_ID
+        marker.write_text('"' + "a" * 64 + '"')
+        marker.chmod(0o600)
         self.create("alpha")
         self.assertFalse(self.calls())
         self.cli("setup", "trust", str(root))
@@ -254,3 +259,30 @@ test -z "${{CODEX_THREAD_ID:-}}"
         self.env["GIT_INDEX_FILE"] = str(self.root / "external-index")
         self.cli("setup", "run", "alpha", "--selector", "p3")
         self.assertEqual(len(self.calls()), 2)
+
+    def test_copied_checkout_cannot_impersonate_registered_worktree(self) -> None:
+        root = self.configured_repo()
+        self.create("alpha")
+        self.cli("setup", "trust", str(root))
+        checkout = self.checkout("alpha")
+        moved = self.root / "moved"
+        self.git(root, "worktree", "move", str(checkout), str(moved))
+        shutil.copytree(moved, checkout)
+        failed = self.cli("setup", "run", "alpha", "--selector", "p3", ok=False)
+        self.assertIn("inventory", failed.stderr)
+        self.assertFalse(self.calls())
+
+    def test_refuse_staging_under_shared_registry(self) -> None:
+        root = self.configured_repo()
+        self.create("alpha")
+        self.cli("setup", "trust", str(root))
+        registry = fixtures.registry_directory(self.projects / ".git")
+        registry.chmod(0o777)
+        failed = self.cli("setup", "run", "alpha", "--selector", "p3", ok=False)
+        self.assertIn("ancestor", failed.stderr)
+        self.assertFalse(self.calls())
+
+    def test_concurrent_first_approvals_share_a_complete_clone_id(self) -> None:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            identities = set(pool.map(worktree_setup._clone_id, [self.root] * 8))
+        self.assertEqual(identities, {worktree_setup._clone_id(self.root)})

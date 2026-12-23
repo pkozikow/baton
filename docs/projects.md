@@ -74,10 +74,13 @@ Use the working directory or `BATON_WORKTREE` for repository files because
 `$0` and `BASH_SOURCE` point to the temporary copy. The environment also
 includes `BATON_PROJECT_UUID`, `BATON_SLOT`, `BATON_REPO_ID` and
 `BATON_BRANCH`. Baton removes Git-local overrides, provider session identifiers
-and its runtime write override. `BATON_REPO` retains its coordinator meaning. Avoid printing
-secrets, starting daemons or calling project mutations. Baton holds the
-project slot lock during setup and kills remaining processes in the script's
-process group when the step ends.
+and its runtime write override. `BATON_REPO` retains its coordinator meaning.
+
+Leave tracked files unchanged and keep generated files Git-ignored so that
+later operations can pass clean-worktree checks. Avoid printing secrets and
+starting daemons. Baton kills remaining processes in the script's process
+group when the step ends. Do not run nested project mutations. They will
+wait on the slot lock held by the parent command until setup times out.
 
 ## Portable project briefings
 

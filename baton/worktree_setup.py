@@ -85,10 +85,15 @@ def _private_directory(directory_path: Path) -> bool:
         return False
     if not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid() or directory.st_mode & 0o077:
         raise ProjectError(f"Expected a private setup trust directory: {directory_path}")
+    for parent in directory_path.parents:
+        info = parent.lstat()
+        shared = info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.getuid()) or shared:
+            raise ProjectError(f"Unsafe setup trust directory ancestor: {parent}")
     return True
 
 
-def _read_digest(record: Path) -> str | None:
+def _read_record(record: Path) -> Any:
     try:
         fd = open_artifact(record.parent, PurePosixPath(record.name))
     except FileNotFoundError:
@@ -96,11 +101,11 @@ def _read_digest(record: Path) -> str | None:
     try:
         info = os.fstat(fd)
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
-                or info.st_nlink != 1 or info.st_size > 256):
+                or (record.name != CLONE_ID and info.st_nlink != 1) or info.st_size > 256):
             raise ProjectError(f"Unsafe setup approval: {record}")
         value = json.loads(os.read(fd, 257))
-        if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value):
-            raise ProjectError(f"Invalid setup approval: {record}")
+        if value is None:
+            raise ProjectError(f"Invalid setup record: {record}")
         return value
     finally:
         os.close(fd)
@@ -111,8 +116,37 @@ def _check_git_environment() -> None:
         raise ProjectError("Unset Git directory overrides before using worktree setup.")
 
 
-def _fingerprint(identity: str, recipe: Recipe) -> str:
-    return hashlib.sha256((identity + recipe.fingerprint).encode()).hexdigest()
+def _digest(value: Any) -> str:
+    if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value):
+        raise ProjectError("Invalid setup trust record.")
+    return value
+
+
+def _approval(record: Path, common: Path) -> str | None:
+    approval = _read_record(record) if _private_directory(record.parent) else None
+    if approval is None:
+        return None
+    if not isinstance(approval, dict):
+        raise ProjectError(f"Invalid setup approval: {record}")
+    identity = _digest(approval.get("clone"))
+    fingerprint = _digest(approval.get("fingerprint"))
+    return fingerprint if _read_record(common / CLONE_ID) == identity else None
+
+
+def _clone_id(common: Path) -> str:
+    marker = common / CLONE_ID
+    if (current := _read_record(marker)) is not None:
+        return _digest(current)
+    # Publish a complete ID without overwriting a concurrent first approval.
+    identity = secrets.token_hex(32)
+    with tempfile.NamedTemporaryFile(mode="w", dir=common) as stream:
+        json.dump(identity, stream)
+        stream.flush()
+        try:
+            os.link(stream.name, marker)
+        except FileExistsError:
+            return _digest(_read_record(marker))
+    return identity
 
 
 def change_trust(manager: Any, directory: Path, *, revoke: bool) -> None:
@@ -130,13 +164,7 @@ def change_trust(manager: Any, directory: Path, *, revoke: bool) -> None:
     recipe = _recipe(root)
     record.parent.mkdir(mode=0o700, exist_ok=True)
     _private_directory(record.parent)
-    # A fresh clone at the same path must never inherit local approval.
-    marker = common / CLONE_ID
-    identity = _read_digest(marker)
-    if identity is None:
-        identity = secrets.token_hex(32)
-        write_json(marker, identity)
-    write_json(record, _fingerprint(identity, recipe))
+    write_json(record, {"clone": _clone_id(common), "fingerprint": recipe.fingerprint})
     print(f"Trusted worktree setup for {common} from {root}.")
     for step, (path, _) in recipe.scripts.items():
         print(f"  {step} {path}")
@@ -194,9 +222,8 @@ def _execute(manager: Any, project: dict[str, Any], entry: dict[str, Any], *, au
     trust = shlex.join(["baton", "setup", "trust", str(root)])
     initial = None
     for step in (("verify",) if verify_only else ("setup", "verify")):
-        approved = _read_digest(record) if _private_directory(record.parent) else None
-        identity = _read_digest(common / CLONE_ID) if approved else None
-        if identity is None:
+        approved = _approval(record, common)
+        if approved is None:
             message = f"Setup is not trusted. Review the repository before granting trust with {trust}"
             if automatic and step == "setup":
                 print(f"Skipping {entry['id']}. {message}", file=sys.stderr)
@@ -205,8 +232,12 @@ def _execute(manager: Any, project: dict[str, Any], entry: dict[str, Any], *, au
         manager.validate_repo(entry)
         if unsafe_artifact_path(root):
             raise ProjectError(f"Unsafe checkout path: {root}")
+        inventory = git(Path(entry["source"]), "worktree", "list", "--porcelain", "-z")
+        if not any(row.startswith(f"worktree {root}\0") and f"branch refs/heads/{entry['branch']}" in row.split("\0")
+                   for row in inventory.split("\0\0")):
+            raise ProjectError(f"Worktree does not match Git inventory: {root}")
         recipe = _recipe(root)
-        if approved != _fingerprint(identity, recipe) or (initial is not None and initial != approved):
+        if approved != recipe.fingerprint or (initial is not None and initial != approved):
             raise ProjectError(f"Worktree setup changed. Review the new files before granting trust with {trust}")
         if step not in recipe.scripts:
             raise ProjectError("No verify script in baton.toml.")
