@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from functools import cached_property
 import json
 import math
+import os
 from pathlib import Path
 import signal
 import subprocess
@@ -74,12 +75,17 @@ def load_projects(manager: ObservationManager) -> list[str]:
     usable = set()
     warnings = []
     try:
-        paths = sorted(directory.iterdir())
+        paths = []
+        with os.scandir(directory) as stream:
+            for item in stream:
+                if manager.deadline is not None and time.monotonic() >= manager.deadline:
+                    raise ProjectError("Registry lookup deadline reached.")
+                if item.name.endswith(".json"):
+                    paths.append(directory / item.name)
+        paths.sort()
     except OSError:
         raise ProjectError("Project registry unavailable.") from None
     for path in paths:
-        if path.suffix != ".json":
-            continue
         if manager.deadline is not None and time.monotonic() >= manager.deadline:
             raise ProjectError("Registry lookup deadline reached.")
         try:

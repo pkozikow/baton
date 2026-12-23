@@ -171,7 +171,7 @@ class ProjectBriefTest(unittest.TestCase):
         tasks.mutate("qa", task["id"], 2, "settle", {"outcome": "succeeded", "summary": "x" * 2200000})
         result = self.brief()
         self.assertIn("Need signoff", result)
-        self.assertIn("Board incomplete", result)
+        self.assertIn("settlement unreadable", result)
 
     def test_saved_implementation_reviews_match_path_even_without_uuid(self) -> None:
         saved = self.review("external", project=None)
@@ -182,3 +182,23 @@ class ProjectBriefTest(unittest.TestCase):
         self.assertIn(saved["id"], result)
         self.assertNotIn("implementation-unrelated", result)
         self.assertNotIn("scan incomplete", result)
+
+    def test_oversized_failure_and_malformed_history_do_not_mask_other_work(self) -> None:
+        tasks = Tasks(self.board, self.project)
+        for title, summary in (("Deploy", "Red checks"), ("Package", "x" * 2200000)):
+            task = tasks.create("owner", {"title": title})
+            tasks.mutate("qa", task["id"], 1, "claim")
+            tasks.mutate("qa", task["id"], 2, "settle", {"outcome": "failed", "summary": summary})
+            with self.board.transaction("owner") as db:
+                entry = self.board.new_entry("owner", "malformed", "all", "settlement", None, task["id"])
+                self.board.insert_entry(db, entry)
+        self.board.post("owner", "Stay offline", kind="decision")
+        self.board.post("qa", "Long question " + "🐍" * 512, to="human", kind="question")
+        result = self.brief()
+        for text in ("held · Red checks · Deploy", "settlement unreadable · Package", "Stay offline"):
+            self.assertIn(text, result)
+        small = self.brief("--max-bytes", "512")
+        self.assertLessEqual(len(small.encode()), 512)
+        self.assertIn("Human question", small)
+        self.assertRegex(small, r"held · Red checks|settlement unreadable · Package")
+        self.assertIn("omitted", small)
