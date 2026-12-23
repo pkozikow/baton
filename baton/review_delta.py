@@ -69,7 +69,8 @@ def _run(path: Path, deadline: float, *args: str) -> tuple[int, str]:
     if remaining <= 0:
         raise ProjectError("Review comparison timed out.")
     try:
-        return prs._run([*attention.LOCAL_GIT, *args], path, remaining, limit=4 * 1024 * 1024)
+        return prs._run([*attention.LOCAL_GIT, *args], path, remaining, output_limit=4 * 1024 * 1024,
+                        errors="surrogateescape")
     except ValueError as error:
         raise ProjectError(str(error)) from None
     except OSError:

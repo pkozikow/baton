@@ -98,6 +98,104 @@ Independent processes can duplicate notifications. No state survives restart.
 No agent wakes automatically. Inspect the evidence and follow existing approval,
 publication and member retirement rules.
 
+## PR status and wait
+
+```sh
+baton pr status --selector PROJECT --cursor-file "/printed/physical/path/pr-cursor.json" --json
+baton pr wait --selector PROJECT --until any-change --timeout 300 --cursor-file "/printed/physical/path/pr-cursor.json" --json
+baton pr wait --selector PROJECT --repo REPO --member MEMBER --until ready --json
+```
+
+From a registered checkout or project coordinator, omit `--selector` to select
+its active project. Use `--repo` and optionally `--member` to narrow the selection.
+Status takes one bounded sample round of up to four branches. If the selection
+needs additional rounds, repeat status with the same `--cursor-file` path to
+rotate into deferred rows. The first verified observation sets a baseline for
+each branch. Refreshing status keeps existing baselines so the next wait can
+report intervening changes. Wait defaults to `any-change` and 600 seconds.
+The maximum timeout is 3600 seconds. Use narrower filters when the selection
+cannot be sampled twice in the time available.
+
+Both commands create the cursor file if absent and update it if it holds a
+valid cursor for the same project and filters. Use a physical path in an
+existing directory that you own and that only you can write. Baton creates the
+file with mode `0600` and rejects symlinks, hardlinks and noncursor files.
+Print a physical filename to paste in the examples above, including from a
+fresh shell.
+
+```sh
+cursor_dir=$(mktemp -d) &&
+  (cd "$cursor_dir" && printf '%s/pr-cursor.json\n' "$(pwd -P)")
+```
+
+Each command holds an exclusive lock from before it reads the file through its
+final update. A second command with the same file exits immediately with
+`cursor_busy`. Status with another cursor or without a cursor file can still
+run concurrently. Baton keeps the lock files in `.baton-pr-cursor-locks`
+beside the cursor.
+
+File mode keeps comparison state out of the invocation and JSON response, with
+`cursor: null` in the response. Both commands also accept an inline JSON
+response token via `--since "$cursor"`.
+
+- `any-change` returns on a verified PR transition, including CI, review,
+  comments, thread resolution, bot feedback, retargeting or closure.
+- `green` needs two complete passing sweeps with samples at least a minute
+  apart on identical PR heads, base commits and effective policy. Checks must
+  match every configured required context and App binding. When GitHub has
+  reported checks on a verified test merge commit, Baton evaluates those checks.
+  It uses head checks when the test merge commit has no reported status.
+  When the base has required checks, optional checks are advisory. When the
+  base has no required checks, active jobs and failed, errored or timed-out
+  checks block green. Cancelled and skipped checks are advisory. Both
+  `status` and `wait` accept repeatable `--advisory-check NAME` flags to
+  exempt exact check names on bases with no required checks. Required checks
+  always apply. Use the same flags across status and wait for consistent
+  comparisons. Wait starts with zero trusted samples.
+- `ready` also needs open non-draft PRs, expected bases, matching local tips,
+  verified mergeability, satisfied reviews and [configured review bots](configuration.md#review-bots),
+  resolved threads, verified clearance of predecessor and file-overlap checks,
+  and complete feedback coverage across issue and inline comments.
+
+Check access and coverage on each row. The authenticated GitHub reads for
+classic protection need Administration read access for fine-grained credentials.
+Effective rules use Metadata read access. Review, check and compare evidence
+also needs visibility into the PR and commits. A missing required check is
+pending. An unreadable policy or incomplete check page leaves the check
+decision unknown. The `optional_failures` list reports completed nonpassing
+optional checks, including advisory results. Baton uses GitHub's review
+decision to verify effective approval requirements, including attribution-dependent approvals
+when the policy requires a nonzero number of approvals. Overlap comparisons
+include both names in a rename and hold known overlap through later base
+advances until GitHub ancestry verifies base
+incorporation. A cold start reports uncertainty about earlier base movements.
+A GitHub rate-limit response pauses remote polling for five minutes.
+
+JSON mode emits one versioned object with `reason`, `warnings`, `partial`,
+`cursor`, `changes` and `rows`. Each row includes its UUID, repository,
+member and branch, PR identity, observed commits, nested gate evidence,
+blockers and observation age. `checks.revision` is an opaque comparison digest
+for verified CI evidence. It changes when the evaluated commit, applicable
+policy or gate-relevant runs change and is null when verification is unavailable.
+Changes in advisory failures are reported separately.
+Rows with `coverage` of `deferred` were outside this round's batch. Inline
+tokens appear only in JSON and can hold up to 64 KiB. Cursor files can hold up
+to 8 MiB. Both formats support up to 100 targets and require the same project
+and filters when resuming. Short-lived events can fall between polls.
+
+| Exit | Reason |
+| --- | --- |
+| 0 | `status` has usable evidence or `matched` means the requested wait condition was observed. |
+| 1 | `unavailable`, `cursor_busy`, `duplicate_waiter`, `selection_changed`, or `closed` or `merged` during a green/ready wait. |
+| 2 | `invalid_input` or `invalid_cursor`. |
+| 3 | `timeout` with the latest available rows and cursor. |
+| 130 | `interrupted`. |
+
+On `selection_changed`, take a new baseline. One wait per project can run
+at a time. Wait for it to finish before reusing its cursor file. To check
+status in parallel, omit `--cursor-file` or use a different file. Treat the
+output as evidence and follow the existing approval, publication and retirement rules.
+
 ## Project discovery
 
 See [Find and revisit projects](../README.md#find-and-revisit-projects) for

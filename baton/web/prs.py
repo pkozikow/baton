@@ -51,42 +51,55 @@ def terminate_all() -> None:
             pass
 
 
-def _limited_output(process: subprocess.Popen, timeout: float, limit: int) -> str:
+class ResponseTooLarge(ValueError):
+    pass
+
+
+def _limited_output(process: subprocess.Popen[str], timeout: float, limit: int, errors: str) -> str:
+    assert process.stdout is not None
     deadline = time.monotonic() + timeout
     data = bytearray()
     with selectors.DefaultSelector() as ready:
         ready.register(process.stdout, selectors.EVENT_READ)
-        while time.monotonic() < deadline and ready.select(deadline - time.monotonic()):
-            chunk = os.read(process.stdout.fileno(), 65536)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not ready.select(remaining):
+                raise subprocess.TimeoutExpired(process.args, timeout)
+            chunk = os.read(process.stdout.fileno(), min(65536, limit + 1 - len(data)))
             if not chunk:
-                process.wait(timeout=max(0, deadline - time.monotonic()))
-                return data.decode("utf-8", errors="surrogateescape")
+                break
             data.extend(chunk)
             if len(data) > limit:
-                raise ValueError("Git output exceeds the comparison limit.")
-    raise subprocess.TimeoutExpired(process.args, timeout)
+                raise ResponseTooLarge("Command output exceeded the byte limit")
+    process.wait(timeout=max(0.0, deadline - time.monotonic()))
+    return data.decode("utf-8", errors=errors)
 
 
-def _run(args: list[str], cwd: Path, timeout: float, *, limit: int | None = None) -> tuple[int, str]:
+def _run(args: list[str], cwd: Path, timeout: float, *, output_limit: int | None = None,
+         errors: str = "strict") -> tuple[int, str]:
     with _lock:
         if _closing:
             raise OSError("The web server is stopping.")
-        process = subprocess.Popen(args, cwd=cwd, text=limit is None, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        process = subprocess.Popen(args, cwd=cwd, text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL, start_new_session=True)
         _children.add(process)
     try:
         try:
-            if limit is None:
+            if output_limit is None:
                 output, _ = process.communicate(timeout=timeout)
             else:
-                output = _limited_output(process, timeout, limit)
-        except (subprocess.TimeoutExpired, KeyboardInterrupt, OSError, ValueError):
+                output = _limited_output(process, timeout, output_limit, errors)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt, OSError, ResponseTooLarge):
             _kill(process)
-            process.communicate()
+            if output_limit is None:
+                process.communicate()
+            else:
+                process.wait(REAP_TIMEOUT)
             raise
         return process.returncode, output
     finally:
-        process.stdout.close()
+        if output_limit is not None and process.stdout is not None:
+            process.stdout.close()
         with _lock:
             _children.discard(process)
 

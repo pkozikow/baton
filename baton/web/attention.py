@@ -58,22 +58,24 @@ def _git(path: Path, deadline: float, *args: str) -> tuple[int, str]:
     return _call([*LOCAL_GIT, *args], path, deadline)
 
 
+def read_stack_catalog(path: Path, deadline: float) -> bytes:
+    if time.monotonic() >= deadline:
+        raise TimeoutError("Stack comparison budget expired.")
+    if unsafe_artifact_path(path.parent):
+        raise ValueError("Unsafe stack catalog directory.")
+    data = read_artifact(path.parent, PurePosixPath(path.name), limit=RECORD_LIMIT)
+    if len(data) > RECORD_LIMIT:
+        raise ValueError("Stack catalog exceeds the read limit.")
+    return data
+
+
 def _base_status(repo: dict[str, Any], deadline: float, *, check_ancestry: bool = True,
                  cleaning: bool = False) -> dict[str, dict[str, Any]]:
-    def read(path: Path) -> bytes:
-        if time.monotonic() >= deadline:
-            raise TimeoutError("Stack comparison budget expired.")
-        if unsafe_artifact_path(path.parent):
-            raise ValueError("Unsafe stack catalog directory.")
-        data = read_artifact(path.parent, PurePosixPath(path.name), limit=RECORD_LIMIT)
-        if len(data) > RECORD_LIMIT:
-            raise ValueError("Stack catalog exceeds the read limit.")
-        return data
-
     def ancestor(path: Path, base: str, head: str) -> int:
         return _git(path, deadline, "merge-base", "--is-ancestor", base, head)[0]
 
-    return comparison_bases(repo, allow_missing=cleaning, read=read, ancestor=ancestor if check_ancestry else None)[0]
+    return comparison_bases(repo, allow_missing=cleaning, read=lambda path: read_stack_catalog(path, deadline),
+                            ancestor=ancestor if check_ancestry else None)[0]
 
 
 def _head(repo: dict[str, Any], entry: dict[str, Any], deadline: float, git: Callable = _git) -> str | None:

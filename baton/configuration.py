@@ -14,6 +14,7 @@ from typing import Any
 from .doctor_freshness import require_trusted_runtime
 from .errors import ProjectError
 from .gitutil import write_json
+from .native import GITHUB_OWNER, GITHUB_REPO
 from .review_loop import (REVIEW_LOOP_MODES, effective_review_loop, review_focus_catalog,
                           resolved_focused_review_models, review_project)
 from .providers import (MODEL_OPTIONS, MODEL_TIERS, REVIEW_MODEL_OPTIONS, REVIEW_TIMEOUT_KEYS,
@@ -34,6 +35,29 @@ def validate_repo_aliases(aliases: Any) -> None:
         for alias, target in aliases.items()
     ):
         raise ValueError("repo_aliases must map simple repository names to simple repository names")
+
+
+def _bot_repository(value: Any) -> str:
+    if (not isinstance(value, str) or not re.fullmatch(rf"{GITHUB_OWNER}/{GITHUB_REPO}", value)
+            or value.split("/")[1] in (".", "..")):
+        raise ValueError("review_bots keys must be GitHub OWNER/REPO")
+    return value.casefold()
+
+
+def configured_review_bots(config: dict[str, Any]) -> dict[str, list[str]]:
+    value = config.get("review_bots", {})
+    if not isinstance(value, dict):
+        raise ValueError("review_bots must map GitHub OWNER/REPO to lists of logins")
+    normalized: dict[str, set[str]] = {}
+    for repository, logins in value.items():
+        key = _bot_repository(repository)
+        if not isinstance(logins, list) or any(
+            not isinstance(login, str) or not re.fullmatch(r"[A-Za-z0-9_-]+(?:\[bot\])?", login, re.I)
+            for login in logins
+        ):
+            raise ValueError(f"review_bots for {key} must contain nonempty GitHub logins")
+        normalized.setdefault(key, set()).update(login.casefold() for login in logins)
+    return {repository: sorted(logins) for repository, logins in normalized.items()}
 
 
 def configured_branch_prefix(config: dict[str, Any]) -> str:
@@ -114,6 +138,7 @@ def read_config(*, validate_model_references: bool = True) -> dict[str, Any]:
     configured_bool(config, "codex_no_daemon")
     configured_artifacts_merge_method(config)
     validate_repo_aliases(config.get("repo_aliases", {}))
+    configured_review_bots(config)
     validate_model_tiers(config.get("model_tiers", {}))
     validate_model_tier_effort(config.get("model_tier_effort", {}))
     routes = reviewer_providers(config)
@@ -174,7 +199,8 @@ def main(argv: list[str] | None = None) -> int:
     setter = commands.add_parser("set", help="Save paths, branch prefix, aliases, models, and review-loop settings")
     shower.add_argument("--selector")
     shower.add_argument("--section", action="append", choices=("paths", "branch_prefix", "providers", "worker_model",
-                                                               "resolved_worker_model", "resolved_worker_effort"))
+                                                               "resolved_worker_model", "resolved_worker_effort",
+                                                               "review_bots"))
     initializer.add_argument("--preserve-review-loop", action="store_true")
     setter.add_argument("--selector")
     setter.add_argument("--reviewer", action="append", default=[], metavar="NAME=PROVIDER:MODEL",
@@ -190,6 +216,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="Add or replace a repository alias (repeatable; targets are canonical names)")
     setter.add_argument("--remove-repo-alias", action="append", default=[], metavar="NAME",
                         help="Remove a repository alias (repeatable)")
+    setter.add_argument("--review-bot", action="append", default=[], metavar="OWNER/REPO=LOGIN",
+                        help="Replace required bot logins for named repositories (repeatable)")
+    setter.add_argument("--remove-review-bot", action="append", default=[], metavar="OWNER/REPO",
+                        help="Remove a repository from the required review bots map (repeatable)")
     setter.add_argument("--model-tier", action="append", default=[], metavar="PROVIDER.TIER=MODEL",
                         help="Map strong, medium, or weak to an actual provider model (repeatable)")
     setter.add_argument("--remove-model-tier", action="append", default=[], metavar="PROVIDER[.TIER]",
@@ -243,6 +273,8 @@ def main(argv: list[str] | None = None) -> int:
             metadata = {}
             if "paths" in args.section:
                 metadata["paths"] = {key: str(value) for key, value in effective_paths(raw).items()}
+            if "review_bots" in args.section:
+                metadata["review_bots"] = configured_review_bots(raw)
             if "branch_prefix" in args.section:
                 metadata["branch_prefix"] = configured_branch_prefix(raw)
             if "providers" in args.section:
@@ -281,7 +313,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.clear_focused_review_models and (args.focused_review_model or args.remove_focused_review_model):
                 raise ValueError("--clear-focused-review-models is exclusive with model assignment/removal")
             if args.selector and (args.reviewer or args.remove_reviewer or args.reviewer_timeout
-                    or args.repo_alias or args.remove_repo_alias or args.model_tier
+                    or args.repo_alias or args.remove_repo_alias or args.review_bot or args.remove_review_bot
+                    or args.model_tier
                     or args.remove_model_tier or args.model_tier_effort or args.remove_model_tier_effort
                     or args.branch_prefix is not None or args.dedicated_artifacts_branch is not None
                     or args.codex_no_daemon is not None or args.artifacts_merge_method is not None
@@ -345,13 +378,29 @@ def main(argv: list[str] | None = None) -> int:
                                                             args.model_tier_effort, args.remove_model_tier_effort)
             validate_model_tier_effort(effort_changes)
             if (not changes and not args.reviewer and not args.remove_reviewer and not args.reviewer_timeout
-                    and not args.repo_alias and not args.remove_repo_alias and not model_changes
+                    and not args.repo_alias and not args.remove_repo_alias and not args.review_bot
+                    and not args.remove_review_bot and not model_changes
                     and not model_removals and not tier_changes and not tier_removals and not effort_changes
                     and not effort_removals and args.branch_prefix is None and args.dedicated_artifacts_branch is None
                     and args.codex_no_daemon is None and args.artifacts_merge_method is None
                     and not loop_mutation and not args.inherit_review_loop):
                 parser.error("specify at least one path, branch prefix, artifacts setting, Codex setting, alias, model, tier, "
-                             "or review-loop change")
+                             "review bot or review-loop change")
+            if args.review_bot or args.remove_review_bot:
+                changes_by_repo: dict[str, list[str]] = {}
+                for assignment in args.review_bot:
+                    repository, separator, login = assignment.partition("=")
+                    if not separator:
+                        raise ValueError("--review-bot requires OWNER/REPO=LOGIN")
+                    changes_by_repo.setdefault(_bot_repository(repository), []).append(login)
+                removed_repos = {_bot_repository(name) for name in args.remove_review_bot}
+                if changes_by_repo.keys() & removed_repos:
+                    raise ValueError("Cannot set and remove review bots for the same repository")
+                configured_bots = configured_review_bots(config)
+                for name in removed_repos:
+                    configured_bots.pop(name, None)
+                configured_bots.update(changes_by_repo)
+                config["review_bots"] = configured_review_bots({"review_bots": configured_bots})
             aliases = dict(config.get("repo_aliases", {}))
             additions = {}
             for value in args.repo_alias:
@@ -471,6 +520,7 @@ def main(argv: list[str] | None = None) -> int:
             "artifacts_root": str(manager.artifacts)}, "repo_aliases": dict(manager.repo_aliases),
             "branch_prefix": manager.branch_prefix,
             "codex_no_daemon": manager.codex_no_daemon,
+            "review_bots": manager.review_bots,
             "dedicated_artifacts_branch": manager.dedicated_artifacts_branch,
             "artifacts_merge_method": manager.artifacts_merge_method,
             "providers": provider_settings(), "reviewers": config.get("reviewers", {}),
