@@ -111,15 +111,19 @@ merged PR titles from the same repository for style. Prefer a title that names
 an observable outcome supported by the change, even when title history is
 unavailable. Include the issue link when available. Give each PR, including
 each stack member, its own problem, solution and verification relative to its
-base. Name the behavior checked and the result so readers can understand the
-description without access to Baton artifacts.
+base. Replace plan shorthand such as “passed Gate 2” with the behavior
+checked and the result. Leave out internal review terminology and process
+details that do not help readers assess the change.
 
-Before creating or editing a PR, inspect the exact outgoing title, body,
-quotes and attachments for information the destination audience should not
-receive. Check the actual attachment content and who can access it before
-uploading or linking it. Redact and recheck, or stop if anything remains
-uncertain. Keep private material out of the PR handoff. Use this privacy check
-for each publication or [reply to PR feedback](#replying-to-pr-feedback).
+Before creating or editing a PR or [replying to PR feedback](#replying-to-pr-feedback),
+check the outgoing title, body, quotes and attachments. Remove credentials
+and secrets. Redact private links, internal material and personal or customer
+data the intended readers are not authorized to access. Before uploading or
+linking an attachment, inspect its contents and verify its sharing settings.
+Omit an attachment if you cannot check either. Recheck the outgoing material
+after redacting or omitting anything. If a specific exposure risk persists,
+stop that write and describe the risk without repeating the sensitive material.
+Keep that material out of the handoff.
 
 Only the project parent dispatches PR creation. For each independent branch,
 it assigns a PR subagent the committed candidate and entry's `pr_base`.
@@ -128,34 +132,26 @@ agreed base. Give every PR subagent this reference and require it to follow
 this publication section and check the exact outgoing content before
 creating or editing the PR. When publishing an independent PR includes a
 branch push, apply the same privacy check to the branch name and the full
-messages of the commits being pushed. Stop before pushing if those inputs
-cannot be checked or still contain private material. Branch implementers
-end at candidate handoff.
+messages of the commits being pushed. Branch implementers end at candidate
+handoff.
 
 For native stacks, the parent publishes the group from a member checkout.
 After rebasing any child with `needs_rebase`, identify the members that
 `gh stack submit --auto` will push or whose PRs it can create or update.
 In each affected member's own checkout, verify its base and head and inspect
-the branch name and full commit messages in `base_ref..HEAD`. Check the exact
-outgoing titles and bodies using a read-only preview if available, or
-reconstruct them using the installed tool's generation rules and the actual
-branch and base refs, template and other text it reads from the submission
-checkout. Keep interactive submit out of this inspection because it can
-change remote state before showing the editor. Stop before submit if the
-affected members, inputs or outgoing content cannot be verified or if
-private material remains. Use the [stack history rules](#stack-readiness-and-operations)
-if sanitizing commit text requires a rewrite. Recheck affected drafts after
-a change to any input.
+the branch name and full commit messages in `base_ref..HEAD`. Apply the same
+privacy check to any PR template available in the submission checkout. Use
+the [stack history rules](#stack-readiness-and-operations) if sanitizing
+commit text requires a rewrite. Recheck any changed inputs before submission.
 
 For each affected member, run the repository's pre-push checks in its own
 checkout against its final base and head, including repository-required
 note/archive guards. Repeat affected checks if the base or head changes.
-Once the group passes draft inspection and pre-push checks,
-`gh stack submit --auto` pushes the branches and opens draft PRs on the right
-bases. Before reporting publication complete, confirm each published PR's
-final title and description meet the guidance above and include its own
-problem, solution and verification. Correct any generated draft that falls
-short with a privacy-checked edit.
+Once the input and pre-push checks pass, `gh stack submit --auto` pushes the
+branches and opens draft PRs on the right bases. Read back each actual draft's
+title and body against the writing and privacy guidance above. For any draft
+that needs changes, check the revised text before editing. Verify the final
+text before reporting publication complete.
 
 A PR subagent may only set stack PR titles and descriptions with `gh pr edit`.
 Give it the entry's `pr_base` and prohibit repo ship/PR workflows, rebases,
