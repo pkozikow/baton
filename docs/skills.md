@@ -54,11 +54,12 @@ members until regular work resumes.
 
 Invoke `/baton-babysit` explicitly in the project's owner session. It starts
 with bounded snapshots of up to four branches and rotates through deferred
-rows using a private cursor file. It reviews failures and feedback, including
-failed optional CI on stack children, and services project coordination while
-waiting. The default monitoring window is 600 seconds. The handoff reports
-pending actions and owners and shares the cursor-file path privately for
-resumption. Existing workflow rules govern authorization for PR mutations.
+rows using a private cursor file. Status and wait reuse its physical path in
+sequence, while the owner can service project coordination during the wait.
+The skill reviews feedback and reports both gating and advisory CI failures.
+The default monitoring window is 600 seconds. The handoff reports pending
+actions and owners and shares the cursor-file path privately for resumption.
+Existing workflow rules govern authorization for PR mutations.
 See [PR status and wait](projects.md#pr-status-and-wait) for the CLI evidence.
 
 ## Evidence during implementation

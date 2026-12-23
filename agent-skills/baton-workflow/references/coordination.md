@@ -142,13 +142,32 @@ questions and settlements while monitoring. Verify PR evidence before acting
 under the existing approval and retirement rules.
 
 The owner coordinates the single detailed `baton pr wait` for the project.
-Use `baton pr status --selector UUID --cursor-file PATH --json` for a bounded
-snapshot of up to four branches. Check row coverage and repeat status with
-the same filters and private file to rotate through deferred branches. Use the same file for
-the wait, which has its own polling and readiness limits. Keep file contents
-private. When the user directly invokes [baton-babysit](../../baton-babysit/SKILL.md),
-follow its setup, monitoring and handoff procedure. Only address a question
-to `human` when user input is explicitly needed.
+For a new detailed baseline, run this block in one shell invocation. It prints
+the physical absolute path in a private temporary directory.
+
+```sh
+(
+  baton_pr_cursor_dir=$(mktemp -d "${TMPDIR:-/tmp}/baton-pr.XXXXXXXX") &&
+  cd "$baton_pr_cursor_dir" &&
+  baton_pr_cursor_dir=$(pwd -P) &&
+  printf '%s/cursor.json\n' "$baton_pr_cursor_dir"
+)
+```
+
+Paste the printed path as a literal quoted argument in each later tool call,
+replacing the example path. Use
+`baton pr status --selector UUID --cursor-file '/absolute/private/path/cursor.json' --json`
+for a bounded snapshot of up to four branches. Check row coverage and repeat
+status with the same filters and path to rotate through deferred branches.
+After status completes, run
+`baton pr wait --selector UUID --until any-change --timeout SECONDS --cursor-file '/absolute/private/path/cursor.json' --json`
+with the same filters and path. Let the wait return or interrupt and join it
+before refreshing status with that file. Concurrent status requires a different
+file or no `--cursor-file`. Same-file contention returns `cursor_busy` (exit 1).
+Baton rejects symlinks in any cursor path component. Keep file contents private.
+When the user directly invokes [baton-babysit](../../baton-babysit/SKILL.md),
+follow its monitoring and handoff procedure. Only address a question to `human`
+when user input is explicitly needed.
 
 ## Tasks, questions, and settlement
 

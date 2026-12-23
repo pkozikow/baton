@@ -26,19 +26,24 @@ same `--repo` and `--member` filters on resume. Start a single monotonic
 deadline before the first status call. Use a 600-second window by default,
 honor a shorter request and extend the window only with the user's agreement.
 Use one private cursor file for the selected project and filters. For a new
-baseline, create a private directory outside the project and resolve its
-physical path. Leave the cursor filename absent so Baton can create it with
-mode `0600`.
+baseline, run this block as one shell invocation to create a private temporary
+directory and print the physical absolute cursor path. Baton creates the file
+with mode `0600` on first use.
 
 ```sh
-baton_pr_cursor_dir=$(mktemp -d "${TMPDIR:-/tmp}/baton-pr.XXXXXXXX") &&
-baton_pr_cursor_dir=$(cd "$baton_pr_cursor_dir" && pwd -P) &&
-PR_CURSOR_FILE="$baton_pr_cursor_dir/cursor.json"
+(
+  baton_pr_cursor_dir=$(mktemp -d "${TMPDIR:-/tmp}/baton-pr.XXXXXXXX") &&
+  cd "$baton_pr_cursor_dir" &&
+  baton_pr_cursor_dir=$(pwd -P) &&
+  printf '%s/cursor.json\n' "$baton_pr_cursor_dir"
+)
 ```
 
-On resume, use the same file in place. Keep that directory available for the
-next invocation. Let Baton read and update the file. Keep its contents out of
-chat, prompts, logs and reports.
+Copy the printed path and paste it as the literal quoted `--cursor-file`
+argument in every later command, replacing the example path below. Each tool
+call can start a fresh shell. On resume, reuse the same path in place. Keep
+the directory available and the file contents out of chat, prompts, logs and
+reports.
 
 The file carries the GitHub cooldown across invocations. Before the first
 remote read and after each result, honor any known five-minute rate-limit
@@ -47,7 +52,7 @@ feedback and retirement verification. Repeated warnings from the same pause
 keep its original expiry. Continue local board work during cooldown and
 report pending remote checks if the budget runs out.
 
-1. Run `baton pr status --selector UUID --cursor-file "$PR_CURSOR_FILE" --json`
+1. Run `baton pr status --selector UUID --cursor-file '/absolute/private/path/cursor.json' --json`
    with the selected filters. It takes one bounded snapshot of up to four
    branches. Check the exit reason, schema, warnings and row coverage.
    File mode returns `cursor: null` and keeps the comparison state on disk.
@@ -69,16 +74,24 @@ report pending remote checks if the budget runs out.
 
 Check the remaining time before every wait and after each follow-up. Run
 `baton pr wait --selector UUID --until CONDITION --timeout SECONDS
---cursor-file "$PR_CURSOR_FILE" --json` with the same filters. Use at most
-3,600 seconds or the remaining budget, whichever is shorter. Sequence commands
-that use the same cursor file so only one can update it at a time.
+--cursor-file '/absolute/private/path/cursor.json' --json` with the same
+filters and literal cursor path. Use at most 3,600 seconds or the remaining
+budget, whichever is shorter. Finish status before starting wait. Let the wait
+return or interrupt and join it before refreshing status with the same file.
+A concurrent status call must use a different file or omit `--cursor-file`.
 
 For every PR, including a stack child whose base requires zero jobs, inspect
-`checks.state`, `checks.required` and `checks.optional_failures`. A verified
-CI failure blocks green and ready even when the failed job is optional. Active
-jobs also block when no checks are required. Use GitHub's effective review
-decision and the verified policy to assess approvals. An attribution rule
-alone adds no blocker when zero approvals are required.
+`checks.state`, `checks.required` and `checks.optional_failures`. When the base
+has required checks, enforce those checks and report optional failures as
+advisory. When it has no required checks, active jobs and actual failures,
+errors, startup failures and timeouts block green and ready. Cancelled and
+skipped jobs are advisory. Report optional failures with their impact on
+readiness. Use repeatable `--advisory-check NAME` only for exact names of
+checks already known to be advisory. This exemption applies only when the
+base has no required checks. Use the same advisory options on status, wait
+and the final recheck. Use GitHub's effective review decision and the verified
+policy to assess approvals. An attribution rule alone adds no blocker when
+zero approvals are required.
 
 Use `any-change` while gates need attention. In a quiet period, reassess rows
 at one-minute activity timeout checkpoints and resume from the file. When
@@ -123,13 +136,14 @@ human disposition and preserve unpublished work.
   Match rows by repository, member and branch. Confirm PR identity, open
   non-draft state, expected target, head and base SHAs, CI state, optional
   failures, effective reviews and current feedback. Compare each PR's
-  non-null `checks.revision` against the ready row. It
-  covers policy and runs on the evaluated commit, including a verified test
-  merge commit with reported checks. Require a new `ready` match if evidence
-  changed. Missing revisions or incomplete coverage leave readiness
-  unconfirmed. Apply the lifecycle rules to fresh merges or closures. Check
-  edited comments and record the disposition of material feedback. Open
-  findings remain blockers. Revalidate after a fix.
+  non-null `checks.revision` against the ready row. It covers the gating CI
+  policy and runs on the evaluated commit, including a verified test merge
+  commit with reported checks. A change in advisory failures belongs in the
+  report. Require a new `ready` match if gating evidence changed. Missing
+  revisions or incomplete coverage leave readiness unconfirmed. Apply the
+  lifecycle rules to fresh merges or closures. Check edited comments and
+  record the disposition of material feedback. Open findings remain blockers.
+  Revalidate after a fix.
 - On `selection_changed`, PR replacement, rebase or retirement, verify
   membership and start a baseline in a new private file. Preserve the
   requested filters. If a filter no longer matches, report the changed scope.
@@ -137,10 +151,13 @@ human disposition and preserve unpublished work.
   rows, runtime trust, cursor-file errors and remote access. Honor cooldown
   and retry a transient failure within the budget. Keep an existing file for
   unchanged scope. Report persistent blockers or coverage gaps.
-- On `duplicate_waiter`, report contention. For `invalid_cursor`, verify the
-  path and filters before deciding whether a fresh baseline is needed. Leave
-  unrelated or rejected files untouched. For `invalid_input`, correct the
-  invocation when the intended scope is clear.
+- On `cursor_busy` (exit 1), let the active command finish or interrupt and
+  join your own waiter before reusing the file. On `duplicate_waiter`, report
+  the existing project waiter. For `invalid_cursor`, read the diagnostic and
+  verify the path and filters. Baton rejects symlinks at any path component.
+  Paste the physical path if the path used an alias. Leave unrelated or
+  rejected files untouched. For `invalid_input`, correct the invocation when
+  the intended scope is clear.
 - On `timeout`, reassess rows and resume from the same file within the budget.
   Retry `ready` only with time for two complete sweeps and final verification.
   After a planned owner refresh, resume only after joining the waiter.
