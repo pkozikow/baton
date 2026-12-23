@@ -192,8 +192,9 @@ and filters when resuming. Short-lived events can fall between polls.
 | 130 | `interrupted`. |
 
 On `selection_changed`, take a new baseline. One wait per project can run
-at a time. Status can run concurrently. Treat the output as evidence and
-follow the existing approval, publication and retirement rules.
+at a time. Wait for it to finish before reusing its cursor file. To check
+status in parallel, omit `--cursor-file` or use a different file. Treat the
+output as evidence and follow the existing approval, publication and retirement rules.
 
 ## Project discovery
 
