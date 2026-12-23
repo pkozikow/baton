@@ -17,7 +17,7 @@ from .doctor_freshness import require_trusted_runtime
 from .errors import ProjectError
 from .gitutil import file_lock, inside
 from .manifest import entries, entry_stack_root, project_entries
-from .pr_cursor import COOLDOWN, MAX_TARGETS, CursorFile, InvalidCursor, decode_cursor, encode_cursor
+from .pr_cursor import COOLDOWN, MAX_TARGETS, CursorBusy, CursorFile, InvalidCursor, decode_cursor, encode_cursor
 from .pr_monitor import Unavailable, fingerprint
 from .pr_observation import DetailedTracker, empty_evidence, recheck_dependencies, registered_predecessors, registered_tip
 from .watch import (CALL_LIMIT, INTERVAL, Monitor, ObservationManager, _interrupt,
@@ -204,7 +204,7 @@ class Observation:
 
     def _tracker(self, identity: tuple) -> DetailedTracker:
         bots = _bot_logins(self.scope.manager.review_bots, identity[-1])
-        return DetailedTracker(self.history.get(fingerprint(identity[:-1]), {}), bots)
+        return DetailedTracker(self.history.get(fingerprint(identity[:-1]), {}), bots, self.args.advisory_check)
 
     def _event(self, key: tuple, kind: str, before: Any, after: Any) -> None:
         self.events.append(dict(**_label(key), kind=kind, before=before, after=after))
@@ -497,6 +497,8 @@ def _parse(argv: list[str]) -> argparse.Namespace:
         command.add_argument("--repo")
         command.add_argument("--member")
         command.add_argument("--json", action="store_true")
+        command.add_argument("--advisory-check", metavar="NAME", action="append", default=[],
+                             help="A check to treat as advisory when the base has no required checks (repeatable)")
         cursor = command.add_mutually_exclusive_group()
         cursor.add_argument("--since", metavar="CURSOR")
         cursor.add_argument("--cursor-file", metavar="PATH")
@@ -509,6 +511,11 @@ def _parse(argv: list[str]) -> argparse.Namespace:
         raise InvalidInput("Project selector, repo and member must be nonempty")
     if args.member is not None and args.repo is None:
         raise InvalidInput("--member requires --repo")
+    if args.cursor_file == "":
+        raise InvalidInput("--cursor-file requires a nonempty path")
+    if any(not name.strip() or not name.isprintable() for name in args.advisory_check):
+        raise InvalidInput("--advisory-check requires a nonempty check name")
+    args.advisory_check = frozenset(args.advisory_check)
     if args.action == "status":
         args.timeout, args.until = prs.TOTAL_BUDGET, None
     if not math.isfinite(args.timeout) or not 0 < args.timeout <= 3600:
@@ -520,14 +527,23 @@ def _run(args: argparse.Namespace, stopped: threading.Event, latest: list[Observ
     start = time.monotonic()
     deadline = start + args.timeout
     try:
-        cursor_file = CursorFile(args.cursor_file) if args.cursor_file is not None else None
-        retained = cursor_file.retained if cursor_file else None
-        if args.since is not None:
-            retained = decode_cursor(args.since)
+        cursor = CursorFile(args.cursor_file).locked() if args.cursor_file is not None else contextlib.nullcontext()
+        with cursor as cursor_file:
+            retained = cursor_file.retained if cursor_file else None
+            if args.since is not None:
+                retained = decode_cursor(args.since)
+            return _run_observation(args, stopped, latest, start, deadline, cursor_file, retained)
+    except CursorBusy as error:
+        return 1, _envelope("cursor_busy", [str(error)], partial=True)
     except InvalidCursor as error:
         return 2, _envelope("invalid_cursor", [str(error)])
     except OSError:
         return 2, _envelope("invalid_cursor", ["Cannot open the PR cursor file safely"])
+
+
+def _run_observation(args: argparse.Namespace, stopped: threading.Event, latest: list[Observation],
+                     start: float, deadline: float, cursor_file: CursorFile | None, retained: Record | None
+                     ) -> tuple[int, Record]:
     try:
         scope = _select(args, min(deadline, start + prs.TOTAL_BUDGET), retained)
     except SelectionChanged as error:

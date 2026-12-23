@@ -86,26 +86,39 @@ class PolicyTest(unittest.TestCase):
         with self.assertRaises(Unavailable):
             effective_policy({"required_status_checks": {"contexts": ["build"]}}, [])
 
-    def test_optional_ci_blocks_failed_checks_and_unprotected_running_checks(self):
+    def test_optional_ci_only_gates_bases_without_required_checks(self):
         pr = pulls.pull()
         head = pr["headRefOid"]
         build = _run_check(head)
+        lint = _run_check(head, "FAILURE", name="lint", run_id="lint")
         protected = effective_policy({}, [RULE])
         unprotected = effective_policy({}, [])
-        for policy in (protected, unprotected):
-            with self.subTest(policy=policy):
-                lint = _run_check(head, "FAILURE", name="lint", run_id="lint")
-                failed, complete = check_results(_detail(pr, [build, lint]), head, BASE, policy)
-                self.assertTrue(complete)
-                self.assertEqual(failed["state"], "failed")
-                self.assertEqual(failed["optional_failures"], [
-                    {"context": "lint", "app_id": APP, "outcome": "FAILURE"},
-                ])
-        pending, _ = check_results(_detail(pr, [_run_check(head, None)]), head, BASE, unprotected)
-        self.assertEqual(pending["state"], "pending")
-        passing, _ = check_results(_detail(pr, [build]), head, BASE, unprotected)
-        self.assertEqual(passing["state"], "not_required")
-        self.assertNotEqual(pending["revision"], passing["revision"])
+        passed, complete = check_results(_detail(pr, [build, lint]), head, BASE, protected)
+        self.assertTrue(complete)
+        self.assertEqual(passed["state"], "passed")
+        self.assertEqual(passed["optional_failures"], [{"context": "lint", "app_id": APP, "outcome": "FAILURE"}])
+        baseline, _ = check_results(_detail(pr, [build]), head, BASE, protected)
+        self.assertEqual(passed["revision"], baseline["revision"])
+        failed, _ = check_results(_detail(pr, [_run_check(head, "FAILURE")]), head, BASE, protected,
+                                  frozenset({"build"}))
+        self.assertEqual(failed["state"], "failed")
+
+        for outcome, state in ((None, "pending"), ("FAILURE", "failed"), ("ERROR", "failed"),
+                               ("TIMED_OUT", "failed"), ("CANCELLED", "not_required"), ("SKIPPED", "not_required")):
+            with self.subTest(outcome=outcome):
+                node = _detail(pr, [_run_check(head, outcome)])
+                result, _ = check_results(node, head, BASE, unprotected, frozenset({"Build"}))
+                advisory, _ = check_results(node, head, BASE, unprotected, frozenset({"build"}))
+                self.assertEqual(result["state"], state)
+                self.assertEqual(advisory["state"], "not_required")
+                self.assertEqual(advisory["optional_failures"], result["optional_failures"])
+
+        first = _detail(pr, [build])
+        rerun = _detail(pr, [_run_check(head, run_id="retry")])
+        for names in (frozenset(), frozenset({"build"})):
+            first_rev = check_results(first, head, BASE, unprotected, names)[0]["revision"]
+            rerun_rev = check_results(rerun, head, BASE, unprotected, names)[0]["revision"]
+            self.assertEqual(first_rev == rerun_rev, bool(names))
 
     def test_attribution_approval_uses_effective_github_review_decision(self):
         pr = pulls.pull()
@@ -229,33 +242,32 @@ class PolicyTest(unittest.TestCase):
             cursor = dict(version=1, uuid="a" * 32, filters=[None, None], time=now, offset=2,
                           selection=fingerprint("scope"), cooldown=0, rows=rows)
             self.assertIsNone(encode_cursor(cursor, 4))
-            fresh = CursorFile(str(path))
-            self.assertIsNone(fresh.retained)
-            fresh.save(cursor)
+            with CursorFile(str(path)).locked() as fresh:
+                self.assertIsNone(fresh.retained)
+                fresh.save(cursor)
             self.assertGreater(path.stat().st_size, 64 * 1024)
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
-            first, stale = CursorFile(str(path)), CursorFile(str(path))
-            self.assertEqual(first.retained, cursor)
             updated = dict(cursor, offset=3)
-            first.save(updated)
-            with self.assertRaises(InvalidCursor):
-                stale.save(cursor)
-            self.assertEqual(CursorFile(str(path)).retained, updated)
+            with CursorFile(str(path)).locked() as stale:
+                self.assertEqual(stale.retained, cursor)
+                path.write_text(json.dumps(updated))
+                with self.assertRaises(InvalidCursor):
+                    stale.save(cursor)
 
             symlink, hardlink = parent / "symlink", parent / "hardlink"
             symlink.symlink_to(path)
-            with self.assertRaises(InvalidCursor):
-                CursorFile(str(symlink))
             os.link(path, hardlink)
-            with self.assertRaises(InvalidCursor):
-                CursorFile(str(hardlink))
+            for unsafe in (symlink, hardlink):
+                with self.assertRaises(InvalidCursor), CursorFile(str(unsafe)).locked():
+                    self.fail("Unsafe cursor was opened")
             hardlink.unlink()
             path.chmod(0o644)
-            with self.assertRaises(InvalidCursor):
-                CursorFile(str(path))
+            with self.assertRaises(InvalidCursor), CursorFile(str(path)).locked():
+                self.fail("Public cursor was opened")
             path.chmod(0o600)
-            self.assertEqual(CursorFile(str(path)).retained, updated)
+            with CursorFile(str(path)).locked() as saved:
+                self.assertEqual(saved.retained, updated)
 
     def test_private_wait_lock_never_truncates_a_hardlink(self):
         with TemporaryDirectory() as directory:
@@ -472,6 +484,92 @@ raise SystemExit(0 if status == 200 else 1)
         self.assertEqual(self._json_cli("status", "--selector", "p3", "--cursor-file", str(unrelated),
                                        code=2)["reason"], "invalid_cursor")
         self.assertEqual(unrelated.read_text(), "keep this")
+
+    def test_cursor_file_diagnoses_empty_path_and_symlink_parent(self):
+        empty = self._json_cli("status", "--selector", "p3", "--cursor-file", "", code=2)
+        self.assertEqual(empty["reason"], "invalid_input")
+        self.assertIn("nonempty path", empty["warnings"][0])
+        root = self.root.resolve()
+        real = root / "physical"
+        real.mkdir()
+        alias = root / "alias"
+        alias.symlink_to(real, target_is_directory=True)
+        result = self._json_cli("status", "--selector", "p3", "--cursor-file", str(alias / "cursor"), code=2)
+        self.assertEqual(result["reason"], "invalid_cursor")
+        for fragment in (str(alias), "symlink", "pwd -P"):
+            self.assertIn(fragment, result["warnings"][0])
+        self.assertFalse((real / "cursor").exists())
+
+    def test_status_cannot_replace_a_waiters_cursor(self):
+        self._fixture()
+        root = self.root.resolve()
+        file = root / "shared-cursor"
+        shared = ("--selector", "p3", "--cursor-file", str(file))
+        self._json_cli("status", *shared)
+        before = file.read_bytes()
+        wait_lock = self.record.parent.parent.parent / "pr-wait-locks" / f"pr-wait-{self.project['uuid']}.lock"
+        process = subprocess.Popen([sys.executable, "-c",
+            "import sys; from baton import pr_command; pr_command.INTERVAL=.2; "
+            "raise SystemExit(pr_command.main(sys.argv[1:]))", "wait", *shared, "--timeout", "30", "--json"],
+            cwd=projects.SCRIPT.parents[1], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            end = time.monotonic() + 8
+            while time.monotonic() < end and not wait_lock.exists() and process.poll() is None:
+                time.sleep(.02)
+            self.assertTrue(wait_lock.exists())
+            busy = self._json_cli("status", *shared, code=1)
+            self.assertEqual(busy["reason"], "cursor_busy")
+            self.assertEqual(file.read_bytes(), before)
+            self._json_cli("status", "--selector", "p3", "--cursor-file", str(root / "other-cursor"))
+            self._json_cli("status", "--selector", "p3")
+
+            remote = root / "remote"
+            data = json.loads(remote.read_text())
+            repo, = data.values()
+            node, = repo["nodes"].values()
+            commit = node["commits"]["nodes"][0]["commit"]
+            commit["statusCheckRollup"]["contexts"]["nodes"] = [_run_check(commit["oid"])]
+            updated = remote.with_suffix(".new")
+            updated.write_text(json.dumps(data))
+            updated.replace(remote)
+
+            stdout, stderr = process.communicate(timeout=12)
+            self.assertEqual(process.returncode, 0, stdout + stderr)
+            self.assertEqual(json.loads(stdout)["reason"], "matched")
+            self.assertNotEqual(file.read_bytes(), before)
+            self._json_cli("status", *shared)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate()
+
+    def test_advisory_checks_apply_to_status_and_wait(self):
+        self._fixture(check="FAILURE")
+        fixture = self.root / "remote"
+        data = json.loads(fixture.read_text())
+        repo, = data.values()
+        repo["rules"] = []
+        node, = repo["nodes"].values()
+        commit = node["commits"]["nodes"][0]["commit"]
+        rollup = commit["statusCheckRollup"]["contexts"]["nodes"]
+        rollup.append(_run_check(commit["oid"], None, name="lint", run_id="lint"))
+        fixture.write_text(json.dumps(data))
+        args = ("--selector", "p3", "--advisory-check", "build", "--advisory-check", "lint")
+        status = self._json_cli("status", *args)
+        checks = status["rows"][0]["checks"]
+        self.assertEqual(checks["state"], "not_required")
+        self.assertEqual(checks["optional_failures"][0]["context"], "build")
+        result = self.run_command([sys.executable, "-c",
+            "import sys; from baton import pr_command; pr_command.INTERVAL=0; "
+            "raise SystemExit(pr_command.main(sys.argv[1:]))",
+            "wait", *args, "--until", "ready", "--timeout", "10", "--json"], projects.SCRIPT.parents[1])
+        self.assertEqual(json.loads(result.stdout)["reason"], "matched")
+
+        rollup[0]["conclusion"] = "ERROR"
+        fixture.write_text(json.dumps(data))
+        result = self._json_cli("wait", *args, "--since", status["cursor"], "--timeout", "5")
+        self.assertEqual(result["rows"][0]["checks"]["revision"], checks["revision"])
+        self.assertEqual([event["kind"] for event in result["changes"]], ["optional_failures"])
 
     def test_terminal_invalid_and_filtered_results(self):
         for state in ("MERGED", "CLOSED"):

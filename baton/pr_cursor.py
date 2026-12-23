@@ -36,6 +36,10 @@ class InvalidCursor(ValueError):
     pass
 
 
+class CursorBusy(ValueError):
+    pass
+
+
 def _pattern(value: Any, pattern: re.Pattern[str]) -> bool:
     return isinstance(value, str) and pattern.fullmatch(value) is not None
 
@@ -160,27 +164,67 @@ class CursorFile:
     """Read a private cursor and publish its replacement only if the original is unchanged."""
 
     def __init__(self, name: str) -> None:
+        if not name:
+            raise InvalidCursor("PR cursor file path must not be empty")
         self.path = Path(name).absolute()
         if not self.path.name or ".." in self.path.parts:
             raise InvalidCursor("Invalid PR cursor file path")
+
+    @contextmanager
+    def locked(self) -> Iterator["CursorFile"]:
         with self._directory() as directory:
             self.parent = self._parent(directory)
-            self.stamp = self._stamp(directory)
-            self.retained = None
-            if self.stamp is not None:
-                descriptor = os.open(self.path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-                with os.fdopen(descriptor, "rb") as stream:
-                    if _file_stamp(os.fstat(descriptor)) != self.stamp:
-                        raise InvalidCursor("PR cursor file changed while opening")
-                    raw = stream.read(MAX_CURSOR_FILE + 1)
-                    if len(raw) > MAX_CURSOR_FILE or _file_stamp(os.fstat(descriptor)) != self.stamp:
-                        raise InvalidCursor("PR cursor file is too large or changed while reading")
-                self.retained = _decode(raw, time.time())
+            root = ".baton-pr-cursor-locks"
+            try:
+                os.mkdir(root, 0o700, dir_fd=directory)
+            except FileExistsError:
+                pass
+            locks = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+            try:
+                self._parent(locks)
+                # Use the same filename lookup as the cursor, including on case-insensitive filesystems.
+                lock = os.open(self.path.name, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                               0o600, dir_fd=locks)
+                try:
+                    if _file_stamp(os.fstat(lock))[2]:
+                        raise InvalidCursor("PR cursor lock is not an empty private file")
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        raise CursorBusy("PR cursor file is in use. Retry after the other command finishes.") from None
+                    self.stamp = self._stamp(directory)
+                    self.retained = self._read(directory)
+                    yield self
+                finally:
+                    os.close(lock)
+            finally:
+                os.close(locks)
+
+    def _read(self, directory: int) -> Record | None:
+        if self.stamp is None:
+            return None
+        descriptor = os.open(self.path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(descriptor, "rb") as stream:
+            if _file_stamp(os.fstat(descriptor)) != self.stamp:
+                raise InvalidCursor("PR cursor file changed while opening")
+            raw = stream.read(MAX_CURSOR_FILE + 1)
+            if len(raw) > MAX_CURSOR_FILE or _file_stamp(os.fstat(descriptor)) != self.stamp:
+                raise InvalidCursor("PR cursor file is too large or changed while reading")
+        return _decode(raw, time.time())
 
     @contextmanager
     def _directory(self) -> Iterator[int]:
         root = Path(self.path.anchor)
-        directory = open_artifact(root, self.path.parent.relative_to(root))
+        try:
+            directory = open_artifact(root, self.path.parent.relative_to(root))
+        except OSError:
+            parent = next((part for part in reversed(self.path.parents) if part.is_symlink()), None)
+            if parent is not None:
+                raise InvalidCursor(
+                    f"PR cursor parent {str(parent)!r} is a symlink. Run pwd -P in the cursor directory "
+                    "and pass the physical path to --cursor-file."
+                ) from None
+            raise
         try:
             yield directory
         finally:
@@ -207,7 +251,6 @@ class CursorFile:
         with self._directory() as directory:
             if self._parent(directory) != self.parent:
                 raise InvalidCursor("PR cursor directory changed during observation")
-            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
             temporary = f".baton-pr-cursor-{uuid4().hex}"
             descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
             try:

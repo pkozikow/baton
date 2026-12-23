@@ -446,11 +446,12 @@ def empty_evidence() -> Record:
 class DetailedTracker(Tracker):
     """Keep overlap history with the verified PR while the command owns scheduling and cursors."""
 
-    def __init__(self, history: Record, bots: list[str]) -> None:
+    def __init__(self, history: Record, bots: list[str], advisory_checks: frozenset[str] = frozenset()) -> None:
         super().__init__()
         # A resume hint can keep a known blocker. Only a live sample supplies a comparison base.
         self.history = {key: history[key] for key in ("identity", "overlap_base") if key in history}
         self.bots = bots
+        self.advisory_checks = advisory_checks
         self.comparison: tuple[tuple[str, str, str], int, Record, bool] | None = None
 
     def _sample(self, target: Record, deadline: float, warnings: list[str]
@@ -551,7 +552,7 @@ class DetailedTracker(Tracker):
                 except Unavailable as error:
                     warnings.append(str(error))
             try:
-                checks, checks_complete = check_results(node, chosen.head, base_sha, policy)
+                checks, checks_complete = check_results(node, chosen.head, base_sha, policy, self.advisory_checks)
                 evidence["checks"] = checks
                 if not checks_complete:
                     warnings.append("GitHub check results are incomplete or ambiguous")

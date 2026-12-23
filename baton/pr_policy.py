@@ -8,6 +8,8 @@ from .pr_monitor import (_check_outcome, _more, _nodes, _object, _text,
 
 PASSING = {"SUCCESS", "NEUTRAL", "SKIPPED"}
 PENDING = {"EXPECTED", "PENDING"}
+OPTIONAL_BLOCKING_FAILURES = {"FAILURE", "ERROR", "TIMED_OUT"}
+OPTIONAL_RELEVANT = OPTIONAL_BLOCKING_FAILURES | PENDING | {"SUCCESS"}
 CHECK_LIMIT = 100
 NON_STATUS_RULES = {
     "creation", "update", "deletion", "required_linear_history", "non_fast_forward", "merge_queue",
@@ -110,7 +112,8 @@ def _contexts(commit: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
     return _nodes(contexts, CHECK_LIMIT), not _more(contexts)
 
 
-def check_results(node: dict[str, Any], head: str, base: str | None, policy: Policy | None
+def check_results(node: dict[str, Any], head: str, base: str | None, policy: Policy | None,
+                  advisory_checks: frozenset[str] = frozenset()
                   ) -> tuple[dict[str, Any], bool]:
     commits = _nodes(node.get("commits"), 1)
     if not commits or _object(commits[0].get("commit")).get("oid") != head:
@@ -168,21 +171,30 @@ def check_results(node: dict[str, Any], head: str, base: str | None, policy: Pol
         else:
             outcome = "PENDING"
         required.append(dict(context=name, app_id=app_id, outcome=outcome))
-    outcomes = {check["outcome"] for check in required}
     optional_failures = [dict(context=name, app_id=app_id, outcome=outcome)
                          for name, app_id, outcome, identity, _ in runs
                          if policy is not None and identity not in possibly_required and outcome not in PASSING | PENDING]
+    if required:
+        effective_runs = [run for run in runs if run[3] in possibly_required]
+        outcomes = {check["outcome"] for check in required}
+        failures = outcomes - PASSING - PENDING
+    else:
+        effective_runs = [run for run in runs if run[0] not in advisory_checks and run[2] in OPTIONAL_RELEVANT]
+        outcomes = {run[2] for run in effective_runs}
+        failures = outcomes & OPTIONAL_BLOCKING_FAILURES
     if not complete or not policy or ambiguous:
         state = "unknown"
-    elif optional_failures or outcomes - PASSING - PENDING:
+    elif failures:
         state = "failed"
-    elif outcomes & PENDING or (not required and any(run[2] in PENDING for run in runs)):
+    elif outcomes & PENDING:
         state = "pending"
-    elif not required:
-        state = "not_required"
     else:
-        state = "passed"
-    revision = (fingerprint([commit_oid, policy.revision, sorted(runs, key=lambda run: run[3])])
-                if policy and state != "unknown" else None)
+        state = "passed" if required else "not_required"
+    revision = None
+    if policy is not None and state != "unknown":
+        evidence = [commit_oid, policy.revision, sorted(effective_runs, key=lambda run: run[3])]
+        if not required and advisory_checks:
+            evidence.append(sorted(advisory_checks))
+        revision = fingerprint(evidence)
     return dict(state=state, required=required, optional_failures=optional_failures, stable=False,
                 revision=revision), complete and not ambiguous
