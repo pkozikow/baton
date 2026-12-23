@@ -471,22 +471,57 @@ raise SystemExit(0 if status == 200 else 1)
             self.git(Path(entry["source"]), "remote", "set-url", "origin", "https://github.com/baton/example.git")
         self._fixture(check="SUCCESS")
         baseline = self._json_cli("status", "--selector", "p3")
+        self.assertEqual(baseline["rows"][-1]["repo"], "zeta")
+        self.assertEqual(baseline["rows"][-1]["coverage"], "deferred")
+        self.calls.unlink()
         fixture = self.root / "remote"
         data = json.loads(fixture.read_text())
-        data[str((self.repos / "alpha").resolve())]["discovery_delay"] = 1
+        data[str((self.repos / "alpha").resolve())]["discovery_delay"] = 10
         zeta = data[str((self.repos / "zeta").resolve())]
         for detail in zeta["nodes"].values():
             detail["comments"] = _page([pulls.COMMENT])
         fixture.write_text(json.dumps(data))
-        result = self.run_command([sys.executable, "-c",
-            "import sys; from baton import pr_command; pr_command.INTERVAL=.07; "
-            "pr_command.prs.CALL_TIMEOUT=.25; raise SystemExit(pr_command.main(sys.argv[1:]))",
-            "wait", "--selector", "p3", "--since", baseline["cursor"], "--timeout", "1.4", "--json"],
+        # Let the slow discovery hit the normal per-call deadline, then finish the sweep.
+        wait_one_sweep = """
+import sys
+import time
+from types import SimpleNamespace
+from baton import pr_command
+
+completed = 0
+close_sweep = pr_command.Observation.close_sweep
+
+def count_completed_sweep(observation, deadline):
+    global completed
+    result = close_sweep(observation, deadline)
+    if result is not None:
+        completed += 1
+    return result
+
+pr_command.Observation.close_sweep = count_completed_sweep
+pr_command.INTERVAL = 0
+pr_command.time = SimpleNamespace(
+    time=time.time, monotonic=lambda: time.monotonic() + (60 if completed else 0)
+)
+code = pr_command.main(sys.argv[1:])
+assert completed == 1, completed
+raise SystemExit(code)
+"""
+        result = self.run_command([sys.executable, "-c", wait_one_sweep,
+            "wait", "--selector", "p3", "--since", baseline["cursor"], "--timeout", "60", "--json"],
             projects.SCRIPT.parents[1], ok=False)
         output = json.loads(result.stdout)
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertEqual(output["reason"], "timeout")
         self.assertTrue(output["partial"])
+        alpha = output["rows"][0]
+        self.assertEqual(alpha["repo"], "alpha")
+        self.assertEqual(alpha["coverage"], "unavailable")
+        self.assertTrue(any("PR lookup timed out" in warning for warning in alpha["warnings"]), alpha)
+        self.assertEqual(self.calls.read_text().splitlines().count("discovery"), 4)
         fourth = output["rows"][-1]
+        self.assertEqual(fourth["repo"], "zeta")
+        self.assertEqual(fourth["coverage"], "complete")
         self.assertIsNotNone(fourth["observed_at"])
         self.assertEqual(fourth["checks"]["state"], "passed")
         self.assertEqual(output["changes"], [])
