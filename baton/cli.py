@@ -227,6 +227,7 @@ def build_parser() -> argparse.ArgumentParser:
                                 ("verify", "Run only the verification script")):
         command = setup_commands.add_parser(action, help=description)
         command.add_argument("repo")
+        command.add_argument("--canonical", action="store_true", help="Use the registered repository ID without aliases")
         command.add_argument("--member")
         command.add_argument("--selector", help=selector_help)
     commands.add_parser("skills", help="Install or update bundled agent skills")
@@ -358,6 +359,11 @@ def main() -> int:
         if args.command == "init":
             manager.initialize()
             return 0
+        if args.command == "setup" and args.setup_action in ("trust", "revoke"):
+            from .worktree_setup import change_trust
+            manager.ensure_layout()
+            change_trust(manager, args.directory, revoke=args.setup_action == "revoke")
+            return 0
         mutation = (args.command in ("create", "add", "rename", "abandon", "pause", "setup")
                     or (args.command == "session" and args.session_action == "claim")
                     or (args.command == "branch" and not getattr(args, "dry_run", False))
@@ -365,10 +371,6 @@ def main() -> int:
                     or (args.command == "blackboard" and args.board_action == "init"))
         if args.command != "search":
             manager.load()
-        if args.command == "setup" and args.setup_action in ("trust", "revoke"):
-            from .worktree_setup import change_trust
-            change_trust(manager, args.directory, revoke=args.setup_action == "revoke")
-            return 0
         if args.command in ("session", "retro") and args.selector is None:
             project = manager.session_project(args.selector)
             if args.selector is None:

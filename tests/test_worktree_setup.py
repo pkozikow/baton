@@ -179,11 +179,11 @@ test -z "${{CODEX_THREAD_ID:-}}"
         script, approved = recipe.scripts["setup"]
         env = dict(self.env, BATON_WORKTREE=str(root), BATON_PROJECT_UUID="test", BATON_REPO_ID="alpha",
                    BATON_SLOT="p3", BATON_BRANCH="example")
-        worktree_setup._launch(script, approved, root, env)
+        worktree_setup._launch(script, approved, root, env, self.root)
         self.assertEqual(self.calls(), ["prepare alpha example"])
         waiting = b'#!/bin/sh\n(sleep 1; echo leak >> "$TEST_LOG") &\necho started >> "$TEST_LOG"\nwait\n'
         with patch.object(worktree_setup, "STEP_TIMEOUT", 0.4), self.assertRaisesRegex(ProjectError, "timed out"):
-            worktree_setup._launch(script, waiting, root, env)
+            worktree_setup._launch(script, waiting, root, env, self.root)
         time.sleep(1)
         self.assertEqual(self.calls(), ["prepare alpha example", "started"])
 
@@ -209,6 +209,48 @@ test -z "${{CODEX_THREAD_ID:-}}"
                 process.terminate()
                 _, errors = process.communicate(timeout=10)
             self.assertEqual(process.returncode, 143, errors)
+            self.assertIn("baton setup run alpha --canonical", errors)
         self.assertEqual(len(self.calls()), 1)
         for slot in ("p3", "p4"):
             self.cli("status", "--selector", slot, "--json")
+
+    def test_replacing_clone_at_same_path_drops_trust(self) -> None:
+        root = self.configured_repo()
+        self.cli("setup", "trust", str(root))
+        root.rename(self.root / "old")
+        self.git(self.root, "clone", str(self.root / "alpha.git"), str(root))
+        self.create("alpha")
+        self.assertFalse(self.calls())
+        self.cli("setup", "trust", str(root))
+        self.cli("setup", "run", "alpha", "--selector", "p3")
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_revoke_works_even_if_an_unrelated_project_is_broken(self) -> None:
+        root = self.configured_repo()
+        self.cli("setup", "trust", str(root))
+        registry = fixtures.registry_directory(self.projects / ".git")
+        (registry / "v2" / "projects" / "p4.json").write_text("{")
+        self.cli("setup", "revoke", str(root))
+        self.assertEqual(list((registry / "setup-trust").glob("*.json")), [])
+
+    def test_alias_precedence_and_canonical_retry(self) -> None:
+        roots = [self.configured_repo(repo) for repo in ("alpha", "beta")]
+        self.create("alpha", "beta")
+        for root in roots:
+            self.cli("setup", "trust", str(root))
+        self.cli("config", "set", "--repo-alias", "alpha=beta")
+        self.cli("setup", "run", "alpha", "--selector", "p3")
+        self.assertEqual(self.calls()[0].split()[1], "beta")
+        self.cli("setup", "run", "alpha", "--canonical", "--selector", "p3")
+        self.assertEqual(self.calls()[-1].split()[1], "alpha")
+
+    def test_git_overrides_are_not_inherited_by_scripts(self) -> None:
+        self.configured_repo()
+        self.create("alpha")
+        checkout = self.checkout("alpha")
+        prepare = checkout / "prepare"
+        prepare.write_text(prepare.read_text() + 'test -z "${GIT_INDEX_FILE:-}"\n')
+        self.cli("setup", "trust", str(checkout))
+        self.env["GIT_INDEX_FILE"] = str(self.root / "external-index")
+        self.cli("setup", "run", "alpha", "--selector", "p3")
+        self.assertEqual(len(self.calls()), 2)

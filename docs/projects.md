@@ -49,7 +49,9 @@ baton setup revoke /path/to/example-repo
 
 Use an exact Git checkout root for trust and revoke. Neither command runs a
 script. Baton keeps one approval per Git common directory in the local
-coordinator registry. Linked worktrees share it. A separate clone needs its
+coordinator registry. Trust also creates a random identifier in the Git
+common directory (`baton-setup-id`). It carries no approval on its own and
+remains after revocation. Linked worktrees share it. A separate clone needs its
 own approval. If the declaration or either script changes, review the new
 files, trust that checkout and retry. This replaces the previous approval.
 Revoking applies to future checks, even if the declaration has been removed.
@@ -63,6 +65,7 @@ returns a nonzero exit. Other newly added repositories still get their turn.
 `baton setup run` command to retry in place. You can also run it to prepare
 an existing worktree. `baton setup verify` runs just the verifier and requires
 one. Both commands accept `--selector` and `--member` as for `baton path`.
+Use `--canonical` to bypass repository aliases, as printed in retry commands.
 There is no background retry or record of successful runs.
 
 Write idempotent, noninteractive scripts. Each step has 15 minutes, closed
@@ -70,8 +73,8 @@ input and inherited output. Baton runs a private copy of the approved bytes.
 Use the working directory or `BATON_WORKTREE` for repository files because
 `$0` and `BASH_SOURCE` point to the temporary copy. The environment also
 includes `BATON_PROJECT_UUID`, `BATON_SLOT`, `BATON_REPO_ID` and
-`BATON_BRANCH`. Baton removes provider session identifiers and its runtime
-write override. `BATON_REPO` retains its coordinator meaning. Avoid printing
+`BATON_BRANCH`. Baton removes Git-local overrides, provider session identifiers
+and its runtime write override. `BATON_REPO` retains its coordinator meaning. Avoid printing
 secrets, starting daemons or calling project mutations. Baton holds the
 project slot lock during setup and kills remaining processes in the script's
 process group when the step ends.

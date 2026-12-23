@@ -339,4 +339,5 @@ class MembersMixin(ManagerCore):
             self.save()
         print(f"Member operation complete: {repo['id']} {pending['name'] or 'root'}")
         if pending["action"] == "add":
-            after_creation(self, project, [self.member_for(repo, pending["entry"]["branch"])])
+            registered = next(e for e in entries(repo) if e["branch"] == pending["entry"]["branch"])
+            after_creation(self, project, [registered])
