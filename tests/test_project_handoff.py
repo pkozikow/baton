@@ -225,6 +225,11 @@ class ProjectHandoffTest(unittest.TestCase):
                                            "--repo", "alpha", *selection])
                 self.assertIn("Never reconstruct commands from memory", output)
                 self.assertIn("ask the parent for a fresh handoff", output)
+                if "--task" in args:
+                    self.assertIn("If refresh is refused, use Read one task", output)
+                    self.assertNotIn("If refused, ask the parent", output)
+                else:
+                    self.assertNotIn("If refresh is refused, use Read one task", output)
                 self.assertEqual(self.run_command(refresh, self.root).stdout, output)
         claimable = self.handoff("--member", "api", "--task", task["id"])
         self.assertIn(f"Claim first: {data['helper_path']} task claim --id {task['id']} --expected-version 1", claimable)

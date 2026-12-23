@@ -173,8 +173,11 @@ Only address a question to `human` when user input is explicitly needed.
   task was reassigned or completed, post the outcome as an ordinary entry. After a
   restart, context loss or a stale settle, rerun the handoff's `Refresh
   instructions` command verbatim and use its `Recover task history` and settle
-  version; never reconstruct commands from memory. If the rerun is refused, wait
-  for or ask the parent for a fresh handoff.
+  version. Never reconstruct commands from memory. If the rerun is refused,
+  use the supplied task read to check the assignment. If another worker owns
+  the task or it is done, post the outcome to the parent as a task-linked note
+  and stop. Otherwise, including when the task cannot be read, ask the parent
+  for a fresh handoff.
 - **Liveness:** quiet/waiting verdicts and timeouts do not prove exit. Only a
   runtime return/exit or settlement permits stop, retry or reassignment.
 - **Dependencies:** when one task's work is actually gated on another's result,

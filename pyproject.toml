@@ -44,5 +44,5 @@ packages = ["baton"]
 "agent-skills/baton-workflow" = "baton/skills/baton-workflow"
 
 [tool.hatch.build.targets.sdist]
-include = ["baton", "blackboard.py", "agent-skills", "bin", "tests", "run_tests.py", "check_ci_reports.py", "install.sh", "README.md", "AGENTS.md", "CHANGELOG.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "docs", "pyproject.toml", "hatch_build.py", "uv.lock"]
+include = ["baton", "blackboard.py", "agent-skills", "bin", "tests", "evals", "run_tests.py", "check_ci_reports.py", "install.sh", "README.md", "AGENTS.md", "CHANGELOG.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "docs", "pyproject.toml", "hatch_build.py", "uv.lock"]
 exclude = ["agent-skills/tests", "**/__pycache__", "experiments"]
