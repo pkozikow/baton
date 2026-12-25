@@ -11,6 +11,17 @@ Agents run the command with `--dry-run` where available, then give the user the
 exact command to run.
 
 
+## Worktree setup
+
+When a repository has an approved `baton.toml`, `create`, `add` and `branch add`
+can run its setup and verification scripts after registration. Never grant or
+renew setup trust without explicit user authorization for that repository
+and those scripts. A request to create a worktree grants no such permission.
+If setup fails after registration, check `baton status --json` and report the
+failure. Use the printed `baton setup run` command for an authorized retry in
+the existing worktree. Use `baton setup verify REPO [--member NAME]` to run a
+declared check alone.
+
 ## Member retirement
 
 During a read-only [catch-up](../../baton-catch-up/SKILL.md), report pending

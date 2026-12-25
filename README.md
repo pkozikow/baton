@@ -104,6 +104,10 @@ From a coordinator slot, `baton create follow-up --from FULL_UUID` starts a fres
 project from an archived predecessor, automatically named `example-followup`, then
 `example-followup2` when following that closed project. See [project lifecycle](docs/projects.md).
 
+For repositories that need dependencies or a local build, opt in to
+[automatic worktree setup](docs/projects.md#worktree-setup) after reviewing
+the scripts in `baton.toml`. Use `baton setup run REPO` to retry in place.
+
 ## Find and revisit projects
 
 From any directory, search current and completed projects using literal keywords

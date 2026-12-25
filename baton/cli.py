@@ -217,6 +217,19 @@ def build_parser() -> argparse.ArgumentParser:
         if action == "claim":
             command.add_argument("--session-id", help="Current provider session ID (default: the provider's session "
                                                       "variable, when it has one; see provider_guidance)")
+    setup = commands.add_parser("setup", help="Trust, run or verify repository worktree setup")
+    setup_commands = setup.add_subparsers(dest="setup_action", required=True)
+    for action, description in (("trust", "Approve automatic setup from this checkout"),
+                                ("revoke", "Remove automatic setup approval for this repository")):
+        command = setup_commands.add_parser(action, help=description)
+        command.add_argument("directory", type=Path, metavar="PATH", help="Exact local repository checkout root")
+    for action, description in (("run", "Retry setup and optional verification"),
+                                ("verify", "Run only the verification script")):
+        command = setup_commands.add_parser(action, help=description)
+        command.add_argument("repo")
+        command.add_argument("--canonical", action="store_true", help="Use the registered repository ID without aliases")
+        command.add_argument("--member")
+        command.add_argument("--selector", help=selector_help)
     commands.add_parser("skills", help="Install or update bundled agent skills")
     stack = commands.add_parser("stack", help="Inspect native stack groups")
     stack_commands = stack.add_subparsers(dest="stack_action", required=True)
@@ -346,7 +359,12 @@ def main() -> int:
         if args.command == "init":
             manager.initialize()
             return 0
-        mutation = (args.command in ("create", "add", "rename", "abandon", "pause")
+        if args.command == "setup" and args.setup_action in ("trust", "revoke"):
+            from .worktree_setup import change_trust
+            manager.ensure_layout()
+            change_trust(manager, args.directory, revoke=args.setup_action == "revoke")
+            return 0
+        mutation = (args.command in ("create", "add", "rename", "abandon", "pause", "setup")
                     or (args.command == "session" and args.session_action == "claim")
                     or (args.command == "branch" and not getattr(args, "dry_run", False))
                     or (args.command == "cleanup" and not args.dry_run)
@@ -394,6 +412,9 @@ def main() -> int:
                 manager.add(args.repos, args.selector)
             elif args.command == "rename":
                 manager.rename(args.name, args.selector)
+            elif args.command == "setup":
+                from .worktree_setup import run
+                run(manager, args)
             elif args.command == "stack":
                 manager.stack(args.stack_action, args.repo, args.selector, args.member)
             elif args.command == "branch":

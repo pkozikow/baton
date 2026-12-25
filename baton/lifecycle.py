@@ -14,6 +14,7 @@ from .manifest import project_entries, entry_claims, managed_links, artifacts_fi
 from .native import github_repository
 from .core import ManagerCore
 from .slots import SLOT_NAMES
+from .worktree_setup import after_creation
 
 
 def manifest_message(name: str, previous: str, manifest: dict[str, Any]) -> str:
@@ -190,6 +191,7 @@ class LifecycleMixin(ManagerCore):
         if project.get("follow_up_from"):
             self.finish_follow_up_context(project)
         self.materialize(project)
+        after_creation(self, project, project["repos"])
 
     def reconcile_coordinator(self, project: dict[str, Any], previous_links: dict[str, Path] | None = None) -> None:
         self.materialize(project, create_worktrees=False, previous_links=previous_links)
@@ -297,13 +299,14 @@ class LifecycleMixin(ManagerCore):
     def add(self, names: list[str], selector: str | None = None) -> None:
         project = self.project(selector)
         if project["state"] == "adding" and project.get("pending_add") == names:
-            self.materialize(project)
-            return
-        if project["state"] != "active":
-            raise ProjectError("Finish the outstanding project operation first.")
-        self.check_coordinator(project)
-        prepared = self.prepare(names, project)
-        project["repos"].extend(prepared)
-        project.update(state="adding", pending_add=names)
-        self.save()
+            prepared = project["repos"][len(project["repos"]) - len(names):]
+        else:
+            if project["state"] != "active":
+                raise ProjectError("Finish the outstanding project operation first.")
+            self.check_coordinator(project)
+            prepared = self.prepare(names, project)
+            project["repos"].extend(prepared)
+            project.update(state="adding", pending_add=names)
+            self.save()
         self.materialize(project)
+        after_creation(self, project, prepared)
