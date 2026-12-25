@@ -479,6 +479,91 @@ class ProjectRetirementTest(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         self.assertFalse(self.checkout("alpha", "example--more").exists())
 
+    def rebased_child(self, *, different_first: bool = False) -> tuple[Path, Path, str, str]:
+        first = self.init_members()
+        source = self.repos / "alpha"
+        url = "https://github.com/test/alpha.git"
+        self.git(source, "config", f"url.{self.root / 'alpha.git'}.insteadOf", url)
+        self.git(source, "remote", "set-url", "origin", url)
+        parent = self.commit_file(first, "api.txt", "API\n")
+        child = self.add_member("tests", after="api")
+        self.commit_file(child, "tests.txt", "First\n")
+        local = self.commit_file(child, "tests.txt", "Final\n")
+        self.git(source, "merge", "--squash", parent)
+        self.git(source, "commit", "-m", "Squash parent")
+        base = self.git(source, "rev-parse", "HEAD")
+        self.git(source, "push")
+        remote = self.root / "remote"
+        self.git(source, "clone", str(source), str(remote))
+        if different_first:
+            self.commit_file(remote, "tests.txt", "Different\n")
+            self.commit_file(remote, "tests.txt", "Final\n")
+        else:
+            self.git(remote, "cherry-pick", f"{parent}..{local}")
+        head = self.git(remote, "rev-parse", "HEAD")
+        self.git(remote, "push", str(self.root / "alpha.git"), "HEAD:refs/pull/39/head")
+        self.git(source, "merge", "--squash", local)
+        self.git(source, "commit", "-m", "Squash child")
+        merge = self.git(source, "rev-parse", "HEAD")
+        self.git(source, "push")
+        catalog = source / ".git" / "gh-stack"
+        payload = json.loads(catalog.read_text())
+        for branch in payload["stacks"][0]["branches"]:
+            branch["pullRequest"] = {"merged": True}
+        catalog.write_text(json.dumps(payload))
+        self.fake_pull_requests([
+            {"state": "MERGED", "number": 38, "headRefName": "baton/example--api",
+             "headRefOid": parent, "baseRefName": "main", "mergeCommit": {"oid": base}},
+            {"state": "MERGED", "number": 39, "headRefName": "baton/example--tests",
+             "headRefOid": head, "baseRefName": "main", "mergeCommit": {"oid": merge}},
+        ])
+        return source, child, local, head
+
+    def test_remote_rebase_preserves_original_child_tip(self) -> None:
+        source, child, local, head = self.rebased_child()
+        self.assertNotEqual(local, head)
+        self.cleanup_member("api")
+        before = self.snapshot()
+        missing = self.cleanup_member("tests", dry_run=True, ok=False)
+        self.assertIn("refs/pull/39/head", missing.stderr)
+        self.git(source, "cat-file", "-e", head, ok=False)
+        self.assertEqual(before, self.snapshot())
+        result = self.cleanup_member("tests")
+        self.assertIn(local, result.stdout)
+        self.assertIn(head, result.stdout)
+        self.assert_retired("tests", child, local)
+        proof = self.entry("tests")["retirement"]["pull_requests"]["baton/example--tests"]
+        self.assertEqual(proof["headRefOid"], head)
+
+    def test_same_final_tree_and_commit_count_do_not_prove_a_rebase(self) -> None:
+        source, child, local, head = self.rebased_child(different_first=True)
+        self.git(source, "fetch", "origin", "refs/pull/39/head")
+        self.assertEqual(self.git(source, "rev-parse", local + "^{tree}"),
+                         self.git(source, "rev-parse", head + "^{tree}"))
+        before = self.snapshot()
+        self.assertIn("patch series", self.cleanup_member("tests", ok=False).stderr)
+        self.assertEqual(before, self.snapshot())
+        self.assertTrue(child.is_dir())
+
+    def test_rebased_child_requires_clean_worktree_and_complete_series(self) -> None:
+        source, child, local, head = self.rebased_child()
+        self.git(source, "fetch", "origin", "refs/pull/39/head")
+        before = self.snapshot()
+        self.cleanup_member("tests", dry_run=True)
+        self.assertEqual(before, self.snapshot())
+        dirty = child / "untracked"
+        dirty.write_text("local work")
+        self.assertIn("clean", self.cleanup_member("tests", ok=False).stderr)
+        dirty.unlink()
+        self.commit_file(child, "tests.txt", "Unpublished\n")
+        changed = self.commit_file(child, "tests.txt", "Final\n")
+        self.assertEqual(self.git(child, "rev-parse", "HEAD^{tree}"), self.git(child, "rev-parse", head + "^{tree}"))
+        before = self.snapshot()
+        error = self.cleanup_member("tests", ok=False).stderr
+        self.assertIn(changed, error)
+        self.assertIn(head, error)
+        self.assertEqual(before, self.snapshot())
+
     def test_squash_child_merged_to_default_with_stale_parent_base_can_retire(self) -> None:
         first = self.init_members()
         source = self.repos / "alpha"

@@ -3,6 +3,7 @@
 import contextlib
 from datetime import datetime, timezone
 import os
+import re
 from pathlib import Path
 import sys
 import uuid
@@ -15,7 +16,7 @@ from .errors import ProjectError
 from .gitutil import git, common_dir
 from .manifest import (entries, member_name, project_entries, managed_links,
                        ensure_stack_records, stack_records, stack_scope)
-from .native import github_repository, registered_stacks, integrated_stack, retirement_pr
+from .native import RebaseCheck, github_repository, registered_stacks, integrated_stack, matching_rebase, retirement_pr
 
 
 class RetirementMixin(ManagerCore):
@@ -64,9 +65,16 @@ class RetirementMixin(ManagerCore):
                 tips = {entry["branch"]: git(Path(repo["source"]), "rev-parse", "--verify", f"refs/heads/{entry['branch']}", check=False)
                         for entry in selected}
                 evidence: dict[str, dict[str, Any]] = {}
-                integrated = set() if abandon else integrated_stack(repo, base_ref, evidence=evidence)
                 with self.native_lock(repo) if stack_records(repo) and not dry_run else contextlib.nullcontext():
-                    registered_stacks(repo)
+                    stacks = registered_stacks(repo)
+                rebase = None
+                if not prune and not abandon:
+                    for _, _, stack in stacks:
+                        names = [item["branch"] for item in stack["branches"]]
+                        child = selected[0]["branch"]
+                        if child in names[1:]:
+                            rebase = RebaseCheck(child, names[names.index(child) - 1])
+                integrated = set() if abandon else integrated_stack(repo, base_ref, evidence=evidence, rebase=rebase)
             except ProjectError as error:
                 if not prune:
                     raise
@@ -78,6 +86,11 @@ class RetirementMixin(ManagerCore):
                     if not abandon:
                         abandoned = retirement_pr(Path(entry["source"]), entry["branch"], tips[entry["branch"]],
                                                   integrated=is_integrated)
+                        if not is_integrated and abandoned is None and rebase:
+                            proof = self.rebased_child(repo, rebase, tips[rebase.child], base_ref, dry_run)
+                            if proof:
+                                evidence[rebase.child] = proof
+                                is_integrated = True
                         if not is_integrated and abandoned is None:
                             raise ProjectError("exact local tip is not verified integrated into the default branch "
                                                "or abandoned by a closed pull request")
@@ -86,6 +99,8 @@ class RetirementMixin(ManagerCore):
                     sha, status, warnings = self.retirement_check(project, entry)
                     if sha != tips[entry["branch"]]:
                         raise ProjectError("branch changed during integration checks; retry")
+                    if warnings and evidence.get(entry["branch"], {}).get("rebase"):
+                        raise ProjectError("Rebased PR recovery requires a clean worktree: " + "; ".join(warnings))
                     if prune and warnings:
                         raise ProjectError("; ".join(warnings))
                     targets.append({"repo": repo["id"], "branch": entry["branch"], "sha": sha,
@@ -141,6 +156,34 @@ class RetirementMixin(ManagerCore):
         project["state"] = "retiring"
         self.save()
         self.finish_retirement(project)
+
+    def rebased_child(self, repo: dict[str, Any], check: RebaseCheck, local: str, target: str,
+                      dry_run: bool) -> dict[str, Any] | None:
+        source = Path(repo["source"])
+        for pr in check.candidates:
+            remote, number = pr.get("headRefOid"), pr.get("number")
+            merge = pr.get("mergeCommit")
+            commit = merge.get("oid") if isinstance(merge, dict) else None
+            if (type(number) is not int or number <= 0 or not all(
+                    isinstance(oid, str) and len(oid) == len(local) and re.fullmatch("[0-9a-f]+", oid)
+                    for oid in (remote, commit))):
+                continue
+            if git(source, "merge-base", commit, target, check=False) != commit:
+                continue
+            detail = f"local tip {local}, merged PR #{number} head {remote}"
+            ref = f"refs/pull/{number}/head"
+            if git(source, "rev-parse", "--verify", f"{remote}^{{commit}}", check=False) != remote:
+                if not dry_run:
+                    with self.repo_lock(repo):
+                        self.remote_git(source, "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin", ref)
+                if git(source, "rev-parse", "--verify", f"{remote}^{{commit}}", check=False) != remote:
+                    raise ProjectError(f"Cannot compare {detail}. Fetch with git fetch origin {ref} and retry.")
+            base = matching_rebase(source, check.parent_tip, local, remote, commit)
+            if base is None:
+                raise ProjectError(f"Cannot verify identical patch series and trees for {detail}.")
+            print(f"Verified remote rebase: {detail}")
+            return dict(pr, rebase={"local": local, "parent": check.parent_tip, "base": base})
+        return None
 
     def close_member_prs(self, project: dict[str, Any], entry: dict[str, Any],
                          target: dict[str, Any], prs: list[dict[str, Any]]) -> None:
@@ -275,6 +318,8 @@ class RetirementMixin(ManagerCore):
                     checked_sha, status, warnings = self.retirement_check(project, entry)
                     if checked_sha != target["sha"]:
                         raise ProjectError("Worktree tip changed during retirement; retry after preserving changes.")
+                    if warnings and target["proofs"].get(entry["branch"], {}).get("rebase"):
+                        raise ProjectError(f"Rebased PR recovery requires a clean worktree: {path}")
                     if status != target["status"] or warnings != target["warnings"]:
                         self.confirm_retirement(f"Files changed since confirmation in {path}; discard the current dirty files/notes?")
                         target.update(status=status, warnings=warnings)

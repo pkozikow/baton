@@ -422,6 +422,18 @@ local commit. Any open PR for the branch blocks these commands, including when t
 is already integrated. GitHub PR lookup failures block retirement; pending operations
 recheck PR state before removing worktrees or changing native tracking.
 
+For an explicitly selected stack child, `branch cleanup` can also verify a
+remote rebase after its predecessor was integrated. The PR merge commit must
+be on the default branch. Both linear histories must start from identical
+trees and match commit by commit, including messages and every resulting tree.
+Baton prints both tips and archives the original local commit without resetting
+the branch. This recovery requires a clean worktree and does not apply to
+`branch prune` or whole-project cleanup.
+
+If the merged head is missing locally, cleanup fetches the PR head without
+updating local branches. A dry run only prints the fetch command to run before
+retrying.
+
 Additional local commits after a merged or closed PR need their own integration or
 abandonment evidence.
 

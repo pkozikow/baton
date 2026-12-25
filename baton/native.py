@@ -1,6 +1,7 @@
 """Native gh stack catalog access and merged-PR proof."""
 
 import contextlib
+from dataclasses import dataclass, field
 import fcntl
 import json
 from pathlib import Path
@@ -236,8 +237,34 @@ def registered_stacks(repo: dict[str, Any], allow_missing: bool = False, relaxed
     return result
 
 
+@dataclass
+class RebaseCheck:
+    child: str
+    parent: str
+    parent_tip: str = ""
+    candidates: list[dict[str, Any]] = field(default_factory=list)
+
+
+def matching_rebase(source: Path, parent: str, local: str, remote: str, merge: str) -> str | None:
+    """Prove identical linear patches by comparing the base and every successive tree."""
+    base = git(source, "merge-base", "--all", remote, f"{merge}^", check=False)
+    if not base or "\n" in base or git(source, "merge-base", parent, local, check=False) != parent:
+        return None
+    if git(source, "rev-parse", f"{base}^{{tree}}") != git(source, "rev-parse", f"{parent}^{{tree}}"):
+        return None
+    series = []
+    for start, tip in ((parent, local), (base, remote)):
+        span = f"{start}..{tip}"
+        if start == tip or git(source, "rev-list", "--count", "--merges", span) != "0":
+            return None
+        # NUL boundaries keep message text distinct from the next commit's tree ID.
+        series.append(git(source, "log", "--no-show-signature", "--format=%T%x00%B%x00", span))
+    return base if series[0] and series[0] == series[1] else None
+
+
 def integrated_stack(repo: dict[str, Any], target: str,
-                     evidence: dict[str, dict[str, Any]] | None = None) -> set[str]:
+                     evidence: dict[str, dict[str, Any]] | None = None, *,
+                     rebase: RebaseCheck | None = None) -> set[str]:
     source = Path(repo["source"])
     tips = {}
     for entry in entries(repo, include_retired=True):
@@ -257,11 +284,12 @@ def integrated_stack(repo: dict[str, Any], target: str,
         return integrated
     try:
         prs: list[Any] = []
+        fields = "state,headRefName,headRefOid,baseRefName,mergeCommit"
         # Per-head queries stay exact however many PRs the repository has merged.
         for name in sorted(name for name, sha in tips.items() if sha and name not in integrated):
             result = subprocess.run(["gh", "pr", "list", "--repo", repository,
                                      "--state", "merged", "--head", name, "--limit", "100", "--json",
-                                     "state,headRefName,headRefOid,baseRefName,mergeCommit"],
+                                     fields + (",number" if rebase and name == rebase.child else "")],
                                     cwd=source, text=True, capture_output=True, timeout=20)
             if result.returncode:
                 print("Stack PR verification failed; cleanup still requires proof of integration.", file=sys.stderr)
@@ -298,6 +326,13 @@ def integrated_stack(repo: dict[str, Any], target: str,
                     if evidence is not None:
                         evidence[name] = dict(pr)
                     changed = True
+        # Keep the exact predecessor tip that passed integration, including retired archive refs.
+        if rebase and rebase.child not in integrated and rebase.parent in integrated:
+            rebase.parent_tip = tips[rebase.parent]
+            rebase.candidates = [pr for pr in prs if isinstance(pr, dict) and pr.get("state") == "MERGED"
+                                 and pr.get("headRefName") == rebase.child
+                                 and pr.get("baseRefName") in (default, rebase.parent)
+                                 and pr.get("headRefOid") != tips[rebase.child]]
     except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError):
         print("Stack PR verification unavailable; cleanup still requires proof of integration.", file=sys.stderr)
     return integrated
